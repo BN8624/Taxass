@@ -1,0 +1,9 @@
+{
+  "name": "cpc-parity",
+  "private": true,
+  "description": "원본 건별_v5.0.html과 Rust 구현의 결과를 비교하기 위한 기대값 생성 도구",
+  "type": "module",
+  "dependencies": {
+    "xlsx": "0.18.5"
+  }
+}

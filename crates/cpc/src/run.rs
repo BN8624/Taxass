@@ -1,0 +1,432 @@
+//! 원본 엑셀 표에서 날짜별 합계를 모으고, 기간별 목표 금액을 배분해 결과 행을 만든다.
+//! 원본 `runProc`의 처리 순서와 로그 문구를 그대로 따른다.
+
+use std::collections::HashMap;
+
+use chrono::{Datelike, NaiveDate};
+
+use crate::distribute::{self, DistError, Options, Slot};
+use crate::js::{self, Rand, group};
+use crate::parse;
+use crate::table::Table;
+
+/// 배분 기간 하나: 시작 월~끝 월(포함)과 목표 금액.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Period {
+    pub start_month: u32,
+    pub end_month: u32,
+    pub amount: i64,
+}
+
+/// 기수별 화면의 한 기(1기 또는 2기) 입력.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TermInput {
+    #[default]
+    Off,
+    /// 예정·확정을 나눠 입력: 앞 3개월, 뒤 3개월
+    Split { preliminary: i64, final_: i64 },
+    /// 6개월 일괄
+    Whole(i64),
+}
+
+/// 기수별 입력을 배분 기간 목록으로 바꾼다.
+pub fn term_periods(first: TermInput, second: TermInput) -> Vec<Period> {
+    let mut out = Vec::new();
+    for (input, start) in [(first, 1), (second, 7)] {
+        match input {
+            TermInput::Off => {}
+            TermInput::Split { preliminary, final_ } => {
+                out.push(Period { start_month: start, end_month: start + 2, amount: preliminary });
+                out.push(Period { start_month: start + 3, end_month: start + 5, amount: final_ });
+            }
+            TermInput::Whole(amount) => {
+                out.push(Period { start_month: start, end_month: start + 5, amount });
+            }
+        }
+    }
+    out
+}
+
+/// 월별 입력(0이면 제외)을 배분 기간 목록으로 바꾼다.
+pub fn month_periods(amounts: &[i64; 12]) -> Vec<Period> {
+    (1..=12u32)
+        .zip(amounts)
+        .filter(|(_, a)| **a > 0)
+        .map(|(m, a)| Period { start_month: m, end_month: m, amount: *a })
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct Request {
+    /// 원본 파일 이름(확장자 포함). 난수 시드와 결과 파일 이름에 쓴다.
+    pub file_name: String,
+    /// 과세 매출이면 true, 면세 매출이면 false
+    pub taxable: bool,
+    pub periods: Vec<Period>,
+    /// [면세] 1000원 시작 + 250원 단위 모드(월별·면세에서만 켤 수 있다)
+    pub unit_250: bool,
+    pub unit: i64,
+    /// 0이면 미입력(자동)
+    pub min_amount: i64,
+    /// 0이면 미입력
+    pub max_amount: i64,
+    /// 품명
+    pub item: String,
+    /// 과세유형 코드(숫자 문자열)
+    pub tax_code: String,
+    /// 기본계정
+    pub base_account: String,
+    /// 상대계정
+    pub other_account: String,
+}
+
+impl Request {
+    pub fn total(&self) -> i64 {
+        self.periods.iter().map(|p| p.amount).sum()
+    }
+}
+
+/// 결과 시트의 셀. `None`은 빈 칸(원본의 null), `Text("")`는 빈 문자열이다.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OutCell {
+    Int(i64),
+    Text(String),
+    None,
+}
+
+pub const OUTPUT_HEADER: [&str; 18] = [
+    "년도",
+    "월",
+    "일",
+    "매입매출구분(1-매출/2-매입)",
+    "과세유형",
+    "불공제사유",
+    "신용카드거래처코드",
+    "신용카드사명",
+    "신용카드(가맹점)번호",
+    "거래처명",
+    "사업자(주민)등록번호",
+    " 공급가액 ",
+    " 부가세 ",
+    "품명",
+    "전자세금(1.전자)",
+    "기본계정",
+    "상대계정",
+    "현금영수증 승인번호",
+];
+
+pub const OUTPUT_SHEET: &str = "매출자료 & 매입자료";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Output {
+    /// 머리글을 뺀 데이터 행
+    pub rows: Vec<Vec<OutCell>>,
+    pub count: usize,
+    pub sum: i64,
+    /// 저장할 때 기본으로 제안할 파일 이름
+    pub file_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// 처리 전에 막힌 입력 오류(로그 없이 안내만 한다)
+    Input(String),
+    Cancelled,
+    Error(String),
+}
+
+impl Failure {
+    pub fn message(&self) -> &str {
+        match self {
+            Failure::Input(m) | Failure::Error(m) => m,
+            Failure::Cancelled => "중단됨",
+        }
+    }
+}
+
+pub struct RunResult {
+    pub logs: Vec<String>,
+    pub outcome: Result<Output, Failure>,
+}
+
+const CANCELLED: &str = "취소";
+
+struct Group {
+    date: NaiveDate,
+    original: f64,
+    assigned: i64,
+}
+
+/// 결과 파일 이름: `원본이름_결과_과세.xlsx`
+pub fn output_file_name(source: &str, taxable: bool) -> String {
+    // 원본: file.name.split('.').slice(0, -1).join('.')
+    let stem = match source.rfind('.') {
+        Some(i) => &source[..i],
+        None => "",
+    };
+    format!("{stem}_결과_{}.xlsx", if taxable { "과세" } else { "면세" })
+}
+
+/// 원본 표를 처리한다. `cancelled`가 true를 돌려주면 다음 확인 지점에서 멈춘다.
+pub fn run(req: &Request, table: &Table, cancelled: &dyn Fn() -> bool) -> RunResult {
+    let total = req.total();
+    if total <= 0 {
+        return RunResult {
+            logs: Vec::new(), outcome: Err(Failure::Input("배분할 금액을 입력해주세요.".into()))
+        };
+    }
+    let mut logs = vec![format!("🚀 [시작] {} / 총액: {}원", if req.taxable { "과세" } else { "면세" }, group(total))];
+    let outcome = match process(req, table, total, cancelled, &mut logs) {
+        Ok(out) => {
+            logs.push(format!("💾 {}건 엑셀 생성 중...", out.count));
+            Ok(out)
+        }
+        Err(msg) if msg == CANCELLED => {
+            logs.push("🛑 중단됨.".into());
+            Err(Failure::Cancelled)
+        }
+        Err(msg) => {
+            logs.push(format!("❌ 오류: {msg}"));
+            Err(Failure::Error(msg))
+        }
+    };
+    RunResult { logs, outcome }
+}
+
+/// 엑셀 파일을 읽어 처리한다. 금액 입력이 없으면 파일을 읽기 전에 멈춘다(원본과 같은 순서).
+pub fn run_file(req: &Request, path: &std::path::Path, cancelled: &dyn Fn() -> bool) -> RunResult {
+    if req.total() <= 0 {
+        return run(req, &Table::default(), cancelled);
+    }
+    match crate::table::read_first_sheet(path) {
+        Ok(table) => run(req, &table, cancelled),
+        Err(msg) => RunResult {
+            logs: vec![
+                format!("🚀 [시작] {} / 총액: {}원", if req.taxable { "과세" } else { "면세" }, group(req.total())),
+                format!("❌ 오류: {msg}"),
+            ],
+            outcome: Err(Failure::Error(msg)),
+        },
+    }
+}
+
+fn process(
+    req: &Request,
+    table: &Table,
+    total: i64,
+    cancelled: &dyn Fn() -> bool,
+    logs: &mut Vec<String>,
+) -> Result<Output, String> {
+    let check = || if cancelled() { Err(CANCELLED.to_string()) } else { Ok(()) };
+    check()?;
+    if table.rows.is_empty() {
+        return Err("엑셀 데이터 없음".into());
+    }
+
+    let find = |exact: &str, parts: &[&str]| {
+        let keys = table.headers.iter().map(|h| js::trim(h));
+        keys.clone().position(|k| k == exact).or_else(|| keys.clone().position(|k| parts.iter().any(|p| k.contains(p))))
+    };
+    let date_col = find("전표일자", &["일자", "날짜"])
+        .ok_or("날짜 열을 찾을 수 없습니다. 필요 열 이름: 전표일자 또는 일자/날짜 포함")?;
+    let amount_col =
+        find("합계", &["합계", "금액"]).ok_or("금액 열을 찾을 수 없습니다. 필요 열 이름: 합계 또는 합계/금액 포함")?;
+    logs.push(format!("🔍 인식 열 -> 날짜: [{}], 금액: [{}]", table.headers[date_col], table.headers[amount_col]));
+
+    let order = parse::detect_date_order(table.rows.iter().map(|r| table.cell(r, date_col)));
+    logs.push(match order {
+        parse::DateOrder::Dmy => "📅 날짜 순서: D/M/Y로 해석함 (첫 숫자가 12를 넘는 행 감지)".into(),
+        parse::DateOrder::Mdy => "📅 날짜 순서: M/D/Y로 해석함".into(),
+    });
+
+    // 날짜별 합계. 처음 나온 순서를 유지한다(결과 행 순서가 이 순서를 따른다).
+    let mut groups: Vec<Group> = Vec::new();
+    let mut index: HashMap<NaiveDate, usize> = HashMap::new();
+    let mut invalid_dates = 0usize;
+    let mut invalid_amounts = 0usize;
+    for row in &table.rows {
+        check()?;
+        let Some(date) = parse::parse_date(table.cell(row, date_col), order) else {
+            invalid_dates += 1;
+            continue;
+        };
+        let amount = parse::parse_amount(table.cell(row, amount_col));
+        if !amount.ok {
+            invalid_amounts += 1;
+        }
+        let i = *index.entry(date).or_insert_with(|| {
+            groups.push(Group { date, original: 0.0, assigned: 0 });
+            groups.len() - 1
+        });
+        groups[i].original += amount.value;
+    }
+    if invalid_dates > 0 {
+        logs.push(format!("⚠️ 날짜를 해석할 수 없는 {invalid_dates}행 제외 (사유: 날짜 파싱 실패)"));
+    }
+    if invalid_amounts > 0 {
+        logs.push(format!("⚠️ 금액을 해석할 수 없는 {invalid_amounts}셀 (0으로 처리, 사유: 금액 파싱 실패)"));
+    }
+    let total_rows = table.rows.len();
+    let exclude_rate = invalid_dates as f64 / total_rows as f64;
+    if exclude_rate > 0.2 {
+        logs.push(format!(
+            "🚨 날짜 제외율이 {}%로 높습니다 (20% 초과). 원본 날짜 텍스트 형식을 확인하세요.",
+            js::to_fixed_1(exclude_rate * 100.0)
+        ));
+    }
+
+    if groups.is_empty() {
+        return Err("유효한 데이터 없음".into());
+    }
+    let mode_year = parse::mode_year(groups.iter().map(|g| g.date));
+    let before = groups.len();
+    groups.retain(|g| Some(g.date.year()) == mode_year);
+    let excluded = before - groups.len();
+    if excluded > 0 {
+        logs.push(format!("⚠️ 최빈 연도({})와 다른 연도 {excluded}건 제외", mode_year.unwrap_or_default()));
+    }
+    if groups.is_empty() {
+        return Err("유효한 데이터 없음".into());
+    }
+
+    let mut rand = Rand::new(&format!("{}{}", req.file_name, total));
+    let (unit, min_amount, max_amount) =
+        if req.unit_250 { (250, 1000, 0) } else { (req.unit, req.min_amount, req.max_amount) };
+    let opts = Options { unit, min_amount, max_amount, cancelled };
+
+    for period in &req.periods {
+        check()?;
+        if period.amount <= 0 {
+            continue;
+        }
+        let members: Vec<usize> = (0..groups.len())
+            .filter(|&i| (period.start_month..=period.end_month).contains(&groups[i].date.month()))
+            .collect();
+        if members.is_empty() {
+            return Err(format!(
+                "{}~{}월에 배분할 원본 날짜가 없습니다. 부분 결과는 생성하지 않습니다.",
+                period.start_month, period.end_month
+            ));
+        }
+        for &i in &members {
+            groups[i].assigned = 0;
+        }
+        let slots: Vec<Slot<NaiveDate>> =
+            members.iter().map(|&i| Slot { key: groups[i].date, weight_base: groups[i].original }).collect();
+        let result = distribute::distribute(&slots, period.amount, &mut rand, &opts).map_err(|e| match e {
+            DistError::Cancelled => CANCELLED.to_string(),
+            DistError::Invalid(m) => m,
+        })?;
+        for (&i, &a) in members.iter().zip(&result.amounts) {
+            groups[i].assigned = a;
+        }
+        logs.push(format!(
+            "   ↳ 평균기준 {}: 사용 {}/{}일 / 평균 {}원 / 범위 {}~{}원 / {}",
+            if req.unit_250 { "250원 모드" } else { "일반 모드" },
+            result.count,
+            result.available,
+            group(js::round(result.avg) as i64),
+            group(result.low),
+            group(result.high),
+            result.reason
+        ));
+        logs.push(format!(
+            "✅ {}~{}월: {}원 평균±30% 분배 완료!",
+            period.start_month,
+            period.end_month,
+            group(period.amount)
+        ));
+    }
+    check()?;
+
+    let tax_code = js::parse_int_nonzero(&req.tax_code);
+    let base_account = js::parse_int_nonzero(&req.base_account);
+    let other_account = js::parse_int_nonzero(&req.other_account);
+    let int_or_blank = |v: Option<i64>| v.map_or(OutCell::Text(String::new()), OutCell::Int);
+    let blank = || OutCell::Text(String::new());
+
+    let mut rows = Vec::new();
+    let mut sum = 0i64;
+    for g in &groups {
+        check()?;
+        if g.assigned <= 0 {
+            continue;
+        }
+        let (supply, vat) = if req.taxable {
+            let supply = js::round(g.assigned as f64 / 1.1) as i64;
+            (supply, OutCell::Int(g.assigned - supply))
+        } else {
+            (g.assigned, OutCell::None)
+        };
+        rows.push(vec![
+            OutCell::Int(i64::from(g.date.year())),
+            OutCell::Int(i64::from(g.date.month())),
+            OutCell::Int(i64::from(g.date.day())),
+            OutCell::Int(1),
+            int_or_blank(tax_code),
+            blank(),
+            blank(),
+            blank(),
+            blank(),
+            blank(),
+            blank(),
+            OutCell::Int(supply),
+            vat,
+            OutCell::Text(req.item.clone()),
+            blank(),
+            int_or_blank(base_account),
+            int_or_blank(other_account),
+            blank(),
+        ]);
+        sum += g.assigned;
+    }
+
+    if rows.is_empty() {
+        return Err("결과 데이터 0건".into());
+    }
+    if sum != total {
+        return Err(format!("요청 합계와 결과 합계가 다릅니다. 요청 {}원 / 결과 {}원", group(total), group(sum)));
+    }
+    check()?;
+    Ok(Output { count: rows.len(), rows, sum, file_name: output_file_name(&req.file_name, req.taxable) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn periods_from_terms() {
+        let p = term_periods(TermInput::Split { preliminary: 10, final_: 20 }, TermInput::Whole(30));
+        assert_eq!(
+            p,
+            vec![
+                Period { start_month: 1, end_month: 3, amount: 10 },
+                Period { start_month: 4, end_month: 6, amount: 20 },
+                Period { start_month: 7, end_month: 12, amount: 30 },
+            ]
+        );
+        assert!(term_periods(TermInput::Off, TermInput::Off).is_empty());
+    }
+
+    #[test]
+    fn periods_from_months_skip_zero() {
+        let mut m = [0i64; 12];
+        m[0] = 5;
+        m[11] = 7;
+        assert_eq!(
+            month_periods(&m),
+            vec![
+                Period { start_month: 1, end_month: 1, amount: 5 },
+                Period { start_month: 12, end_month: 12, amount: 7 },
+            ]
+        );
+    }
+
+    #[test]
+    fn output_names() {
+        assert_eq!(output_file_name("매출.xlsx", true), "매출_결과_과세.xlsx");
+        assert_eq!(output_file_name("a.b.xls", false), "a.b_결과_면세.xlsx");
+        assert_eq!(output_file_name("noext", true), "_결과_과세.xlsx");
+    }
+}

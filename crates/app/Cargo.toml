@@ -1,0 +1,23 @@
+[package]
+name = "taxloom"
+description = "급여·부가세·건별산출 통합 앱"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "TaxLoom"
+path = "src/main.rs"
+
+[dependencies]
+cpc = { path = "../cpc" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+eframe = "0.38"
+
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.18", default-features = false }
+
+[target.'cfg(not(windows))'.dependencies]
+rfd = "0.18"

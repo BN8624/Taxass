@@ -1,0 +1,11 @@
+/target
+/dist
+
+# 실제 업체명·거래 자료는 공개 저장소에 올리지 않는다.
+/data
+/samples
+/outputs
+*.local.xlsx
+
+# 도구 의존성
+/tools/**/node_modules

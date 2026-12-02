@@ -1,0 +1,18 @@
+[package]
+name = "cpc"
+description = "건별산출: 기간 목표 합계를 원본 날짜에 배분해 매출 자료를 만든다"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+calamine = "0.39"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+regex = "1"
+rust_xlsxwriter = "0.105"
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
