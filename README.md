@@ -60,7 +60,7 @@ cargo build --release -p taxloom
 cargo build --release --target x86_64-pc-windows-gnu -p taxloom
 ```
 
-`main`에 올리면 GitHub Actions가 테스트를 돌리고 Windows 실행 파일을 만듭니다. `v0.1.0` 같은 태그를 올리면 릴리스에 실행 파일을 첨부합니다. `v0.1.0-beta.1`처럼 하이픈이 붙은 태그는 시험판으로 표시합니다.
+`main`에 올리면 GitHub Actions가 테스트를 돌리고 Windows 실행 파일을 만듭니다. `v0.1.0` 같은 태그를 올리면 릴리스에 실행 파일을 첨부합니다. `v0.1.0-beta.1`처럼 하이픈이 붙은 태그는 시험판으로 표시합니다. 태그 없이 Actions의 `CI` 워크플로에서 `Run workflow`를 눌러 태그 이름을 넣어도 릴리스를 만듭니다.
 
 ### 원본과 결과가 같은지 확인하는 방법
 

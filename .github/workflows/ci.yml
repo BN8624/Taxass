@@ -5,6 +5,11 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "릴리스 태그(예: v0.1.0-beta.1). 하이픈이 붙으면 시험판으로 올린다."
+        required: true
 
 permissions:
   contents: read
@@ -40,15 +45,17 @@ jobs:
         with:
           name: TaxLoom-windows
           path: target/release/TaxLoom.exe
-      - name: 태그면 릴리스에 exe 첨부
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: 태그 또는 수동 실행이면 릴리스에 exe 첨부
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           # v0.1.0-beta.1처럼 하이픈이 붙은 태그는 시험판(pre-release)으로 올린다.
           flags=()
-          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+          case "$TAG" in *-*) flags+=(--prerelease) ;; esac
           notes="Windows 10 이상에서 TaxLoom.exe를 받아 실행하세요. 설치는 필요 없습니다.
           서명하지 않은 실행 파일이라 처음 실행할 때 SmartScreen 경고가 나오면 '추가 정보' → '실행'을 누르세요."
-          gh release create "$GITHUB_REF_NAME" target/release/TaxLoom.exe --title "TaxLoom $GITHUB_REF_NAME" --notes "$notes" "${flags[@]}"
+          # 태그가 아직 없으면 지금 빌드한 커밋에 만든다.
+          gh release create "$TAG" target/release/TaxLoom.exe --target "$GITHUB_SHA" --title "TaxLoom $TAG" --notes "$notes" "${flags[@]}"
