@@ -1,0 +1,20 @@
+[package]
+name = "vat"
+description = "부가세 집계: 매입매출장을 업종 집계양식 틀로 월별·항목별로 펼친다"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+calamine = { version = "0.39", features = ["dates"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+regex = "1"
+rust_decimal = "1"
+rust_xlsxwriter = "0.105"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+serde_json = "1"

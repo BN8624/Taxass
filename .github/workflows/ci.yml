@@ -29,6 +29,12 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: 부가세 집계 결과 엑셀을 원본 기대값과 셀 단위로 비교
+        run: |
+          pip install openpyxl==3.1.5
+          cargo build -p vat --example run_cases
+          ./target/debug/examples/run_cases crates/vat/tests/fixtures "$RUNNER_TEMP/vat-out"
+          cd tools/vat-parity && python3 check.py ../../crates/vat/tests/fixtures "$RUNNER_TEMP/vat-out" | tail -5
 
   windows:
     runs-on: windows-latest

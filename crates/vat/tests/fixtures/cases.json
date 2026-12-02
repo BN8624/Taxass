@@ -1,0 +1,320 @@
+[
+ {
+  "name": "기본-기본기간",
+  "ledger": "ledger_0_기본.xlsx",
+  "company": {
+   "name": "가상기본",
+   "industry": "기본"
+  },
+  "periods": [
+   null
+  ]
+ },
+ {
+  "name": "기본-기간선택",
+  "ledger": "ledger_0_기본.xlsx",
+  "company": {
+   "name": "가상기본",
+   "industry": "기본"
+  },
+  "periods": [
+   "2026년 1기 확정(6개월)",
+   "2026년 1기 예정",
+   "2026년 2기 예정"
+  ]
+ },
+ {
+  "name": "건설-기본기간",
+  "ledger": "ledger_1_건설.xlsx",
+  "company": {
+   "name": "가상건설",
+   "industry": "건설",
+   "fixed_asset_codes": [
+    "899"
+   ],
+   "account_overrides": {
+    "899": "도급",
+    "777": "없는열",
+    "530": "기타"
+   }
+  },
+  "periods": [
+   null
+  ]
+ },
+ {
+  "name": "건설-기간선택",
+  "ledger": "ledger_1_건설.xlsx",
+  "company": {
+   "name": "가상건설",
+   "industry": "건설",
+   "fixed_asset_codes": [
+    "899"
+   ],
+   "account_overrides": {
+    "899": "도급",
+    "777": "없는열",
+    "530": "기타"
+   }
+  },
+  "periods": [
+   "2026년 1기 확정(6개월)",
+   "2026년 1기 예정",
+   "2026년 2기 예정"
+  ]
+ },
+ {
+  "name": "도소매-기본기간",
+  "ledger": "ledger_2_도소매.xlsx",
+  "company": {
+   "name": "가상도소매",
+   "industry": "도소매",
+   "vendor_keywords": [
+    "카센터"
+   ],
+   "personal_keywords": [
+    "개인사용"
+   ]
+  },
+  "periods": [
+   null
+  ]
+ },
+ {
+  "name": "도소매-기간선택",
+  "ledger": "ledger_2_도소매.xlsx",
+  "company": {
+   "name": "가상도소매",
+   "industry": "도소매",
+   "vendor_keywords": [
+    "카센터"
+   ],
+   "personal_keywords": [
+    "개인사용"
+   ]
+  },
+  "periods": [
+   "2026년 1기 확정(6개월)",
+   "2026년 1기 예정",
+   "2026년 2기 예정"
+  ]
+ },
+ {
+  "name": "음식점-기본기간",
+  "ledger": "ledger_3_음식점.xlsx",
+  "company": {
+   "name": "가상음식점",
+   "industry": "음식점"
+  },
+  "periods": [
+   null
+  ]
+ },
+ {
+  "name": "음식점-기간선택",
+  "ledger": "ledger_3_음식점.xlsx",
+  "company": {
+   "name": "가상음식점",
+   "industry": "음식점"
+  },
+  "periods": [
+   "2026년 1기 확정(6개월)",
+   "2026년 1기 예정",
+   "2026년 2기 예정"
+  ]
+ },
+ {
+  "name": "제조-기본기간",
+  "ledger": "ledger_4_제조.xlsx",
+  "company": {
+   "name": "가상제조",
+   "industry": "제조",
+   "account_overrides": {
+    "146": "기타"
+   }
+  },
+  "periods": [
+   null
+  ]
+ },
+ {
+  "name": "제조-기간선택",
+  "ledger": "ledger_4_제조.xlsx",
+  "company": {
+   "name": "가상제조",
+   "industry": "제조",
+   "account_overrides": {
+    "146": "기타"
+   }
+  },
+  "periods": [
+   "2026년 1기 확정(6개월)",
+   "2026년 1기 예정",
+   "2026년 2기 예정"
+  ]
+ },
+ {
+  "name": "택시-기본기간",
+  "ledger": "ledger_5_택시.xlsx",
+  "company": {
+   "name": "가상택시",
+   "industry": "택시",
+   "card_deduction_eligible": false,
+   "vehicle_keywords": []
+  },
+  "periods": [
+   null
+  ]
+ },
+ {
+  "name": "택시-기간선택",
+  "ledger": "ledger_5_택시.xlsx",
+  "company": {
+   "name": "가상택시",
+   "industry": "택시",
+   "card_deduction_eligible": false,
+   "vehicle_keywords": []
+  },
+  "periods": [
+   "2026년 1기 확정(6개월)",
+   "2026년 1기 예정",
+   "2026년 2기 예정"
+  ]
+ },
+ {
+  "name": "연도넘김-전자없음",
+  "ledger": "cross_year.xlsx",
+  "company": {
+   "name": "가상연도",
+   "industry": "기본"
+  },
+  "periods": [
+   null,
+   "2025년 2기 확정",
+   "2025년 2기 확정(6개월)",
+   "2026년 1기 예정"
+  ]
+ },
+ {
+  "name": "정본요약-기본",
+  "ledger": "canon.xlsx",
+  "company": {
+   "name": "요약사례",
+   "industry": "기본"
+  },
+  "periods": [
+   null
+  ]
+ },
+ {
+  "name": "정본요약-택시",
+  "ledger": "canon.xlsx",
+  "company": {
+   "name": "요약택시",
+   "industry": "택시"
+  },
+  "periods": [
+   null
+  ]
+ },
+ {
+  "name": "정본요약-비대상",
+  "ledger": "canon.xlsx",
+  "company": {
+   "name": "요약비대상",
+   "industry": "기본",
+   "card_deduction_eligible": false
+  },
+  "periods": [
+   null
+  ]
+ },
+ {
+  "name": "정본요약-건설",
+  "ledger": "canon.xlsx",
+  "company": {
+   "name": "요약건설",
+   "industry": "건설"
+  },
+  "periods": [
+   null
+  ]
+ },
+ {
+  "name": "오류-날짜없음",
+  "ledger": "err_no_date.xlsx",
+  "company": {
+   "name": "오류",
+   "industry": "기본"
+  },
+  "periods": [
+   null
+  ]
+ },
+ {
+  "name": "오류-날짜형식",
+  "ledger": "err_bad_date.xlsx",
+  "company": {
+   "name": "오류",
+   "industry": "기본"
+  },
+  "periods": [
+   null
+  ]
+ },
+ {
+  "name": "오류-금액",
+  "ledger": "err_amount.xlsx",
+  "company": {
+   "name": "오류",
+   "industry": "기본"
+  },
+  "periods": [
+   null
+  ]
+ },
+ {
+  "name": "오류-구분",
+  "ledger": "err_division.xlsx",
+  "company": {
+   "name": "오류",
+   "industry": "기본"
+  },
+  "periods": [
+   null
+  ]
+ },
+ {
+  "name": "오류-원장두개",
+  "ledger": "err_two_sheets.xlsx",
+  "company": {
+   "name": "오류",
+   "industry": "기본"
+  },
+  "periods": [
+   null
+  ]
+ },
+ {
+  "name": "오류-열없음",
+  "ledger": "err_columns.xlsx",
+  "company": {
+   "name": "오류",
+   "industry": "기본"
+  },
+  "periods": [
+   null
+  ]
+ },
+ {
+  "name": "미집계유형",
+  "ledger": "unsupported.xlsx",
+  "company": {
+   "name": "검산실패",
+   "industry": "도소매"
+  },
+  "periods": [
+   null
+  ]
+ }
+]
