@@ -83,10 +83,27 @@ fn without_review_rows(mut p: BTreeMap<String, Element>) -> BTreeMap<String, Ele
     p
 }
 
-/// 차이 목록(비었으면 같다). 원본에 없는 '확인할 사원' 줄은 보지 않는다.
+/// 원본에 없는 업체명 칸(A1, A1:B1 병합)과 한 페이지 인쇄 설정(sheetPr)을 뺀다.
+fn without_employer(mut p: BTreeMap<String, Element>) -> BTreeMap<String, Element> {
+    for sheet in ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"] {
+        let Some(ws) = p.get_mut(sheet) else { continue };
+        if let Some(data) = ws.child_mut("sheetData") {
+            for row in data.elements_mut().filter(|r| r.attr("r") == Some("1")) {
+                row.children.retain(|n| !matches!(n, xml::Node::Element(c) if c.attr("r") == Some("A1")));
+            }
+        }
+        ws.children.retain(|n| !matches!(n, xml::Node::Element(e) if e.local() == "sheetPr"));
+        if let Some(m) = ws.child_mut("mergeCells") {
+            m.children.retain(|n| !matches!(n, xml::Node::Element(c) if c.attr("ref") == Some("A1:B1")));
+        }
+    }
+    p
+}
+
+/// 차이 목록(비었으면 같다). 원본에 없는 '확인할 사원' 줄, 업체명 칸, 한 페이지 인쇄 설정은 보지 않는다.
 pub fn compare(expected: &[u8], actual: &[u8]) -> Vec<String> {
-    let a = without_review_rows(parts(expected));
-    let b = without_review_rows(parts(actual));
+    let a = without_employer(without_review_rows(parts(expected)));
+    let b = without_employer(without_review_rows(parts(actual)));
     let mut diffs = Vec::new();
     let names_a: BTreeSet<_> = a.keys().collect();
     let names_b: BTreeSet<_> = b.keys().collect();

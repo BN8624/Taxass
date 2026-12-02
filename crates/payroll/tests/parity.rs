@@ -101,7 +101,19 @@ fn guide_ends_with_employees_to_check() {
 }
 
 #[test]
-fn employer_comes_from_monthly_file_names() {
+fn employer_name_and_one_page_print() {
     let l = ledger("full");
     assert_eq!((l.employer.as_str(), l.year), ("가상상사", 2024));
+    // 결과 엑셀 두 시트의 A1:B1에 업체명을 병합해 넣는다.
+    let bytes = payroll::workbook_bytes(&l).unwrap();
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    for sheet in ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"] {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut z.by_name(sheet).unwrap(), &mut text).unwrap();
+        assert!(text.contains(r#"<c r="A1" t="inlineStr"><is><t>가상상사</t></is></c>"#), "{sheet}");
+        assert!(text.contains(r#"<mergeCell ref="A1:B1" />"#), "{sheet}");
+        // 인쇄는 A4 가로 한 페이지
+        assert!(text.contains(r#"<pageSetUpPr fitToPage="1" />"#), "{sheet}");
+        assert!(text.contains(r#"orientation="landscape" fitToWidth="1" fitToHeight="1""#), "{sheet}");
+    }
 }

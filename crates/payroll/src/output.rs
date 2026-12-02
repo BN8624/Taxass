@@ -185,6 +185,11 @@ impl Writer {
             let halves = [format!("{a}13"), format!("{a}20")];
             self.sum(&mut grid, &format!("{a}21"), &halves.join(","), &halves, 2);
         }
+        if !ledger.employer.is_empty() {
+            // 업체명: 길 수 있어 A1:B1을 병합해 넣는다(월별 시트는 이 배치를 그대로 가져간다).
+            let a1 = cell(&mut grid, "A1");
+            *a1 = text_cell("A", 1, &ledger.employer);
+        }
         let l21 = self.get("L21");
         self.put(&mut grid, "D26", l21, Some("L21"));
         self.put(&mut grid, "H26", l21, Some("L21"));
@@ -210,6 +215,12 @@ impl Writer {
             }
         }
         worksheet.children[grid_pos] = Node::Element(grid);
+        if !ledger.employer.is_empty() {
+            let merges = worksheet.child_mut("mergeCells").expect("mergeCells");
+            merges.push(Element::new("mergeCell").with_attr("ref", "A1:B1"));
+            let count = merges.elements().count();
+            merges.set_attr("count", count);
+        }
 
         let numbers = &self.numbers;
         let columns = worksheet.child_mut("cols").expect("cols");
@@ -318,6 +329,24 @@ impl Writer {
         }
         monthly.children[grid_pos] = Node::Element(grid);
     }
+}
+
+/// 인쇄: A4 가로 한 페이지에 모두 나오도록 맞춘다.
+fn fit_one_page(ws: &mut Element) {
+    if ws.child("sheetPr").is_none() {
+        let p = ws.position("dimension").unwrap_or(0);
+        ws.children.insert(p, Node::Element(Element::new("sheetPr")));
+    }
+    let pr = ws.child_mut("sheetPr").expect("sheetPr");
+    if pr.child("pageSetUpPr").is_none() {
+        pr.push(Element::new("pageSetUpPr"));
+    }
+    pr.child_mut("pageSetUpPr").expect("pageSetUpPr").set_attr("fitToPage", 1);
+    let setup = ws.child_mut("pageSetup").expect("양식에 인쇄 설정이 없습니다");
+    setup.set_attr("paperSize", 9);
+    setup.set_attr("orientation", "landscape");
+    setup.set_attr("fitToWidth", 1);
+    setup.set_attr("fitToHeight", 1);
 }
 
 fn text_cell(c: &str, row: usize, text: &str) -> Element {
@@ -447,6 +476,8 @@ pub fn workbook_bytes(ledger: &Ledger) -> Result<Vec<u8>, String> {
     writer.fill(&mut half, ledger);
     let mut monthly = part("xl/worksheets/sheet2.xml")?;
     writer.monthly_view(&half, &mut monthly);
+    fit_one_page(&mut half);
+    fit_one_page(&mut monthly);
 
     let mut wb = part("xl/workbook.xml")?;
     let r_prefix = wb
