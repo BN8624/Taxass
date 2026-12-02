@@ -3357,6 +3357,7 @@ dependencies = [
  "chrono",
  "cpc",
  "eframe",
+ "payroll",
  "rfd",
  "windows-sys 0.61.2",
 ]

@@ -7,7 +7,7 @@
 | 기능 | 원래 저장소 | 상태 |
 |---|---|---|
 | 건별산출 | [BN8624/cpc](https://github.com/BN8624/cpc) `건별_v5.0.html` | **완료**. 원본과 결과가 같음을 테스트로 확인 |
-| 급여·소득 집계 | [BN8624/Payroll](https://github.com/BN8624/Payroll) | 예정. 그동안은 기존 `Payroll.exe` 사용 |
+| 급여·소득 집계 | [BN8624/Payroll](https://github.com/BN8624/Payroll) `f3dadd1` | **완료**. 원본과 결과 엑셀이 셀 단위로 같음을 테스트로 확인 |
 | 부가세 집계 | [BN8624/tally](https://github.com/BN8624/tally) | 예정. 그동안은 기존 Tally 사용 |
 
 ## 실행
@@ -15,6 +15,19 @@
 1. [Releases](https://github.com/BN8624/taxloom/releases)나 [Actions](https://github.com/BN8624/taxloom/actions)의 `TaxLoom-windows` 결과물에서 `TaxLoom.exe`를 받습니다.
 2. 실행합니다. 서명하지 않은 실행 파일이라 처음에 Windows SmartScreen 경고가 나오면 `추가 정보` → `실행`을 누릅니다.
 3. Windows 10 이상이 필요합니다. 한글은 맑은 고딕으로 표시합니다.
+
+### 급여·소득 집계
+
+1. 같은 사업장·연도의 월별 급여대장 12개를 `엑셀 파일 선택`으로 고르거나 창에 끌어 놓습니다. 일용직급여일괄입력, 사업소득조회, 기타소득조회(소득구분별)는 자료가 있는 유형만 1개씩 추가합니다. 엑셀 여러 개를 `TaxLoom.exe` 아이콘에 끌어 놓아도 됩니다.
+2. 월별 급여대장 파일 이름은 **사업장명-YYYYMM.xlsx** 형식이어야 합니다.
+3. `월별 집계`에서 미리보기를 확인하고, 필요한 값은 `인원·세액 보완`에서 넣은 뒤 `결과 엑셀 저장`을 누릅니다.
+
+집계 규칙은 원본 Payroll과 같습니다. 결과 엑셀의 `작성 안내` 시트에 기준과 확인 사항이 나옵니다.
+
+- 급여 인원은 지급액계가 양수인 사원 수입니다. 지급액이 0원인 무급 육아휴직자는 그 달 인원에서 뺍니다.
+- 중도퇴사는 마지막 등재월과 환급 내역으로 추정합니다.
+- 식대는 제출비과세(K열), 자가운전·자가운전보조비는 미제출비과세(L열)로 나눕니다. 신고서 계산액은 지급액에서 미제출비과세를 뺀 값입니다.
+- 일용직·사업소득·기타소득 자료가 없으면 해당 열을 숨깁니다.
 
 ### 건별산출
 
@@ -36,10 +49,12 @@ Rust 1.88 이상이 필요합니다.
 
 ```
 crates/
-  cpc/   건별산출 계산(엑셀 읽기·배분·결과 쓰기). 화면과 분리되어 있어 Linux에서도 테스트한다.
-  app/   egui 화면. 실행 파일 이름은 TaxLoom.exe
+  cpc/      건별산출 계산(엑셀 읽기·배분·결과 쓰기)
+  payroll/  급여·소득 집계(원천 엑셀 읽기·집계·양식에 채워 결과 쓰기)
+  app/      egui 화면. 실행 파일 이름은 TaxLoom.exe
 tools/
-  cpc-parity/  원본 HTML로 기대값을 만드는 Node 스크립트
+  cpc-parity/      원본 HTML로 기대값을 만드는 Node 스크립트
+  payroll-parity/  원본 C#을 Mono로 돌려 기대값을 만드는 스크립트
 ```
 
 테스트:
@@ -69,7 +84,10 @@ cargo build --release --target x86_64-pc-windows-gnu -p taxloom
 - `crates/cpc/tests/golden_distribute.rs`: 원본 저장소의 배분 골든 케이스 14개. 금액과 평균값까지 비트 단위로 같아야 합니다.
 - `crates/cpc/tests/parity.rs`: 가짜 원장 엑셀 7개, 입력 조합 13개를 원본 `runProc`와 Rust로 각각 처리해 결과 행·로그·오류 문구·파일 이름을 비교합니다.
 
-기대값을 다시 만들 때(원본 HTML을 고쳤을 때 등):
+- `crates/payroll/tests/parity.rs`: 가짜 원천 자료 6묶음(전체 자료, 급여대장만, 오류 4가지)을 원본 Payroll과 Rust로 각각 처리해 결과 엑셀의 셀 값·수식·서식 번호·열 너비·숨김 열·병합과 오류 문구를 비교합니다.
+- `crates/payroll/tests/real_data.rs`: 실제 자료로 같은 비교를 합니다. 자료는 저장소에 넣지 않고, `PAYROLL_REAL_DIR`에 묶음별 폴더(원천 엑셀과 원본이 만든 `expected.xlsx`)를 두고 `--ignored`로 실행합니다.
+
+건별산출 기대값을 다시 만들 때(원본 HTML을 고쳤을 때 등):
 
 ```
 cd tools/cpc-parity
@@ -80,6 +98,14 @@ TZ=UTC node run-original.mjs <cpc 저장소>/건별_v5.0.html cases.json ../../c
 ```
 
 `TZ=UTC`가 필요합니다. Node는 한국 시간대에서 엑셀 날짜 셀을 전날 23:59:08로 읽는데, 브라우저(Chromium)에서는 이 문제가 없어 원본 도구의 실제 동작과 다르기 때문입니다.
+
+급여·소득 집계 기대값을 다시 만들 때(원본 Payroll을 고쳤을 때 등). Mono(`apt install mono-devel`)와 Python `openpyxl`이 필요합니다.
+
+```
+cd tools/payroll-parity
+python3 make_fixtures.py ../../crates/payroll/tests/fixtures
+./run_original.sh <Payroll 저장소> ../../crates/payroll/tests/fixtures
+```
 
 ## 자료 관리
 

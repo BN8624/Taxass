@@ -4,6 +4,7 @@
 
 mod cpc_tab;
 mod ime;
+mod payroll_tab;
 mod startup;
 mod style;
 mod widgets;
@@ -31,6 +32,7 @@ impl Tool {
 
 struct TaxLoom {
     tool: Tool,
+    payroll: payroll_tab::PayrollTab,
     cpc: cpc_tab::CpcTab,
 }
 
@@ -39,11 +41,20 @@ impl TaxLoom {
         startup::mark_started();
         style::install(&cc.egui_ctx);
         let mut cpc = cpc_tab::CpcTab::default();
-        // 실행 파일에 엑셀을 끌어 놓거나 "연결 프로그램"으로 열면 그 파일을 바로 고른다.
-        if let Some(path) = std::env::args_os().nth(1) {
-            cpc.choose_file(path.into());
+        let mut tool = Tool::Payroll;
+        let mut payroll = payroll_tab::PayrollTab::default();
+        // 실행 파일에 엑셀을 끌어 놓거나 "연결 프로그램"으로 열면 그 파일을 바로 연다.
+        // 한 개면 건별산출 원본, 여러 개면 급여·소득 집계 원천 자료로 본다.
+        let args: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
+        match args.len() {
+            0 => {}
+            1 => {
+                cpc.choose_file(args[0].clone());
+                tool = Tool::Cpc;
+            }
+            _ => payroll.import(args, None),
         }
-        Self { tool: Tool::Cpc, cpc }
+        Self { tool, payroll, cpc }
     }
 }
 
@@ -69,7 +80,7 @@ impl eframe::App for TaxLoom {
         });
 
         egui::CentralPanel::default().show(ui, |ui| match self.tool {
-            Tool::Payroll => pending(ui, "급여·소득 집계", "Payroll.exe"),
+            Tool::Payroll => self.payroll.ui(ui),
             Tool::Vat => pending(ui, "부가세 집계", "Tally"),
             Tool::Cpc => self.cpc.ui(ui),
         });
