@@ -3,6 +3,7 @@
 //! TaxLoom: 급여·소득 집계, 부가세 집계, 건별산출을 한 창에서 쓰는 Windows 앱.
 
 mod cpc_tab;
+mod startup;
 mod style;
 mod widgets;
 
@@ -34,6 +35,7 @@ struct TaxLoom {
 
 impl TaxLoom {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        startup::mark_started();
         style::install(&cc.egui_ctx);
         let mut cpc = cpc_tab::CpcTab::default();
         // 실행 파일에 엑셀을 끌어 놓거나 "연결 프로그램"으로 열면 그 파일을 바로 고른다.
@@ -82,14 +84,18 @@ fn pending(ui: &mut egui::Ui, name: &str, old: &str) {
     });
 }
 
-fn main() -> eframe::Result {
+fn main() {
+    startup::install_panic_hook();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("TaxLoom")
             .with_inner_size([960.0, 760.0])
             .with_min_inner_size([760.0, 600.0])
             .with_drag_and_drop(true),
+        renderer: startup::renderer(),
         ..Default::default()
     };
-    eframe::run_native("TaxLoom", options, Box::new(|cc| Ok(Box::new(TaxLoom::new(cc)))))
+    if let Err(e) = eframe::run_native("TaxLoom", options, Box::new(|cc| Ok(Box::new(TaxLoom::new(cc))))) {
+        startup::handle_failure(&e.to_string());
+    }
 }
