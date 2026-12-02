@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use regex::Regex;
 
-use crate::review::{Employee, EmployeeMonth, Review};
+use crate::review::{Employee, EmployeeMonth};
 use crate::source::{BUSINESS, DAILY, MONTHLY, OTHER, Sheet, TYPES, num};
 
 pub const LABELS: [&str; 24] = [
@@ -88,10 +88,6 @@ pub struct Ledger {
     pub net: [[Option<i64>; 2]; 13],
     /// 급여대장에 나온 사원(처음 나온 순서)
     pub employees: Vec<Employee>,
-    /// 원천만으로 추정한 인원·퇴사 판단
-    pub default_review: Review,
-    /// 지금 반영된 판단
-    pub review: Review,
 }
 
 static RE_ID_SEPARATORS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s-]").unwrap());
@@ -163,8 +159,6 @@ impl Ledger {
             has_other: false,
             net: [[None; 2]; 13],
             employees: Vec::new(),
-            default_review: Review::default(),
-            review: Review::default(),
         }
     }
 
@@ -231,7 +225,6 @@ impl Ledger {
             data.income(other, true)?;
         }
         data.source_values = data.v;
-        data.default_review = data.review.clone();
         Ok(data)
     }
 
@@ -310,15 +303,13 @@ impl Ledger {
                         code: id.clone(),
                         name: s.at(row, name).to_string(),
                         months: [None; 13],
+                        inferred_exit: None,
                     });
-                    self.review.counted.push([false; 13]);
-                    self.review.exit.push(None);
                     self.employees.len() - 1
                 });
                 self.employees[e].months[m] = Some(EmployeeMonth { gross, vehicle, meal: meal_now, tax: line });
-                self.review.counted[e][m] = gross > 0;
                 if inferred_exit {
-                    self.review.exit[e] = Some(s.month);
+                    self.employees[e].inferred_exit = Some(s.month);
                 }
                 if m == 12 && !inferred_exit {
                     self.continuing_meals += employee_meals[&id];

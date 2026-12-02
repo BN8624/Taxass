@@ -68,10 +68,25 @@ fn sheet_shape(sheet: &Element) -> Vec<String> {
     out
 }
 
-/// 차이 목록(비었으면 같다)
+/// 원본에 없는 '확인할 사원' 줄(작성 안내 맨 끝)을 뺀다.
+fn without_review_rows(mut p: BTreeMap<String, Element>) -> BTreeMap<String, Element> {
+    if let Some(guide) = p.get_mut("xl/worksheets/guide.xml")
+        && let Some(data) = guide.child_mut("sheetData")
+    {
+        data.children.retain(|n| match n {
+            xml::Node::Element(row) => {
+                row.children_named("c").next().map(|c| c.text()) != Some(payroll::REVIEW_KEY.to_string())
+            }
+            xml::Node::Text(_) => true,
+        });
+    }
+    p
+}
+
+/// 차이 목록(비었으면 같다). 원본에 없는 '확인할 사원' 줄은 보지 않는다.
 pub fn compare(expected: &[u8], actual: &[u8]) -> Vec<String> {
-    let a = parts(expected);
-    let b = parts(actual);
+    let a = without_review_rows(parts(expected));
+    let b = without_review_rows(parts(actual));
     let mut diffs = Vec::new();
     let names_a: BTreeSet<_> = a.keys().collect();
     let names_b: BTreeSet<_> = b.keys().collect();

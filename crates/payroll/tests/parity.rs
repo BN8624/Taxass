@@ -62,23 +62,8 @@ fn ledger(dir: &str) -> payroll::Ledger {
     payroll::Ledger::build(&sources).unwrap()
 }
 
-/// 사원 단위 판단으로 다시 계산해도, 판단을 바꾸지 않으면 원본 결과와 같아야 한다.
 #[test]
-fn recomputing_from_default_review_matches_original() {
-    for dir in ["full", "payroll_only"] {
-        let mut l = ledger(dir);
-        let before = l.clone();
-        l.apply_review(l.default_review.clone());
-        assert_eq!(l.v, before.v, "{dir}");
-        assert_eq!(l.extra, before.extra, "{dir}");
-        let expected = std::fs::read(fixtures().join(dir).join("expected.xlsx")).unwrap();
-        let diffs = support::compare(&expected, &payroll::workbook_bytes(&l).unwrap());
-        assert!(diffs.is_empty(), "{dir}: {diffs:?}");
-    }
-}
-
-#[test]
-fn employees_needing_review_are_flagged() {
+fn employees_to_check_are_flagged() {
     use payroll::Flag;
     let l = ledger("full");
     let flags = |code: &str| l.employees.iter().find(|e| e.code == code).unwrap().flags();
@@ -88,44 +73,29 @@ fn employees_needing_review_are_flagged() {
     assert_eq!(flags("104"), vec![Flag::DecemberRefund]);
     assert_eq!(flags("105"), vec![Flag::ZeroPay(vec![6, 7])]);
     assert_eq!(flags("106"), vec![Flag::RefundThenStayed(2)]);
-    assert_eq!(l.default_review.exit[l.employees.iter().position(|e| e.code == "103").unwrap()], Some(8));
+    assert_eq!(l.employees.iter().find(|e| e.code == "103").unwrap().inferred_exit, Some(8));
 }
 
 #[test]
-fn review_changes_recompute_months_and_are_listed_in_guide() {
-    let mut l = ledger("full");
-    let pos = |l: &payroll::Ledger, code: &str| l.employees.iter().position(|e| e.code == code).unwrap();
-    let mut review = l.default_review.clone();
-    // 103: 8월 이후 휴직이었다 → 퇴사 아님
-    review.exit[pos(&l, "103")] = None;
-    // 104: 12월 환급은 연말정산 환급이었다 → 계속 근무
-    review.exit[pos(&l, "104")] = None;
-    // 105: 6월 무급휴직이지만 인원에 넣는다
-    review.counted[pos(&l, "105")][6] = true;
-    let before = l.v;
-    let net_dec = l.net[12][0].unwrap();
-    let h22_before = l.extra("H22").unwrap();
-    l.apply_review(review);
-
-    assert_eq!(l.v[8][7], Some(before[8][7].unwrap() - 1), "8월 퇴사 인원");
-    assert_eq!(l.v[8][8], Some(0), "8월 퇴사 누적급여");
-    assert_eq!(l.v[12][7], Some(0));
-    assert_eq!(l.v[12][9], Some(0), "12월 퇴사 세액");
-    assert_eq!(l.v[12][5], Some(net_dec), "12월 급여 소득세 = 월 합산세액");
-    assert_eq!(l.v[6][2], Some(before[6][2].unwrap() + 1), "6월 인원");
-    assert!(l.extra("H22").unwrap() > h22_before, "104가 계속근무자가 되어 연간 식대가 늘어난다");
-
+fn guide_ends_with_employees_to_check() {
+    let l = ledger("full");
     let guide = payroll::guide_lines(&l);
-    let changes: Vec<&str> = guide.iter().filter(|(k, _)| k == "검토 반영").map(|(_, v)| v.as_str()).collect();
+    let notes: Vec<&str> = guide.iter().filter(|(k, _)| k == payroll::REVIEW_KEY).map(|(_, v)| v.as_str()).collect();
+    // 급여대장에 처음 나온 순서(104는 3월 입사)
     assert_eq!(
-        changes,
-        // 사원은 급여대장에 처음 나온 순서(104는 3월 입사)
-        ["103 가상삼 · 8월 퇴사 → 계속 근무", "105 가상오 · 인원 포함 6월", "104 가상사 · 12월 퇴사 → 계속 근무"]
+        notes,
+        [
+            "103 가상삼 · 8월 이후 환급 없이 대장에서 빠짐 → 8월 퇴사로 집계(휴직이면 8월 G·H열 확인)",
+            "105 가상오 · 6월, 7월 지급액 0원 → 그 달 급여 인원에서 제외(B열)",
+            "106 가상육 · 2월 환급 후에도 계속 등재 → 환급 세액을 2월 급여 세액에 포함(E·F열)",
+            "104 가상사 · 12월 환급 → 12월 퇴사로 집계(연말정산 환급이면 12월 G~J열과 H22·H23 확인)",
+        ]
     );
-    assert!(guide.iter().any(|(k, v)| k == "사용자 보완" && v.starts_with("8월 퇴사 인원")));
+    // 맨 끝에 붙는다(원본 줄의 위치는 그대로).
+    let first = guide.iter().position(|(k, _)| k == payroll::REVIEW_KEY).unwrap();
+    assert!(guide[first..].iter().all(|(k, _)| k == payroll::REVIEW_KEY));
 
-    // 되돌리면 원본과 같다.
-    l.apply_review(l.default_review.clone());
-    let expected = std::fs::read(fixtures().join("full/expected.xlsx")).unwrap();
-    assert!(support::compare(&expected, &payroll::workbook_bytes(&l).unwrap()).is_empty());
+    // 급여대장만 있는 사업장: 4월에 환급 없이 빠진 사원
+    let station = payroll::guide_lines(&ledger("payroll_only"));
+    assert!(station.iter().any(|(k, v)| k == payroll::REVIEW_KEY && v.contains("4월 이후 환급 없이")));
 }

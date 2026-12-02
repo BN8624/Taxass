@@ -12,6 +12,9 @@ use crate::ledger::{LABELS, Ledger, MANUAL_COLS};
 use crate::source::{Sheet, col_index, col_name, num, num_opt};
 use crate::xml::{self, Element, Node};
 
+/// 작성 안내에서 실물과 대조할 사원 줄의 제목
+pub const REVIEW_KEY: &str = "확인할 사원";
+
 const TEMPLATE: &[u8] = include_bytes!("../assets/template.xlsx");
 const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -385,8 +388,9 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
             }
         }
     }
-    for change in ledger.review_changes() {
-        line("검토 반영", change);
+    // 원본에 없는 줄: 급여대장 실물과 대조할 사원(맨 끝에 붙여 원본 줄의 위치는 그대로 둔다)
+    for note in ledger.review_notes() {
+        line(REVIEW_KEY, note);
     }
     lines
 }

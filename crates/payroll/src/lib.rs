@@ -13,6 +13,6 @@ pub mod source;
 pub mod xml;
 
 pub use ledger::{EXTRA_KEYS, EXTRA_LABELS, LABELS, Ledger, MANUAL_COLS, PERSON_COLS};
-pub use output::{guide_lines, save, workbook_bytes};
-pub use review::{Employee, EmployeeMonth, Flag, Review, ReviewTotals};
+pub use output::{REVIEW_KEY, guide_lines, save, workbook_bytes};
+pub use review::{Employee, EmployeeMonth, Flag};
 pub use source::{BUSINESS, DAILY, MONTHLY, OTHER, Sheet, TYPES, num, num_opt};
