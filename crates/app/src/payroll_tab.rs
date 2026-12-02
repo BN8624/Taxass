@@ -1,4 +1,6 @@
-//! 급여·소득 집계 화면. 원본 Payroll 앱의 원천 파일 선택, 월별 미리보기, 인원·세액 보완, 저장을 옮겼다.
+//! 급여·소득 집계 화면. 원천 파일 선택, 월별 미리보기, 인원·퇴사 검토, 저장.
+//!
+//! 신고서·연말 조정 칸(D1, H23~H25, I23·J23)은 결과 엑셀에서 사람이 채우므로 앱에서 받지 않는다.
 
 // 월 번호(1~12)를 원본과 같은 첨자로 쓴다.
 #![allow(clippy::needless_range_loop)]
@@ -7,10 +9,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Color32, RichText};
-use payroll::{EXTRA_KEYS, EXTRA_LABELS, LABELS, Ledger, MANUAL_COLS, PERSON_COLS, Sheet, num_opt};
+use payroll::{LABELS, Ledger, Review, Sheet, num, num_opt};
 
 use crate::style;
-use crate::widgets::{parse_signed, signed_edit};
 
 /// 미리보기에 보이는 열(결과 양식의 열 번호)
 const PREVIEW_COLS: [usize; 16] = [2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17, 18, 21, 22];
@@ -21,19 +22,10 @@ enum View {
     Summary,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum EditView {
-    Monthly,
-    Yearly,
-    Info,
-}
-
-/// 보완 화면의 입력 내용(확정 전)
-struct Edit {
-    view: EditView,
-    /// [월][MANUAL_COLS 순서]
-    monthly: Vec<Vec<String>>,
-    extra: Vec<String>,
+/// 인원·퇴사 검토 화면의 판단(적용 전)
+struct ReviewDraft {
+    draft: Review,
+    only_flagged: bool,
 }
 
 pub struct PayrollTab {
@@ -42,7 +34,7 @@ pub struct PayrollTab {
     amended: bool,
     view: View,
     status: String,
-    edit: Option<Edit>,
+    edit: Option<ReviewDraft>,
 }
 
 impl Default for PayrollTab {
@@ -243,7 +235,7 @@ impl PayrollTab {
                 if ui.add_enabled(ready, save).clicked() {
                     self.save();
                 }
-                if ui.add_enabled(ready, egui::Button::new("인원·세액 보완")).clicked() {
+                if ui.add_enabled(ready, egui::Button::new("인원·퇴사 검토")).clicked() {
                     self.open_edit();
                 }
             });
@@ -338,7 +330,7 @@ impl PayrollTab {
             ui.add_space(8.0);
             ui.label(
                 RichText::new(
-                    "급여 인원은 지급액이 있는 사원만 셉니다. 미확인 항목은 ‘인원·세액 보완’에서 확인하세요.",
+                    "급여 인원은 지급액이 있는 사원만 셉니다. 휴직·재입사·연말 퇴사처럼 판단이 필요한 경우는 ‘인원·퇴사 검토’에서 확인하세요.",
                 )
                 .small()
                 .color(style::MUTED),
@@ -348,31 +340,7 @@ impl PayrollTab {
 
     fn open_edit(&mut self) {
         let Some(l) = &self.ledger else { return };
-        let monthly = (0..=12)
-            .map(|m| MANUAL_COLS.iter().map(|&c| if m == 0 { String::new() } else { num_opt(l.v[m][c]) }).collect())
-            .collect();
-        let extra = l.extra.iter().map(|(_, v)| num_opt(*v)).collect();
-        self.edit = Some(Edit { view: EditView::Monthly, monthly, extra });
-    }
-
-    /// 입력값을 검사해 반영한다. 원본 `EditForm.Apply`와 같다.
-    fn apply_edit(&mut self) -> Result<(), String> {
-        let (Some(edit), Some(ledger)) = (&self.edit, &mut self.ledger) else { return Ok(()) };
-        let mut monthly = [[None; MANUAL_COLS.len()]; 13];
-        for m in 1..=12 {
-            for (j, &c) in MANUAL_COLS.iter().enumerate() {
-                let label = format!("{m}월 {}", LABELS[c - 1]);
-                monthly[m][j] = parse_signed(&edit.monthly[m][j], !PERSON_COLS.contains(&c))
-                    .map_err(|()| format!("{label}에 올바른 정수를 입력하세요."))?;
-            }
-        }
-        let mut extra = Vec::new();
-        for (i, label) in EXTRA_LABELS.iter().enumerate() {
-            extra
-                .push(parse_signed(&edit.extra[i], true).map_err(|()| format!("{label}에 올바른 정수를 입력하세요."))?);
-        }
-        ledger.apply_edits(&monthly, &extra);
-        Ok(())
+        self.edit = Some(ReviewDraft { draft: l.review.clone(), only_flagged: false });
     }
 
     fn edit_ui(&mut self, ui: &mut egui::Ui) {
@@ -380,18 +348,10 @@ impl PayrollTab {
             self.edit = None;
             return;
         };
-        ui.add_space(6.0);
-        ui.label(RichText::new("인원·세액 보완").size(18.0).strong());
-        ui.label(
-            RichText::new("근거 자료로 확인한 칸만 입력하세요. 빈칸은 미확인, 0은 확인한 무실적입니다.\n월별 인원과 퇴사 정산세액을 입력하세요. 월 합계가 검증된 경우 급여 세액은 자동으로 역산됩니다.")
-                .color(style::MUTED),
-        );
         let mut close: Option<bool> = None;
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let edit = self.edit.as_mut().expect("보완 화면");
-            ui.selectable_value(&mut edit.view, EditView::Monthly, RichText::new("월별 입력").strong());
-            ui.selectable_value(&mut edit.view, EditView::Yearly, RichText::new("신고서·연말 조정").strong());
-            ui.selectable_value(&mut edit.view, EditView::Info, RichText::new("확인 사항").strong());
+            ui.label(RichText::new("인원·퇴사 검토").size(18.0).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let ok = egui::Button::new(RichText::new("적용").strong().color(Color32::WHITE)).fill(style::TEAL);
                 if ui.add(ok).clicked() {
@@ -400,91 +360,133 @@ impl PayrollTab {
                 if ui.button("취소").clicked() {
                     close = Some(false);
                 }
+                let edit = self.edit.as_mut().expect("검토 화면");
+                if ui.button("원래 추정으로").clicked() {
+                    edit.draft = ledger.default_review.clone();
+                }
+                ui.checkbox(&mut edit.only_flagged, "확인 필요한 사원만");
             });
         });
+        ui.label(
+            RichText::new(
+                "칸을 누르면 그 달 급여 인원에 넣거나 뺍니다(색칠된 칸이 인원). 퇴사월은 사원마다 고릅니다. \
+                 주황색 사원은 급여대장만으로 판단하기 어려운 경우입니다. 금액 단위는 만원입니다.",
+            )
+            .color(style::MUTED),
+        );
         ui.separator();
-        let edit = self.edit.as_mut().expect("보완 화면");
-        egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| match edit.view {
-            EditView::Monthly => {
-                egui::Grid::new("payroll-edit").striped(true).spacing([8.0, 4.0]).show(ui, |ui| {
-                    ui.label(RichText::new("월").strong());
-                    for &c in &MANUAL_COLS {
-                        ui.label(RichText::new(LABELS[c - 1]).strong().small());
+
+        let edit = self.edit.as_mut().expect("검토 화면");
+        let totals = ledger.review_totals(&edit.draft);
+        let base = ledger.review_totals(&ledger.default_review);
+        let orange = Color32::from_rgb(196, 110, 0);
+        egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+            egui::Grid::new("payroll-review").striped(true).spacing([4.0, 4.0]).show(ui, |ui| {
+                ui.label(RichText::new("사원코드").strong().small());
+                ui.label(RichText::new("성명").strong().small());
+                for m in 1..=12 {
+                    ui.vertical_centered(|ui| ui.label(RichText::new(format!("{m}월")).strong().small()));
+                }
+                ui.label(RichText::new("퇴사").strong().small());
+                ui.label(RichText::new("확인할 점").strong().small());
+                ui.end_row();
+
+                for (i, e) in ledger.employees.iter().enumerate() {
+                    let flags = e.flags();
+                    if edit.only_flagged && flags.is_empty() {
+                        continue;
                     }
-                    ui.end_row();
-                    for m in 1..=12 {
-                        ui.label(format!("{m}월"));
-                        for (j, &c) in MANUAL_COLS.iter().enumerate() {
-                            let derived = (c == 5 || c == 6) && ledger.net[m][c - 5].is_some();
-                            if derived {
-                                // 월 합산세액에서 퇴사 세액을 뺀 값(직접 고치지 않는다)
-                                let exit_j = MANUAL_COLS.iter().position(|&x| x == c + 4).expect("퇴사 세액 열");
-                                let exit = parse_signed(&edit.monthly[m][exit_j], true);
-                                let shown = match exit {
-                                    Ok(v) => num_opt(v.map(|e| ledger.net[m][c - 5].unwrap_or(0) - e)),
-                                    Err(()) => String::new(),
-                                };
-                                let tip = format!(
-                                    "월 합산세액 {}원에서 퇴사 정산세액을 뺀 값입니다.",
-                                    num_opt(ledger.net[m][c - 5])
-                                );
-                                ui.add_sized([110.0, 24.0], egui::Label::new(RichText::new(shown).color(style::MUTED)))
-                                    .on_hover_text(tip);
-                            } else {
-                                signed_edit(ui, &mut edit.monthly[m][j], 110.0);
-                            }
+                    let changed = edit.draft.counted[i] != ledger.default_review.counted[i]
+                        || edit.draft.exit[i] != ledger.default_review.exit[i];
+                    let name_color = if !flags.is_empty() { orange } else { style::INK };
+                    ui.label(RichText::new(&e.code).color(name_color));
+                    let name = if changed { format!("{} ✎", e.name) } else { e.name.clone() };
+                    ui.label(RichText::new(name).color(name_color).strong());
+                    for m in 1..=12usize {
+                        let Some(row) = e.months[m] else {
+                            ui.vertical_centered(|ui| ui.label(RichText::new("·").color(Color32::from_gray(190))));
+                            continue;
+                        };
+                        let counted = edit.draft.counted[i][m];
+                        let is_exit = edit.draft.exit[i] == Some(m as u32);
+                        let man = (row.gross as f64 / 10_000.0).round() as i64;
+                        let mut text = RichText::new(if is_exit { format!("{man} 퇴") } else { man.to_string() });
+                        text = if counted {
+                            text.color(style::INK)
+                        } else {
+                            text.color(Color32::from_gray(150)).strikethrough()
+                        };
+                        let mut button = egui::Button::new(text.small())
+                            .fill(if counted { Color32::from_rgb(204, 232, 228) } else { Color32::WHITE })
+                            .min_size(egui::vec2(52.0, 24.0));
+                        if is_exit {
+                            button = button.stroke(egui::Stroke::new(1.5, style::ERROR));
                         }
-                        ui.end_row();
+                        let mut tip = format!("{m}월 지급액 {}원", num(row.gross));
+                        if row.vehicle != 0 {
+                            tip.push_str(&format!(" · 자가운전 {}원", num(row.vehicle)));
+                        }
+                        tip.push_str(&format!(" · 소득세 {}원 · 지방소득세 {}원", num(row.tax[0]), num(row.tax[1])));
+                        if row.refund() {
+                            tip.push_str(" (환급)");
+                        }
+                        tip.push_str(&format!("\n누적 지급액(자가운전 제외) {}원", num(e.cumulative(m as u32))));
+                        tip.push_str(if counted {
+                            "\n누르면 인원에서 뺍니다."
+                        } else {
+                            "\n누르면 인원에 넣습니다."
+                        });
+                        if ui.add(button).on_hover_text(tip).clicked() {
+                            edit.draft.counted[i][m] = !counted;
+                        }
                     }
-                });
-            }
-            EditView::Yearly => {
-                egui::Grid::new("payroll-extra").striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
-                    ui.label(RichText::new("결과 셀").strong());
-                    ui.label(RichText::new("보완 항목").strong());
-                    ui.label(RichText::new("금액 (원)").strong());
+                    let current = edit.draft.exit[i];
+                    let label = |x: Option<u32>| x.map_or("계속 근무".to_string(), |m| format!("{m}월 퇴사"));
+                    egui::ComboBox::from_id_salt(("exit", i)).selected_text(label(current)).width(96.0).show_ui(
+                        ui,
+                        |ui| {
+                            ui.selectable_value(&mut edit.draft.exit[i], None, label(None));
+                            for m in e.listed() {
+                                ui.selectable_value(&mut edit.draft.exit[i], Some(m), label(Some(m)));
+                            }
+                        },
+                    );
+                    let note = flags.iter().map(|f| f.describe()).collect::<Vec<_>>().join(" / ");
+                    ui.label(RichText::new(note).small().color(orange));
                     ui.end_row();
-                    for (i, key) in EXTRA_KEYS.iter().enumerate() {
-                        ui.label(*key);
-                        ui.label(EXTRA_LABELS[i]);
-                        signed_edit(ui, &mut edit.extra[i], 180.0);
-                        ui.end_row();
+                }
+
+                // 월 합계(바뀐 값은 청록색)
+                let summary = |ui: &mut egui::Ui, title: &str, now: &[i64; 13], before: &[i64; 13], man: bool| {
+                    ui.label("");
+                    ui.label(RichText::new(title).strong().small());
+                    for m in 1..=12 {
+                        let v = if man { (now[m] as f64 / 10_000.0).round() as i64 } else { now[m] };
+                        let color = if now[m] != before[m] { style::TEAL } else { style::INK };
+                        ui.vertical_centered(|ui| ui.label(RichText::new(v.to_string()).strong().color(color)));
                     }
-                });
-            }
-            EditView::Info => {
-                let mut lines = vec![
-                    "지급액계가 0원인 달은 공제가 있어도 급여 인원에서 제외합니다.".to_string(),
-                    format!(
-                        "연간 급여 세액  {}원 / {}원",
-                        payroll::num(ledger.annual(5)),
-                        payroll::num(ledger.annual(6))
-                    ),
-                    format!(
-                        "연간 퇴사 세액  {}원 / {}원",
-                        payroll::num(ledger.annual(9)),
-                        payroll::num(ledger.annual(10))
-                    ),
-                ];
-                lines.extend(ledger.notes.iter().cloned());
-                for l in lines {
-                    ui.label(l);
-                    ui.add_space(6.0);
-                }
-            }
+                    ui.end_row();
+                };
+                summary(ui, "급여 인원", &totals.count, &base.count, false);
+                summary(ui, "퇴사 인원", &totals.exits, &base.exits, false);
+                summary(ui, "퇴사 누적급여", &totals.exit_pay, &base.exit_pay, true);
+            });
         });
+
         match close {
-            Some(true) => match self.apply_edit() {
-                Ok(()) => {
-                    self.amended = true;
-                    self.edit = None;
-                    self.view = View::Summary;
-                    self.status = "보완값을 반영했습니다. 결과 엑셀을 저장하세요.".into();
+            Some(true) => {
+                let draft = self.edit.take().expect("검토 화면").draft;
+                if let Some(l) = &mut self.ledger {
+                    self.amended = draft != l.default_review;
+                    l.apply_review(draft);
                 }
-                Err(e) => {
-                    rfd::MessageDialog::new().set_title("보완값 확인").set_description(e).show();
-                }
-            },
+                self.view = View::Summary;
+                self.status = if self.amended {
+                    "검토 결과를 반영했습니다. 결과 엑셀을 저장하세요.".into()
+                } else {
+                    "원래 추정대로 집계합니다. 결과 엑셀을 저장하세요.".into()
+                };
+            }
             Some(false) => self.edit = None,
             None => {}
         }

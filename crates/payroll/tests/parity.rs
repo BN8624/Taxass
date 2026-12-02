@@ -57,29 +57,75 @@ fn comparator_notices_differences() {
     assert!(support::compare(&a, &a).is_empty());
 }
 
+fn ledger(dir: &str) -> payroll::Ledger {
+    let sources: Vec<_> = inputs(&fixtures().join(dir)).iter().map(|p| payroll::Sheet::read(p).unwrap()).collect();
+    payroll::Ledger::build(&sources).unwrap()
+}
+
+/// 사원 단위 판단으로 다시 계산해도, 판단을 바꾸지 않으면 원본 결과와 같아야 한다.
 #[test]
-fn edits_recompute_salary_tax_and_are_listed_in_guide() {
-    let dir = fixtures().join("full");
-    let sources: Vec<_> = inputs(&dir).iter().map(|p| payroll::Sheet::read(p).unwrap()).collect();
-    let mut ledger = payroll::Ledger::build(&sources).unwrap();
-    let mut monthly = [[None; payroll::MANUAL_COLS.len()]; 13];
-    for (m, row) in monthly.iter_mut().enumerate().skip(1) {
-        for (j, &c) in payroll::MANUAL_COLS.iter().enumerate() {
-            row[j] = ledger.v[m][c];
-        }
+fn recomputing_from_default_review_matches_original() {
+    for dir in ["full", "payroll_only"] {
+        let mut l = ledger(dir);
+        let before = l.clone();
+        l.apply_review(l.default_review.clone());
+        assert_eq!(l.v, before.v, "{dir}");
+        assert_eq!(l.extra, before.extra, "{dir}");
+        let expected = std::fs::read(fixtures().join(dir).join("expected.xlsx")).unwrap();
+        let diffs = support::compare(&expected, &payroll::workbook_bytes(&l).unwrap());
+        assert!(diffs.is_empty(), "{dir}: {diffs:?}");
     }
-    let exit_tax = payroll::MANUAL_COLS.iter().position(|&c| c == 9).unwrap();
-    monthly[5][exit_tax] = Some(-100_000);
-    let mut extra: Vec<Option<i64>> = ledger.extra.iter().map(|(_, v)| *v).collect();
-    extra[payroll::EXTRA_KEYS.iter().position(|k| *k == "I23").unwrap()] = Some(-614_930);
-    let net = ledger.net[5][0].unwrap();
-    ledger.apply_edits(&monthly, &extra);
-    assert_eq!(ledger.v[5][5], Some(net + 100_000), "급여 소득세 = 월 합산 - 퇴사 세액");
-    assert_eq!(ledger.extra("I23"), Some(-614_930));
-    let guide = payroll::guide_lines(&ledger);
-    assert!(guide.iter().any(|(k, v)| k == "사용자 보완" && v.starts_with("5월 퇴사 소득세")), "{guide:?}");
-    assert!(guide.iter().any(|(k, v)| k == "사용자 보완" && v.starts_with("5월 급여 소득세")));
-    // 보완한 값은 결과 엑셀에도 들어간다.
-    let bytes = payroll::workbook_bytes(&ledger).unwrap();
-    assert!(!bytes.is_empty());
+}
+
+#[test]
+fn employees_needing_review_are_flagged() {
+    use payroll::Flag;
+    let l = ledger("full");
+    let flags = |code: &str| l.employees.iter().find(|e| e.code == code).unwrap().flags();
+    assert_eq!(flags("101"), vec![]);
+    assert_eq!(flags("102"), vec![], "환급하며 퇴사한 경우는 확인할 것이 없다");
+    assert_eq!(flags("103"), vec![Flag::LeftWithoutRefund(8)]);
+    assert_eq!(flags("104"), vec![Flag::DecemberRefund]);
+    assert_eq!(flags("105"), vec![Flag::ZeroPay(vec![6, 7])]);
+    assert_eq!(flags("106"), vec![Flag::RefundThenStayed(2)]);
+    assert_eq!(l.default_review.exit[l.employees.iter().position(|e| e.code == "103").unwrap()], Some(8));
+}
+
+#[test]
+fn review_changes_recompute_months_and_are_listed_in_guide() {
+    let mut l = ledger("full");
+    let pos = |l: &payroll::Ledger, code: &str| l.employees.iter().position(|e| e.code == code).unwrap();
+    let mut review = l.default_review.clone();
+    // 103: 8월 이후 휴직이었다 → 퇴사 아님
+    review.exit[pos(&l, "103")] = None;
+    // 104: 12월 환급은 연말정산 환급이었다 → 계속 근무
+    review.exit[pos(&l, "104")] = None;
+    // 105: 6월 무급휴직이지만 인원에 넣는다
+    review.counted[pos(&l, "105")][6] = true;
+    let before = l.v;
+    let net_dec = l.net[12][0].unwrap();
+    let h22_before = l.extra("H22").unwrap();
+    l.apply_review(review);
+
+    assert_eq!(l.v[8][7], Some(before[8][7].unwrap() - 1), "8월 퇴사 인원");
+    assert_eq!(l.v[8][8], Some(0), "8월 퇴사 누적급여");
+    assert_eq!(l.v[12][7], Some(0));
+    assert_eq!(l.v[12][9], Some(0), "12월 퇴사 세액");
+    assert_eq!(l.v[12][5], Some(net_dec), "12월 급여 소득세 = 월 합산세액");
+    assert_eq!(l.v[6][2], Some(before[6][2].unwrap() + 1), "6월 인원");
+    assert!(l.extra("H22").unwrap() > h22_before, "104가 계속근무자가 되어 연간 식대가 늘어난다");
+
+    let guide = payroll::guide_lines(&l);
+    let changes: Vec<&str> = guide.iter().filter(|(k, _)| k == "검토 반영").map(|(_, v)| v.as_str()).collect();
+    assert_eq!(
+        changes,
+        // 사원은 급여대장에 처음 나온 순서(104는 3월 입사)
+        ["103 가상삼 · 8월 퇴사 → 계속 근무", "105 가상오 · 인원 포함 6월", "104 가상사 · 12월 퇴사 → 계속 근무"]
+    );
+    assert!(guide.iter().any(|(k, v)| k == "사용자 보완" && v.starts_with("8월 퇴사 인원")));
+
+    // 되돌리면 원본과 같다.
+    l.apply_review(l.default_review.clone());
+    let expected = std::fs::read(fixtures().join("full/expected.xlsx")).unwrap();
+    assert!(support::compare(&expected, &payroll::workbook_bytes(&l).unwrap()).is_empty());
 }

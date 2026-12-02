@@ -21,8 +21,11 @@ fn real_sets_match_original() {
             .collect();
         inputs.sort();
         let sources: Vec<_> = inputs.iter().map(|p| payroll::Sheet::read(p).unwrap()).collect();
-        let ledger = payroll::Ledger::build(&sources).unwrap();
+        let mut ledger = payroll::Ledger::build(&sources).unwrap();
         let actual = payroll::workbook_bytes(&ledger).unwrap();
+        // 사원 단위 판단으로 다시 계산해도 같아야 한다.
+        ledger.apply_review(ledger.default_review.clone());
+        assert_eq!(actual, payroll::workbook_bytes(&ledger).unwrap(), "{}", dir.display());
         let diffs = support::compare(&expected, &actual);
         println!("{}: 차이 {}개", dir.display(), diffs.len());
         for d in diffs.iter().take(20) {

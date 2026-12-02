@@ -385,6 +385,9 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
             }
         }
     }
+    for change in ledger.review_changes() {
+        line("검토 반영", change);
+    }
     lines
 }
 

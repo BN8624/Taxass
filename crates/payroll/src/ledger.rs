@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use regex::Regex;
 
+use crate::review::{Employee, EmployeeMonth, Review};
 use crate::source::{BUSINESS, DAILY, MONTHLY, OTHER, Sheet, TYPES, num};
 
 pub const LABELS: [&str; 24] = [
@@ -85,6 +86,12 @@ pub struct Ledger {
     pub has_other: bool,
     /// [월][소득세·지방세] 급여대장의 월 세목 합계(퇴사분 포함)
     pub net: [[Option<i64>; 2]; 13],
+    /// 급여대장에 나온 사원(처음 나온 순서)
+    pub employees: Vec<Employee>,
+    /// 원천만으로 추정한 인원·퇴사 판단
+    pub default_review: Review,
+    /// 지금 반영된 판단
+    pub review: Review,
 }
 
 static RE_ID_SEPARATORS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s-]").unwrap());
@@ -155,6 +162,9 @@ impl Ledger {
             has_business: false,
             has_other: false,
             net: [[None; 2]; 13],
+            employees: Vec::new(),
+            default_review: Review::default(),
+            review: Review::default(),
         }
     }
 
@@ -221,11 +231,13 @@ impl Ledger {
             data.income(other, true)?;
         }
         data.source_values = data.v;
+        data.default_review = data.review.clone();
         Ok(data)
     }
 
     fn read_months(&mut self, monthly: &[&Sheet]) -> Result<(), String> {
         let mut cumulative: HashMap<String, i64> = HashMap::new();
+        let mut index: HashMap<String, usize> = HashMap::new();
         let mut employee_meals: HashMap<String, i64> = HashMap::new();
         let mut last: HashMap<String, u32> = HashMap::new();
         for sheet in monthly {
@@ -293,6 +305,21 @@ impl Ledger {
                 let refund = line.iter().any(|v| *v < 0);
                 let last_row = last[&id] == s.month;
                 let inferred_exit = last_row && (m < 12 || refund);
+                let e = *index.entry(id.clone()).or_insert_with(|| {
+                    self.employees.push(Employee {
+                        code: id.clone(),
+                        name: s.at(row, name).to_string(),
+                        months: [None; 13],
+                    });
+                    self.review.counted.push([false; 13]);
+                    self.review.exit.push(None);
+                    self.employees.len() - 1
+                });
+                self.employees[e].months[m] = Some(EmployeeMonth { gross, vehicle, meal: meal_now, tax: line });
+                self.review.counted[e][m] = gross > 0;
+                if inferred_exit {
+                    self.review.exit[e] = Some(s.month);
+                }
                 if m == 12 && !inferred_exit {
                     self.continuing_meals += employee_meals[&id];
                     self.continuing_taxable_pay += cumulative[&id] - employee_meals[&id];
@@ -493,26 +520,6 @@ impl Ledger {
             return Err(s.err(total_row, "지급 상세와 연간소득계의 금액 또는 세액이 다릅니다."));
         }
         Ok(())
-    }
-
-    /// 인원·세액 보완을 반영한다. `monthly[m][j]`는 `MANUAL_COLS[j]` 열의 값이다.
-    /// 월 합산세액이 있는 달의 급여 세액(E·F)은 퇴사 세액(I·J)을 뺀 값으로 다시 계산한다.
-    pub fn apply_edits(&mut self, monthly: &[[Option<i64>; MANUAL_COLS.len()]; 13], extra: &[Option<i64>]) {
-        for m in 1..=12 {
-            for (j, &c) in MANUAL_COLS.iter().enumerate() {
-                self.v[m][c] = monthly[m][j];
-            }
-        }
-        for (i, key) in EXTRA_KEYS.iter().enumerate() {
-            self.set_extra(key, extra.get(i).copied().flatten());
-        }
-        for m in 1..=12 {
-            for t in 0..2 {
-                if let Some(net) = self.net[m][t] {
-                    self.v[m][5 + t] = self.v[m][9 + t].map(|exit| net - exit);
-                }
-            }
-        }
     }
 }
 
