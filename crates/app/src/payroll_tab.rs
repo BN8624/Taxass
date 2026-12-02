@@ -13,8 +13,9 @@ use payroll::{LABELS, Ledger, Review, Sheet, num, num_opt};
 
 use crate::style;
 
-/// 미리보기에 보이는 열(결과 양식의 열 번호)
-const PREVIEW_COLS: [usize; 16] = [2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17, 18, 21, 22];
+/// 미리보기에 보이는 급여 열(결과 양식의 열 번호). 사람이 판단할 부분은 급여뿐이고,
+/// 일용직·사업소득·기타소득은 원천 자료 그대로 결과 엑셀에 들어가므로 화면에 표로 띄우지 않는다.
+const PREVIEW_COLS: [usize; 10] = [2, 3, 5, 6, 7, 8, 9, 10, 11, 12];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -329,6 +330,16 @@ impl PayrollTab {
             });
             ui.add_space(8.0);
             ui.label(
+                RichText::new(format!(
+                    "일용직 {} · 사업소득 {} · 기타소득 {}은(는) 원천 자료 그대로 결과 엑셀에 들어갑니다.",
+                    records(ledger.has_daily, ledger.day_records),
+                    records(ledger.has_business, ledger.biz_records),
+                    records(ledger.has_other, ledger.other_records)
+                ))
+                .small()
+                .color(style::MUTED),
+            );
+            ui.label(
                 RichText::new(
                     "급여 인원은 지급액이 있는 사원만 셉니다. 휴직·재입사·연말 퇴사처럼 판단이 필요한 경우는 ‘인원·퇴사 검토’에서 확인하세요.",
                 )
@@ -370,7 +381,7 @@ impl PayrollTab {
         ui.label(
             RichText::new(
                 "칸을 누르면 그 달 급여 인원에 넣거나 뺍니다(색칠된 칸이 인원). 퇴사월은 사원마다 고릅니다. \
-                 주황색 사원은 급여대장만으로 판단하기 어려운 경우입니다. 금액 단위는 만원입니다.",
+                 주황색 사원은 급여대장만으로 판단하기 어려운 경우입니다(이름에 마우스를 올리면 이유가 보입니다).",
             )
             .color(style::MUTED),
         );
@@ -384,10 +395,10 @@ impl PayrollTab {
             egui::Grid::new("payroll-review").striped(true).spacing([4.0, 4.0]).show(ui, |ui| {
                 ui.label(RichText::new("사원코드").strong().small());
                 ui.label(RichText::new("성명").strong().small());
+                ui.label(RichText::new("퇴사").strong().small());
                 for m in 1..=12 {
                     ui.vertical_centered(|ui| ui.label(RichText::new(format!("{m}월")).strong().small()));
                 }
-                ui.label(RichText::new("퇴사").strong().small());
                 ui.label(RichText::new("확인할 점").strong().small());
                 ui.end_row();
 
@@ -401,7 +412,22 @@ impl PayrollTab {
                     let name_color = if !flags.is_empty() { orange } else { style::INK };
                     ui.label(RichText::new(&e.code).color(name_color));
                     let name = if changed { format!("{} ✎", e.name) } else { e.name.clone() };
-                    ui.label(RichText::new(name).color(name_color).strong());
+                    let note = flags.iter().map(|f| f.describe()).collect::<Vec<_>>().join("\n");
+                    let name_label = ui.label(RichText::new(name).color(name_color).strong());
+                    if !note.is_empty() {
+                        name_label.on_hover_text(&note);
+                    }
+                    let current = edit.draft.exit[i];
+                    let label = |x: Option<u32>| x.map_or("계속 근무".to_string(), |m| format!("{m}월 퇴사"));
+                    egui::ComboBox::from_id_salt(("exit", i)).selected_text(label(current)).width(96.0).show_ui(
+                        ui,
+                        |ui| {
+                            ui.selectable_value(&mut edit.draft.exit[i], None, label(None));
+                            for m in e.listed() {
+                                ui.selectable_value(&mut edit.draft.exit[i], Some(m), label(Some(m)));
+                            }
+                        },
+                    );
                     for m in 1..=12usize {
                         let Some(row) = e.months[m] else {
                             ui.vertical_centered(|ui| ui.label(RichText::new("·").color(Color32::from_gray(190))));
@@ -409,8 +435,8 @@ impl PayrollTab {
                         };
                         let counted = edit.draft.counted[i][m];
                         let is_exit = edit.draft.exit[i] == Some(m as u32);
-                        let man = (row.gross as f64 / 10_000.0).round() as i64;
-                        let mut text = RichText::new(if is_exit { format!("{man} 퇴") } else { man.to_string() });
+                        let pay = num(row.gross);
+                        let mut text = RichText::new(if is_exit { format!("{pay} 퇴") } else { pay });
                         text = if counted {
                             text.color(style::INK)
                         } else {
@@ -418,7 +444,7 @@ impl PayrollTab {
                         };
                         let mut button = egui::Button::new(text.small())
                             .fill(if counted { Color32::from_rgb(204, 232, 228) } else { Color32::WHITE })
-                            .min_size(egui::vec2(52.0, 24.0));
+                            .min_size(egui::vec2(88.0, 24.0));
                         if is_exit {
                             button = button.stroke(egui::Stroke::new(1.5, style::ERROR));
                         }
@@ -440,36 +466,26 @@ impl PayrollTab {
                             edit.draft.counted[i][m] = !counted;
                         }
                     }
-                    let current = edit.draft.exit[i];
-                    let label = |x: Option<u32>| x.map_or("계속 근무".to_string(), |m| format!("{m}월 퇴사"));
-                    egui::ComboBox::from_id_salt(("exit", i)).selected_text(label(current)).width(96.0).show_ui(
-                        ui,
-                        |ui| {
-                            ui.selectable_value(&mut edit.draft.exit[i], None, label(None));
-                            for m in e.listed() {
-                                ui.selectable_value(&mut edit.draft.exit[i], Some(m), label(Some(m)));
-                            }
-                        },
-                    );
-                    let note = flags.iter().map(|f| f.describe()).collect::<Vec<_>>().join(" / ");
-                    ui.label(RichText::new(note).small().color(orange));
+                    ui.label(RichText::new(note.replace('\n', " / ")).small().color(orange));
                     ui.end_row();
                 }
 
                 // 월 합계(바뀐 값은 청록색)
-                let summary = |ui: &mut egui::Ui, title: &str, now: &[i64; 13], before: &[i64; 13], man: bool| {
+                let summary = |ui: &mut egui::Ui, title: &str, now: &[i64; 13], before: &[i64; 13]| {
                     ui.label("");
                     ui.label(RichText::new(title).strong().small());
+                    ui.label("");
                     for m in 1..=12 {
-                        let v = if man { (now[m] as f64 / 10_000.0).round() as i64 } else { now[m] };
                         let color = if now[m] != before[m] { style::TEAL } else { style::INK };
-                        ui.vertical_centered(|ui| ui.label(RichText::new(v.to_string()).strong().color(color)));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(num(now[m])).strong().color(color))
+                        });
                     }
                     ui.end_row();
                 };
-                summary(ui, "급여 인원", &totals.count, &base.count, false);
-                summary(ui, "퇴사 인원", &totals.exits, &base.exits, false);
-                summary(ui, "퇴사 누적급여", &totals.exit_pay, &base.exit_pay, true);
+                summary(ui, "급여 인원", &totals.count, &base.count);
+                summary(ui, "퇴사 인원", &totals.exits, &base.exits);
+                summary(ui, "퇴사 누적급여", &totals.exit_pay, &base.exit_pay);
             });
         });
 

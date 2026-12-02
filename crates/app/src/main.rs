@@ -101,7 +101,7 @@ fn main() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("TaxLoom")
-            .with_inner_size([960.0, 760.0])
+            .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([760.0, 600.0])
             .with_drag_and_drop(true),
         renderer: startup::renderer(),
