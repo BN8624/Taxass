@@ -34,6 +34,9 @@ fn fmt_width(w: f64) -> String {
     format!("{w}")
 }
 
+/// 반기별 시트에서 중도퇴사자 목록을 적기 시작하는 행
+const EXITS_FIRST_ROW: usize = 29;
+
 #[derive(Default)]
 struct Writer {
     /// 이 시트에 넣은 값(열 너비 계산과 합계에 쓴다)
@@ -190,6 +193,12 @@ impl Writer {
             let a1 = cell(&mut grid, "A1");
             *a1 = text_cell("A", 1, &ledger.employer);
         }
+        // 중도퇴사자: 표 아래 A29부터 "퇴사월. 성명"
+        for (i, e) in ledger.exits.iter().enumerate() {
+            let month = e.month.map_or("?".to_string(), |m| m.to_string());
+            *cell(&mut grid, &format!("A{}", EXITS_FIRST_ROW + i)) =
+                text_cell("A", EXITS_FIRST_ROW + i, &format!("{month}. {}", e.name));
+        }
         let l21 = self.get("L21");
         self.put(&mut grid, "D26", l21, Some("L21"));
         self.put(&mut grid, "H26", l21, Some("L21"));
@@ -215,6 +224,11 @@ impl Writer {
             }
         }
         worksheet.children[grid_pos] = Node::Element(grid);
+        if !ledger.exits.is_empty()
+            && let Some(d) = worksheet.child_mut("dimension")
+        {
+            d.set_attr("ref", format!("A1:X{}", EXITS_FIRST_ROW + ledger.exits.len() - 1));
+        }
         if !ledger.employer.is_empty() {
             let merges = worksheet.child_mut("mergeCells").expect("mergeCells");
             merges.push(Element::new("mergeCell").with_attr("ref", "A1:B1"));
@@ -504,6 +518,15 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
                 );
             }
         }
+    }
+    if !ledger.exits.is_empty() {
+        line(
+            "중도퇴사자",
+            format!(
+                "중도퇴사자 목록 {}명을 사원코드로 급여대장과 맞춰 반기별 시트 A{EXITS_FIRST_ROW}부터 \"퇴사월. 성명\"으로 적었습니다. 퇴사월은 급여대장의 마지막 등재월(중도퇴사 정산월)입니다.",
+                ledger.exits.len()
+            ),
+        );
     }
     // 원본에 없는 줄: 급여대장 실물과 대조할 사원(맨 끝에 붙여 원본 줄의 위치는 그대로 둔다)
     for note in ledger.review_notes() {

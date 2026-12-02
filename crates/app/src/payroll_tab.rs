@@ -102,10 +102,11 @@ impl PayrollTab {
             }
             Some(l) => {
                 self.status = format!(
-                    "급여대장 12개월 · 일용직 {} · 사업소득 {} · 기타소득 {}   |   월별 집계를 저장할 수 있습니다.",
+                    "급여대장 12개월 · 일용직 {} · 사업소득 {} · 기타소득 {} · 중도퇴사자 {}   |   월별 집계를 저장할 수 있습니다.",
                     records(l.has_daily, l.day_records),
                     records(l.has_business, l.biz_records),
-                    records(l.has_other, l.other_records)
+                    records(l.has_other, l.other_records),
+                    if l.exits.is_empty() { "미입력".to_string() } else { format!("{}명", l.exits.len()) }
                 );
                 self.view = View::Summary;
             }

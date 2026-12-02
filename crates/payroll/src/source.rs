@@ -16,7 +16,9 @@ pub const MONTHLY: &str = "월별 급여대장";
 pub const DAILY: &str = "일용직";
 pub const BUSINESS: &str = "사업소득";
 pub const OTHER: &str = "기타소득";
-pub const TYPES: [&str; 4] = [MONTHLY, DAILY, BUSINESS, OTHER];
+/// 중도퇴사자 목록(연말정산 프로그램의 Code·사원명 목록). 원본 Payroll에는 없는 유형이다.
+pub const EXITS: &str = "중도퇴사자";
+pub const TYPES: [&str; 5] = [MONTHLY, DAILY, BUSINESS, OTHER, EXITS];
 
 /// 한 행의 셀: (열 번호, 값). 엑셀에 나온 순서를 지킨다(머리글을 앞에서부터 찾기 때문).
 pub type Row = Vec<(u32, String)>;
@@ -226,6 +228,8 @@ impl Sheet {
                 s.kind = DAILY;
             } else if s.header(1, "소득자명") > 0 && s.header(1, "지급년월일") > 0 {
                 s.kind = BUSINESS;
+            } else if s.header(1, "Code") > 0 && s.header(1, "사원명") > 0 && s.header(1, "완료") > 0 {
+                s.kind = EXITS;
             }
             if !s.kind.is_empty() {
                 found.push(s);

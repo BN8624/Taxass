@@ -167,3 +167,43 @@ fn daily_rows_without_id_are_told_apart_by_name() {
     }
     assert!(without_id.notes.iter().any(|n| n.contains("식별번호가 없는 행은 성명으로 구분")));
 }
+
+#[test]
+fn exit_list_is_written_below_the_table() {
+    let mut sources: Vec<_> =
+        inputs(&fixtures().join("full")).iter().map(|p| payroll::Sheet::read(p).unwrap()).collect();
+    let base = payroll::Ledger::build(&sources).unwrap();
+    let month_of = |code: &str| base.employees.iter().find(|e| e.code == code).unwrap().inferred_exit;
+    let cell = |c: u32, v: &str| (c, v.to_string());
+    let mut rows = std::collections::BTreeMap::new();
+    rows.insert(1, vec![cell(1, "Code"), cell(2, "사원명"), cell(3, "완료")]);
+    // 목록 순서와 상관없이 퇴사월 순으로 적고, 급여대장에 없는 사람은 ?로 적는다.
+    rows.insert(2, vec![cell(1, "999"), cell(2, "없는사람"), cell(3, "완료/마감")]);
+    rows.insert(3, vec![cell(1, "103"), cell(2, "가상셋"), cell(3, "완료/마감")]);
+    rows.insert(4, vec![cell(1, "102"), cell(2, "가상둘"), cell(3, "완료/마감")]);
+    sources.push(payroll::Sheet {
+        path: "중도퇴사자.xlsx".into(),
+        kind: payroll::EXITS,
+        month: 0,
+        payroll_year: 0,
+        employer: String::new(),
+        date1904: false,
+        rows,
+    });
+    let l = payroll::Ledger::build(&sources).unwrap();
+    let (m102, m103) = (month_of("102").unwrap(), month_of("103").unwrap());
+    assert!(m102 < m103, "{m102} {m103}");
+    let lines: Vec<String> =
+        l.exits.iter().map(|e| format!("{}. {}", e.month.map_or("?".into(), |m| m.to_string()), e.name)).collect();
+    assert_eq!(lines, [format!("{m102}. 가상둘"), format!("{m103}. 가상셋"), "?. 없는사람".to_string()]);
+    assert!(l.notes.iter().any(|n| n.contains("없는사람")));
+
+    let bytes = payroll::workbook_bytes(&l).unwrap();
+    let sheet = part(&bytes, "xl/worksheets/sheet1.xml");
+    for (i, line) in lines.iter().enumerate() {
+        assert!(sheet.contains(&format!(r#"<c r="A{}" t="inlineStr"><is><t>{line}</t></is></c>"#, 29 + i)), "{line}");
+    }
+    assert!(sheet.contains(r#"<dimension ref="A1:X31" />"#));
+    // 월별 시트에는 적지 않는다.
+    assert!(!part(&bytes, "xl/worksheets/sheet2.xml").contains("가상둘"));
+}

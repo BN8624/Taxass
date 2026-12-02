@@ -3,8 +3,8 @@
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if !(13..=16).contains(&args.len()) {
-        eprintln!("--generate 원천 엑셀 12~15개 결과.xlsx");
+    if !(13..=17).contains(&args.len()) {
+        eprintln!("--generate 원천 엑셀 12~16개 결과.xlsx");
         std::process::exit(2);
     }
     let (inputs, out) = args.split_at(args.len() - 1);

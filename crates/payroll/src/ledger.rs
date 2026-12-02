@@ -12,7 +12,7 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use regex::Regex;
 
 use crate::review::{Employee, EmployeeMonth};
-use crate::source::{BUSINESS, DAILY, MONTHLY, OTHER, Sheet, TYPES, num};
+use crate::source::{BUSINESS, DAILY, EXITS, MONTHLY, OTHER, Sheet, TYPES, num};
 
 pub const LABELS: [&str; 24] = [
     "월",
@@ -66,6 +66,14 @@ pub const EXTRA_LABELS: [&str; 13] = [
 
 pub type Grid = [[Option<i64>; 25]; 13];
 
+/// 중도퇴사자 목록의 한 사람과 급여대장에서 찾은 퇴사월(마지막 등재월)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exit {
+    pub code: String,
+    pub name: String,
+    pub month: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ledger {
     /// [월][열]. 0행·0열은 쓰지 않는다.
@@ -77,6 +85,8 @@ pub struct Ledger {
     pub notes: Vec<String>,
     /// 급여대장 파일명의 사업장명(`사업장명-YYYYMM.xlsx`)
     pub employer: String,
+    /// 중도퇴사자 목록(퇴사월 순)
+    pub exits: Vec<Exit>,
     pub year: i32,
     pub day_records: i64,
     pub biz_records: i64,
@@ -151,6 +161,7 @@ impl Ledger {
             extra: EXTRA_KEYS.iter().map(|k| (*k, None)).collect(),
             notes: Vec::new(),
             employer: String::new(),
+            exits: Vec::new(),
             year: 0,
             day_records: 0,
             biz_records: 0,
@@ -202,6 +213,7 @@ impl Ledger {
             || count(DAILY) > 1
             || count(BUSINESS) > 1
             || count(OTHER) > 1
+            || count(EXITS) > 1
             || sources.iter().any(|s| !TYPES.contains(&s.kind))
         {
             return Err(
@@ -228,8 +240,44 @@ impl Ledger {
             data.has_other = true;
             data.income(other, true)?;
         }
+        if let Some(exits) = sources.iter().find(|s| s.kind == EXITS) {
+            data.read_exits(exits)?;
+        }
         data.source_values = data.v;
         Ok(data)
+    }
+
+    /// 중도퇴사자 목록의 사원을 사원코드(없으면 성명)로 급여대장에서 찾아 퇴사월을 붙인다.
+    /// 퇴사월은 원본 규칙으로 추정한 퇴사월, 없으면 마지막 등재월이다.
+    fn read_exits(&mut self, s: &Sheet) -> Result<(), String> {
+        let code_col = s.need(1, "Code")?;
+        let name_col = s.need(1, "사원명")?;
+        let same_code =
+            |a: &str, b: &str| a == b || (!a.is_empty() && a.trim_start_matches('0') == b.trim_start_matches('0'));
+        let mut exits = Vec::new();
+        for row in s.rows_after(1) {
+            let code = s.at(row, code_col).to_string();
+            let name = s.at(row, name_col).to_string();
+            if code.is_empty() && name.is_empty() {
+                continue;
+            }
+            let found = self
+                .employees
+                .iter()
+                .find(|e| !code.is_empty() && same_code(&e.code, &code))
+                .or_else(|| self.employees.iter().find(|e| e.name == name));
+            let month = found
+                .and_then(|e| e.inferred_exit.or_else(|| (1..=12u32).rev().find(|&m| e.months[m as usize].is_some())));
+            if month.is_none() {
+                self.notes.push(format!(
+                    "중도퇴사자 목록의 {name}(코드 {code})을(를) 급여대장에서 찾지 못해 퇴사월을 ?로 적었습니다."
+                ));
+            }
+            exits.push(Exit { code, name, month });
+        }
+        exits.sort_by_key(|e| e.month.unwrap_or(13));
+        self.exits = exits;
+        Ok(())
     }
 
     fn read_months(&mut self, monthly: &[&Sheet]) -> Result<(), String> {
