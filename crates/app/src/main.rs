@@ -3,6 +3,7 @@
 //! TaxLoom: 급여·소득 집계, 부가세 집계, 건별산출을 한 창에서 쓰는 Windows 앱.
 
 mod cpc_tab;
+mod ime;
 mod startup;
 mod style;
 mod widgets;

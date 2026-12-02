@@ -399,7 +399,7 @@ impl CpcTab {
                     });
                 });
                 ui.label("품명");
-                ui.add(egui::TextEdit::singleline(&mut self.item).desired_width(180.0));
+                crate::ime::hangul_edit(ui, egui::TextEdit::singleline(&mut self.item).desired_width(180.0));
                 ui.end_row();
 
                 ui.label("최소금액");
