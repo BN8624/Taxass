@@ -12,18 +12,14 @@ use crate::style;
 
 const EXCEL_EXTENSIONS: [&str; 2] = ["xlsx", "xlsm"];
 
-/// 업체 설정 파일: 실행 파일 옆 data/companies.json(원본 Tally와 같은 형식)
-fn settings_path() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("data")
-        .join("companies.json")
-}
-
-/// 새 업체 설정 입력 칸
+/// 업체 설정 입력 칸(새 업체 추가와 설정 수정에 같이 쓴다)
 struct CompanyForm {
+    /// 수정 중이면 원래 업체명
+    editing: Option<String>,
+    /// 저장한 뒤 바로 다시 처리할지(구분요망에서 계정 예외를 추가할 때)
+    reprocess: bool,
+    /// 입력 칸 위에 보여 줄 안내
+    note: String,
     name: String,
     industry: &'static str,
     fixed: String,
@@ -37,6 +33,9 @@ struct CompanyForm {
 impl Default for CompanyForm {
     fn default() -> Self {
         Self {
+            editing: None,
+            reprocess: false,
+            note: String::new(),
             name: String::new(),
             industry: "기본",
             fixed: String::new(),
@@ -54,6 +53,27 @@ fn split(v: &str) -> Vec<String> {
 }
 
 impl CompanyForm {
+    fn edit(s: &CompanySettings) -> Self {
+        let industry = INDUSTRIES.iter().copied().find(|i| *i == s.industry).unwrap_or("기본");
+        Self {
+            editing: Some(s.name.clone()),
+            name: s.name.clone(),
+            industry,
+            fixed: s.fixed_asset_codes.iter().cloned().collect::<Vec<_>>().join(", "),
+            overrides: s
+                .override_order
+                .iter()
+                .map(|code| format!("{code}={}", s.account_overrides[code]))
+                .collect::<Vec<_>>()
+                .join(", "),
+            vehicle: s.vehicle_keywords.join(", "),
+            vendor: s.vendor_keywords.join(", "),
+            personal: s.personal_keywords.join(", "),
+            card_deduction: s.card_deduction_eligible,
+            ..Self::default()
+        }
+    }
+
     fn build(&self) -> Result<CompanySettings, String> {
         let mut overrides = Vec::new();
         for item in split(&self.overrides) {
@@ -97,7 +117,7 @@ pub struct VatTab {
 impl Default for VatTab {
     fn default() -> Self {
         let mut tab = Self {
-            store: SettingsStore::new(settings_path()),
+            store: SettingsStore::new(crate::paths::companies_file()),
             companies: Vec::new(),
             company: String::new(),
             file: None,
@@ -171,8 +191,8 @@ impl VatTab {
         match self.store.load_all() {
             Ok(all) => {
                 self.companies = all.into_keys().collect();
-                if !self.companies.is_empty() && !self.companies.contains(&self.company) {
-                    self.company = self.companies[0].clone();
+                if !self.companies.contains(&self.company) {
+                    self.company = self.companies.first().cloned().unwrap_or_default();
                 }
             }
             Err(e) => alert("업체 설정", &e, rfd::MessageLevel::Error),
@@ -273,25 +293,82 @@ impl VatTab {
         );
     }
 
-    fn warn_review(&self) {
+    /// 업종에 맞지 않는 상품·원재료 계정이 있으면 알리고, 의도한 계정이면 계정 예외로 추가하게 한다.
+    fn warn_review(&mut self) {
         let Some(p) = &self.processed else { return };
         let r = &p.result;
         if r.review.is_empty() {
             return;
         }
-        let codes: std::collections::BTreeSet<&str> =
-            r.review.iter().map(|&i| r.rows[i].t.account_code.as_str()).collect();
-        alert(
+        let codes: std::collections::BTreeSet<String> =
+            r.review.iter().map(|&i| r.rows[i].t.account_code.trim().to_string()).collect();
+        let codes: Vec<String> = codes.into_iter().collect();
+        let add = confirm(
             "구분요망",
             &format!(
                 "{} 업종에 맞지 않는 계정 {} 매입이 {}건 있습니다. 계정과목 구분이 잘못되었을 수 있습니다.\n\
-                 저장한 엑셀의 구분요망 시트에서 확인하세요. 의도한 계정이면 업체 설정의 계정 예외로 지정하세요.",
+                 저장한 엑셀의 구분요망 시트에서 확인하세요.\n\n\
+                 의도한 계정이면 '예'를 누르세요. 업체 설정의 계정 예외에 {}을(를) 넣은 설정 수정 창을 엽니다. \
+                 저장하면 바로 다시 처리합니다.",
                 r.profile.name,
-                codes.into_iter().collect::<Vec<_>>().join(", "),
-                money(Decimal::from(r.review.len()))
+                codes.join(", "),
+                money(Decimal::from(r.review.len())),
+                codes.iter().map(|c| format!("{c}=기타")).collect::<Vec<_>>().join(", ")
             ),
-            rfd::MessageLevel::Error,
         );
+        if !add {
+            return;
+        }
+        let mut form = CompanyForm::edit(&p.settings);
+        let extra: Vec<String> = codes.iter().map(|c| format!("{c}=기타")).collect();
+        form.overrides = split(&form.overrides).into_iter().chain(extra).collect::<Vec<_>>().join(", ");
+        form.reprocess = true;
+        form.note = format!(
+            "계정 예외에 {}을(를) 넣었습니다. 기타가 아닌 열(예: {})로 넣으려면 = 뒤를 바꾸세요.",
+            codes.iter().map(|c| format!("{c}=기타")).collect::<Vec<_>>().join(", "),
+            r.profile.first_label
+        );
+        self.form = Some(form);
+    }
+
+    fn delete_company(&mut self) {
+        let name = self.company.clone();
+        if name.is_empty() || !confirm("업체 설정 삭제", &format!("{name} 업체 설정을 삭제할까요?")) {
+            return;
+        }
+        match self.store.delete(&name) {
+            Ok(()) => self.refresh_companies(),
+            Err(e) => alert("업체 설정 오류", &e, rfd::MessageLevel::Error),
+        }
+    }
+
+    /// 원본 Tally 등 다른 곳의 companies.json에서 업체 설정을 가져온다.
+    fn import_companies(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("가져올 업체 설정 파일(companies.json) 선택")
+            .add_filter("업체 설정", &["json"])
+            .pick_file()
+        else {
+            return;
+        };
+        match self.store.import(&path) {
+            Ok((added, skipped)) => {
+                self.refresh_companies();
+                let mut text = format!("업체 설정 {}개를 가져왔습니다.", added.len());
+                if !added.is_empty() {
+                    text.push_str(&format!("\n{}", added.join(", ")));
+                }
+                if !skipped.is_empty() {
+                    text.push_str(&format!(
+                        "\n\n이미 있는 업체 {}개는 그대로 두었습니다.\n{}",
+                        skipped.len(),
+                        skipped.join(", ")
+                    ));
+                }
+                alert("설정 가져오기", &text, rfd::MessageLevel::Info);
+            }
+            Err(e) => alert("설정 가져오기", &e, rfd::MessageLevel::Error),
+        }
     }
 
     fn save(&mut self) {
@@ -353,9 +430,28 @@ impl VatTab {
                         }
                     });
                 self.company = picked;
-                if ui.button("새 업체 설정 추가").clicked() {
-                    self.form = Some(CompanyForm::default());
-                }
+                ui.horizontal(|ui| {
+                    if ui.button("새 업체").clicked() {
+                        self.form = Some(CompanyForm::default());
+                    }
+                    let has = !self.company.is_empty();
+                    if ui.add_enabled(has, egui::Button::new("설정 수정")).clicked() {
+                        match self.store.get(&self.company) {
+                            Ok(s) => self.form = Some(CompanyForm::edit(&s)),
+                            Err(e) => alert("업체 설정 오류", &e, rfd::MessageLevel::Error),
+                        }
+                    }
+                    if ui.add_enabled(has, egui::Button::new("삭제")).clicked() {
+                        self.delete_company();
+                    }
+                    if ui
+                        .button("설정 가져오기")
+                        .on_hover_text("예전 Tally의 data/companies.json에서 업체 설정을 가져옵니다")
+                        .clicked()
+                    {
+                        self.import_companies();
+                    }
+                });
                 ui.end_row();
 
                 ui.label("매입매출장");
@@ -527,7 +623,11 @@ impl VatTab {
         let mut close: Option<bool> = None;
         egui::Modal::new(egui::Id::unique("vat-company-form")).show(ctx, |ui| {
             ui.set_width(560.0);
-            ui.label(RichText::new("새 업체 설정").size(17.0).strong());
+            let title = if form.editing.is_some() { "업체 설정 수정" } else { "새 업체 설정" };
+            ui.label(RichText::new(title).size(17.0).strong());
+            if !form.note.is_empty() {
+                ui.label(RichText::new(&form.note).color(style::TEAL));
+            }
             ui.add_space(6.0);
             egui::Grid::new("vat-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label("업체명");
@@ -579,13 +679,24 @@ impl VatTab {
         match close {
             Some(true) => match form.build() {
                 Ok(settings) => {
-                    if let Err(e) = self.store.save(&settings) {
+                    let saved = match &form.editing {
+                        Some(old) => self.store.replace(old, &settings),
+                        None if self.companies.contains(&settings.name) => {
+                            Err(format!("같은 이름의 업체 설정이 이미 있습니다. 업체명={}", settings.name))
+                        }
+                        None => self.store.save(&settings),
+                    };
+                    if let Err(e) = saved {
                         alert("업체 설정 오류", &e, rfd::MessageLevel::Error);
                         return;
                     }
+                    let reprocess = form.reprocess;
                     self.form = None;
                     self.refresh_companies();
                     self.company = settings.name;
+                    if reprocess {
+                        self.process();
+                    }
                 }
                 Err(e) => alert("업체 설정 오류", &e, rfd::MessageLevel::Error),
             },

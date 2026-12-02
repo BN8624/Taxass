@@ -75,6 +75,8 @@ pub struct Ledger {
     /// `EXTRA_KEYS` 순서의 보완 칸 값
     pub extra: Vec<(&'static str, Option<i64>)>,
     pub notes: Vec<String>,
+    /// 급여대장 파일명의 사업장명(`사업장명-YYYYMM.xlsx`)
+    pub employer: String,
     pub year: i32,
     pub day_records: i64,
     pub biz_records: i64,
@@ -148,6 +150,7 @@ impl Ledger {
             source_values: [[None; 25]; 13],
             extra: EXTRA_KEYS.iter().map(|k| (*k, None)).collect(),
             notes: Vec::new(),
+            employer: String::new(),
             year: 0,
             day_records: 0,
             biz_records: 0,
@@ -211,6 +214,7 @@ impl Ledger {
         }
         let mut data = Ledger::empty();
         data.year = monthly[0].payroll_year;
+        data.employer = monthly[0].employer.clone();
         data.read_months(&monthly)?;
         if let Some(daily) = sources.iter().find(|s| s.kind == DAILY) {
             data.has_daily = true;

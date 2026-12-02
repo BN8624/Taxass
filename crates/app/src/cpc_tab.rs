@@ -9,6 +9,7 @@ use std::time::Duration;
 use cpc::{Failure, Output, Request, RunResult, TermInput};
 use eframe::egui::{self, Color32, RichText};
 
+use crate::cpc_presets::{Preset, PresetStore};
 use crate::style;
 use crate::widgets::{amount_edit, amount_value, digits_edit};
 
@@ -77,10 +78,25 @@ pub struct CpcTab {
     tax_code: String,
     logs: Vec<LogLine>,
     job: Option<Job>,
+    /// 업체별 기본값: 업체 목록은 부가세 집계의 업체 설정과 같다. 비어 있으면 업체를 고르지 않은 것.
+    presets: PresetStore,
+    companies: Vec<String>,
+    company: String,
+    /// 지금 칸의 값이 어디서 왔는지 업체 줄에 보여 줄 안내
+    preset_note: String,
 }
 
 impl Default for CpcTab {
     fn default() -> Self {
+        let mut tab = Self::blank();
+        tab.refresh_companies();
+        tab
+    }
+}
+
+impl CpcTab {
+    /// 처음 기본값만 든 화면(업체 목록을 읽지 않는다)
+    fn blank() -> Self {
         Self {
             file: None,
             taxable: true,
@@ -98,6 +114,10 @@ impl Default for CpcTab {
             tax_code: "14".into(),
             logs: Vec::new(),
             job: None,
+            presets: PresetStore::new(crate::paths::cpc_presets_file()),
+            companies: Vec::new(),
+            company: String::new(),
+            preset_note: String::new(),
         }
     }
 }
@@ -138,8 +158,69 @@ impl CpcTab {
 
     fn set_taxable(&mut self, taxable: bool) {
         self.taxable = taxable;
-        self.tax_code = if taxable { "14" } else { "20" }.into();
-        self.item = if taxable { "건축자재" } else { "본인부담액" }.into();
+        if self.company.is_empty() {
+            self.tax_code = if taxable { "14" } else { "20" }.into();
+            self.item = if taxable { "건축자재" } else { "본인부담액" }.into();
+        } else {
+            self.load_preset();
+        }
+    }
+
+    pub fn refresh_companies(&mut self) {
+        let store = vat::SettingsStore::new(crate::paths::companies_file());
+        self.companies = store.load_all().map(|m| m.into_keys().collect()).unwrap_or_default();
+        if !self.company.is_empty() && !self.companies.contains(&self.company) {
+            self.company.clear();
+            self.preset_note.clear();
+        }
+    }
+
+    fn current_preset(&self) -> Preset {
+        Preset {
+            item: self.item.clone(),
+            tax_code: self.tax_code.clone(),
+            base_account: self.base_account.clone(),
+            other_account: self.other_account.clone(),
+            unit: self.unit,
+            min_amount: self.min_amount.clone(),
+            max_amount: self.max_amount.clone(),
+        }
+    }
+
+    /// 고른 업체의 과세·면세 기본값을 칸에 채운다. 기억한 값이 없으면 처음 기본값을 쓴다.
+    fn load_preset(&mut self) {
+        let mode = if self.taxable { "과세" } else { "면세" };
+        let preset = match self.presets.get(&self.company, self.taxable) {
+            Some(p) => {
+                self.preset_note = format!("이 업체의 {mode} 매출에 마지막으로 쓴 값을 불러왔습니다.");
+                p
+            }
+            None => {
+                self.preset_note =
+                    format!("기억한 {mode} 값이 없어 기본값을 넣었습니다. 실행에 성공하면 이 값을 기억합니다.");
+                let mut p = CpcTab::blank().current_preset();
+                p.tax_code = if self.taxable { "14" } else { "20" }.into();
+                p.item = if self.taxable { "건축자재" } else { "본인부담액" }.into();
+                p
+            }
+        };
+        self.item = preset.item;
+        self.tax_code = preset.tax_code;
+        self.base_account = preset.base_account;
+        self.other_account = preset.other_account;
+        self.unit = if UNITS.contains(&preset.unit) { preset.unit } else { 1000 };
+        self.min_amount = preset.min_amount;
+        self.max_amount = preset.max_amount;
+    }
+
+    fn remember_preset(&mut self) {
+        if self.company.is_empty() {
+            return;
+        }
+        match self.presets.save(&self.company, self.taxable, &self.current_preset()) {
+            Ok(()) => self.log(format!("💾 {} 업체의 옵션을 기억했습니다.", self.company)),
+            Err(e) => self.log(format!("⚠️ {e}")),
+        }
     }
 
     fn unit_250_active(&self) -> bool {
@@ -249,6 +330,7 @@ impl CpcTab {
         match cpc::write_output(&target, out) {
             Ok(()) => {
                 self.log("🎉 작업 성공!");
+                self.remember_preset();
                 alert(
                     "건별산출",
                     &format!("완료!\n합계: {}원\n건수: {}건", cpc::js::group(out.sum), out.count),
@@ -298,6 +380,7 @@ impl CpcTab {
                 ui.set_max_width(640.0);
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.add_space(6.0);
+                    ui.add_enabled_ui(!busy, |ui| self.company_section(ui));
                     self.file_section(ui, busy, hovering);
                     ui.add_enabled_ui(!busy, |ui| {
                         self.amount_section(ui);
@@ -307,6 +390,42 @@ impl CpcTab {
                     self.log_section(ui);
                 });
             });
+        });
+    }
+
+    fn company_section(&mut self, ui: &mut egui::Ui) {
+        section(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("업체");
+                let mut picked = self.company.clone();
+                egui::ComboBox::from_id_salt("cpc-company")
+                    .width(260.0)
+                    .selected_text(if picked.is_empty() { "선택 안 함".to_string() } else { picked.clone() })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut picked, String::new(), "선택 안 함");
+                        for c in &self.companies {
+                            ui.selectable_value(&mut picked, c.clone(), c);
+                        }
+                    });
+                if picked != self.company {
+                    self.company = picked;
+                    if self.company.is_empty() {
+                        self.preset_note.clear();
+                    } else {
+                        self.load_preset();
+                    }
+                }
+            });
+            let note = if self.company.is_empty() {
+                if self.companies.is_empty() {
+                    "업체는 부가세 집계의 업체 설정에서 추가합니다. 업체를 고르면 품명·계정·유형·단위·금액을 기억합니다."
+                } else {
+                    "업체를 고르면 그 업체가 마지막으로 쓴 품명·계정·유형·단위·금액을 채웁니다."
+                }
+            } else {
+                self.preset_note.as_str()
+            };
+            ui.label(RichText::new(note).small().color(style::MUTED));
         });
     }
 

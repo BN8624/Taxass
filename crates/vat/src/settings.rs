@@ -168,11 +168,52 @@ impl SettingsStore {
     pub fn save(&self, settings: &CompanySettings) -> Result<(), String> {
         let mut companies = self.load_all()?;
         companies.insert(settings.name.clone(), settings.clone());
+        self.write_all(&companies)
+    }
+
+    /// 업체 설정을 바꾼다. 이름을 바꿨으면 예전 이름의 설정은 지운다.
+    pub fn replace(&self, old_name: &str, settings: &CompanySettings) -> Result<(), String> {
+        let mut companies = self.load_all()?;
+        if old_name != settings.name && companies.contains_key(&settings.name) {
+            return Err(format!("같은 이름의 업체 설정이 이미 있습니다. 업체명={}", settings.name));
+        }
+        companies.remove(old_name);
+        companies.insert(settings.name.clone(), settings.clone());
+        self.write_all(&companies)
+    }
+
+    pub fn delete(&self, name: &str) -> Result<(), String> {
+        let mut companies = self.load_all()?;
+        companies.remove(name);
+        self.write_all(&companies)
+    }
+
+    /// 다른 설정 파일(예: 원본 Tally의 data/companies.json)의 업체를 합친다.
+    /// 이미 있는 업체명은 건드리지 않는다. (추가한 업체, 건너뛴 업체)를 돌려준다.
+    pub fn import(&self, other: impl AsRef<Path>) -> Result<(Vec<String>, Vec<String>), String> {
+        let incoming = SettingsStore::new(other).load_all()?;
+        let mut companies = self.load_all()?;
+        let (mut added, mut skipped) = (Vec::new(), Vec::new());
+        for (name, c) in incoming {
+            if companies.contains_key(&name) {
+                skipped.push(name);
+            } else {
+                companies.insert(name.clone(), c);
+                added.push(name);
+            }
+        }
+        if !added.is_empty() {
+            self.write_all(&companies)?;
+        }
+        Ok((added, skipped))
+    }
+
+    fn write_all(&self, companies: &BTreeMap<String, CompanySettings>) -> Result<(), String> {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("업체 설정 폴더를 만들 수 없습니다: {e}"))?;
         }
         let mut payload = Map::new();
-        for (name, c) in &companies {
+        for (name, c) in companies {
             payload.insert(name.clone(), c.to_json());
         }
         let text = serde_json::to_string_pretty(&Value::Object(payload)).expect("JSON");
@@ -210,5 +251,27 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         assert!(CompanySettings::basic("", "기본").is_err());
         assert!(CompanySettings::basic("a", "숙박").is_err());
+    }
+
+    #[test]
+    fn replace_delete_import() {
+        let dir = std::env::temp_dir().join(format!("vat-settings-edit-{}", std::process::id()));
+        let store = SettingsStore::new(dir.join("a.json"));
+        store.save(&CompanySettings::basic("가", "기본").unwrap()).unwrap();
+        store.save(&CompanySettings::basic("나", "건설").unwrap()).unwrap();
+        // 이름 바꾸기: 예전 이름은 지운다. 다른 업체 이름으로는 바꿀 수 없다.
+        store.replace("가", &CompanySettings::basic("다", "제조").unwrap()).unwrap();
+        assert_eq!(store.load_all().unwrap().into_keys().collect::<Vec<_>>(), ["나", "다"]);
+        assert!(store.replace("다", &CompanySettings::basic("나", "기본").unwrap()).is_err());
+        store.delete("나").unwrap();
+        assert_eq!(store.load_all().unwrap().into_keys().collect::<Vec<_>>(), ["다"]);
+
+        let other = SettingsStore::new(dir.join("b.json"));
+        other.save(&CompanySettings::basic("다", "기본").unwrap()).unwrap();
+        other.save(&CompanySettings::basic("라", "음식점").unwrap()).unwrap();
+        let (added, skipped) = store.import(dir.join("b.json")).unwrap();
+        assert_eq!((added, skipped), (vec!["라".to_string()], vec!["다".to_string()]));
+        assert_eq!(store.get("다").unwrap().industry, "제조");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

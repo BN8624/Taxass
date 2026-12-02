@@ -3502,6 +3502,7 @@ dependencies = [
  "payroll",
  "rfd",
  "rust_decimal",
+ "serde_json",
  "vat",
  "windows-sys 0.61.2",
 ]

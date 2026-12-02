@@ -2,8 +2,10 @@
 
 //! TaxLoom: 급여·소득 집계, 부가세 집계, 건별산출을 한 창에서 쓰는 Windows 앱.
 
+mod cpc_presets;
 mod cpc_tab;
 mod ime;
+mod paths;
 mod payroll_tab;
 mod startup;
 mod style;
@@ -11,6 +13,9 @@ mod vat_tab;
 mod widgets;
 
 use eframe::egui;
+
+/// 화면에 보이는 버전: `0.1.0 (커밋)`
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("TAXLOOM_BUILD"), ")");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
@@ -74,9 +79,17 @@ impl eframe::App for TaxLoom {
                     let text = egui::RichText::new(tool.label()).size(15.0);
                     let resp = ui.add_enabled(!busy || selected, egui::Button::selectable(selected, text));
                     if resp.clicked() {
+                        if tool == Tool::Cpc && self.tool != Tool::Cpc {
+                            // 부가세 집계에서 업체를 추가·삭제했을 수 있다.
+                            self.cpc.refresh_companies();
+                        }
                         self.tool = tool;
                     }
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(format!("버전 {VERSION}")).small().color(style::MUTED));
+                });
             });
             ui.add_space(8.0);
         });
@@ -93,7 +106,7 @@ fn main() {
     startup::install_panic_hook();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("TaxLoom")
+            .with_title(format!("TaxLoom {VERSION}"))
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([760.0, 600.0])
             .with_drag_and_drop(true),

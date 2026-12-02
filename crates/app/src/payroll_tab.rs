@@ -145,10 +145,15 @@ impl PayrollTab {
     fn save(&mut self) {
         let Some(ledger) = &self.ledger else { return };
         let year = if ledger.year == 0 { "급여소득".to_string() } else { ledger.year.to_string() };
+        let name = if ledger.employer.is_empty() {
+            format!("최종결과물_{year}.xlsx")
+        } else {
+            format!("{}_최종결과물_{year}.xlsx", ledger.employer)
+        };
         let mut dialog = rfd::FileDialog::new()
             .set_title("결과 엑셀 저장")
             .add_filter("Excel 통합 문서", &["xlsx"])
-            .set_file_name(format!("최종결과물_{year}.xlsx"));
+            .set_file_name(name);
         if let Some(dir) = self.files.values().next().and_then(|s| s.path.parent()) {
             dialog = dialog.set_directory(dir);
         }

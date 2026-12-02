@@ -99,3 +99,9 @@ fn guide_ends_with_employees_to_check() {
     let station = payroll::guide_lines(&ledger("payroll_only"));
     assert!(station.iter().any(|(k, v)| k == payroll::REVIEW_KEY && v.contains("4월 이후 환급 없이")));
 }
+
+#[test]
+fn employer_comes_from_monthly_file_names() {
+    let l = ledger("full");
+    assert_eq!((l.employer.as_str(), l.year), ("가상상사", 2024));
+}
