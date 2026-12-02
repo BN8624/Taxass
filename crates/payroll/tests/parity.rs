@@ -147,3 +147,23 @@ fn print_on_one_or_two_landscape_pages() {
     assert!(wb.contains(r#"localSheetId="0">'반기별'!$A:$A</definedName>"#), "{wb}");
     assert!(wb.contains(r#"localSheetId="1">'월별'!$A:$A</definedName>"#), "{wb}");
 }
+
+#[test]
+fn daily_rows_without_id_are_told_apart_by_name() {
+    let mut sources: Vec<_> =
+        inputs(&fixtures().join("full")).iter().map(|p| payroll::Sheet::read(p).unwrap()).collect();
+    let with_id = payroll::Ledger::build(&sources).unwrap();
+    // 주민등록번호를 비워 내려받은 일용직 자료
+    let daily = sources.iter_mut().find(|s| s.kind == payroll::DAILY).unwrap();
+    let id = daily.header(1, "주민등록번호");
+    for (_, row) in daily.rows.iter_mut().filter(|(r, _)| **r > 2) {
+        for cell in row.iter_mut().filter(|(c, _)| *c == id) {
+            cell.1.clear();
+        }
+    }
+    let without_id = payroll::Ledger::build(&sources).unwrap();
+    for m in 1..=12 {
+        assert_eq!(with_id.v[m][13..=16], without_id.v[m][13..=16], "{m}월");
+    }
+    assert!(without_id.notes.iter().any(|n| n.contains("식별번호가 없는 행은 성명으로 구분")));
+}

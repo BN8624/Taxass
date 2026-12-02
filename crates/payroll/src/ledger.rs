@@ -445,8 +445,19 @@ impl Ledger {
     fn person_key(&mut self, s: &Sheet, row: u32, id: u32, name: u32) -> Result<String, String> {
         let a = RE_ID_SEPARATORS.replace_all(s.at(row, id), "").into_owned();
         let b = s.at(row, name);
-        if a.is_empty() || b.is_empty() {
-            return Err(s.err(row, "소득자 식별값 또는 성명이 누락됐습니다."));
+        if b.is_empty() {
+            return Err(s.err(row, "소득자 성명이 누락됐습니다."));
+        }
+        // 식별번호를 비워 내려받은 자료는 성명으로 구분한다(원본 Payroll은 오류로 멈췄다).
+        if a.is_empty() {
+            let message = format!(
+                "{}에 식별번호가 없는 행은 성명으로 구분했습니다. 동명이인이면 해당 월의 인원을 확인하세요.",
+                s.kind
+            );
+            if !self.notes.contains(&message) {
+                self.notes.push(message);
+            }
+            return Ok(format!("/{b}"));
         }
         if a.contains('*') || a.contains('●') {
             let message = format!(
