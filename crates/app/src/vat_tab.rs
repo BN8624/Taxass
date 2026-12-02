@@ -1,0 +1,620 @@
+//! 부가세 집계 화면. 원본 Tally 앱의 업체 설정, 매입매출장 처리, 과세기간 선택, 결과 보기·저장을 옮겼다.
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui::{self, Color32, RichText};
+use rust_decimal::Decimal;
+use vat::core::{block_title, cell_total};
+use vat::{CompanySettings, INDUSTRIES, ProcessingResult, SettingsStore, Transaction};
+
+use crate::ime::hangul_edit;
+use crate::style;
+
+const EXCEL_EXTENSIONS: [&str; 2] = ["xlsx", "xlsm"];
+
+/// 업체 설정 파일: 실행 파일 옆 data/companies.json(원본 Tally와 같은 형식)
+fn settings_path() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("data")
+        .join("companies.json")
+}
+
+/// 새 업체 설정 입력 칸
+struct CompanyForm {
+    name: String,
+    industry: &'static str,
+    fixed: String,
+    overrides: String,
+    vehicle: String,
+    vendor: String,
+    personal: String,
+    card_deduction: bool,
+}
+
+impl Default for CompanyForm {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            industry: "기본",
+            fixed: String::new(),
+            overrides: String::new(),
+            vehicle: "차량유지비, 주유, 수리, 타이어, 세차, 자동차".into(),
+            vendor: String::new(),
+            personal: "개인사용, 가사용, 사적, 가사".into(),
+            card_deduction: true,
+        }
+    }
+}
+
+fn split(v: &str) -> Vec<String> {
+    v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
+impl CompanyForm {
+    fn build(&self) -> Result<CompanySettings, String> {
+        let mut overrides = Vec::new();
+        for item in split(&self.overrides) {
+            let Some((code, category)) = item.split_once('=') else {
+                return Err(format!("계정 예외는 코드=열 형식이어야 합니다. 입력={item}"));
+            };
+            overrides.push((code.trim().to_string(), category.trim().to_string()));
+        }
+        CompanySettings::new(
+            &self.name,
+            self.industry,
+            split(&self.fixed),
+            overrides,
+            split(&self.vehicle),
+            split(&self.vendor),
+            split(&self.personal),
+            self.card_deduction,
+        )
+    }
+}
+
+/// 처리한 결과와 그때의 파일·업체·설정(재처리 필요 판정용)
+struct Processed {
+    file: PathBuf,
+    company: String,
+    settings: CompanySettings,
+    source: Vec<Transaction>,
+    result: ProcessingResult,
+}
+
+pub struct VatTab {
+    store: SettingsStore,
+    companies: Vec<String>,
+    company: String,
+    file: Option<PathBuf>,
+    processed: Option<Processed>,
+    status: String,
+    form: Option<CompanyForm>,
+}
+
+impl Default for VatTab {
+    fn default() -> Self {
+        let mut tab = Self {
+            store: SettingsStore::new(settings_path()),
+            companies: Vec::new(),
+            company: String::new(),
+            file: None,
+            processed: None,
+            status: "업체와 엑셀 파일을 선택하세요.".into(),
+            form: None,
+        };
+        tab.refresh_companies();
+        // 개발용 빌드에서만: 화면 시험 때 매입매출장을 미리 고른다(배포 빌드에는 없다).
+        #[cfg(debug_assertions)]
+        if let Some(p) = std::env::var_os("TAXLOOM_VAT_FILE") {
+            tab.file = Some(PathBuf::from(p));
+        }
+        tab
+    }
+}
+
+fn alert(title: &str, text: &str, level: rfd::MessageLevel) {
+    rfd::MessageDialog::new().set_title(title).set_description(text).set_level(level).show();
+}
+
+fn confirm(title: &str, text: &str) -> bool {
+    rfd::MessageDialog::new()
+        .set_title(title)
+        .set_description(text)
+        .set_level(rfd::MessageLevel::Warning)
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+        == rfd::MessageDialogResult::Yes
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// 파이썬 `f"{Decimal:,}"`: 정수부에 쉼표
+pub fn money(d: Decimal) -> String {
+    let d = d.normalize();
+    let text = d.abs().to_string();
+    let (int, frac) = text.split_once('.').map_or((text.as_str(), ""), |(a, b)| (a, b));
+    let mut out = String::new();
+    if d.is_sign_negative() && !d.is_zero() {
+        out.push('-');
+    }
+    for (i, ch) in int.chars().enumerate() {
+        if i > 0 && (int.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if !frac.is_empty() {
+        out.push('.');
+        out.push_str(frac);
+    }
+    out
+}
+
+/// 업체 설정 비교: 계정 예외의 입력 순서는 보지 않는다(원본은 dict 비교).
+fn same_settings(a: &CompanySettings, b: &CompanySettings) -> bool {
+    a.to_json() == b.to_json() || {
+        let mut x = a.clone();
+        let mut y = b.clone();
+        x.override_order.sort();
+        y.override_order.sort();
+        x == y
+    }
+}
+
+impl VatTab {
+    fn refresh_companies(&mut self) {
+        match self.store.load_all() {
+            Ok(all) => {
+                self.companies = all.into_keys().collect();
+                if !self.companies.is_empty() && !self.companies.contains(&self.company) {
+                    self.company = self.companies[0].clone();
+                }
+            }
+            Err(e) => alert("업체 설정", &e, rfd::MessageLevel::Error),
+        }
+    }
+
+    /// 처리 뒤 파일·업체·업체 설정이 그대로인지
+    fn is_current(&self) -> bool {
+        let Some(p) = &self.processed else { return false };
+        let Ok(current) = self.store.get(&self.company) else { return false };
+        Some(&p.file) == self.file.as_ref() && p.company == self.company && same_settings(&p.settings, &current)
+    }
+
+    fn require_current(&self, action: &str) -> bool {
+        if self.processed.is_none() {
+            alert("처리 결과", "먼저 엑셀 파일을 처리하세요.", rfd::MessageLevel::Warning);
+            return false;
+        }
+        if !self.is_current() {
+            alert(
+                "재처리 필요",
+                &format!("처리한 뒤 파일·업체·업체 설정이 바뀌었습니다. 처리 시작을 다시 실행한 뒤 {action}세요."),
+                rfd::MessageLevel::Warning,
+            );
+            return false;
+        }
+        true
+    }
+
+    fn choose_file(&mut self, path: PathBuf) {
+        let ok = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| EXCEL_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)));
+        if !ok {
+            alert("파일 선택", ".xlsx 또는 .xlsm 매입매출장을 선택하세요.", rfd::MessageLevel::Warning);
+            return;
+        }
+        self.file = Some(path);
+    }
+
+    fn process(&mut self) {
+        if self.company.is_empty() {
+            alert("업체 선택", "업체 설정을 먼저 추가하고 선택하세요.", rfd::MessageLevel::Warning);
+            return;
+        }
+        let Some(file) = self.file.clone() else {
+            alert("파일 선택", "매입매출장 엑셀을 선택하세요.", rfd::MessageLevel::Warning);
+            return;
+        };
+        // 새 처리를 시작하면 이전 결과를 먼저 지운다.
+        self.processed = None;
+        let run = || -> Result<Processed, String> {
+            let settings = self.store.get(&self.company)?;
+            let source = vat::parse_workbook(&file)?;
+            let result = vat::process_transactions(&source, &settings, None)?;
+            Ok(Processed { file: file.clone(), company: self.company.clone(), settings, source, result })
+        };
+        match run() {
+            Ok(p) => {
+                self.processed = Some(p);
+                self.update_status();
+                self.warn_review();
+            }
+            Err(e) => {
+                self.status = "처리 실패. 이전 결과는 지웠습니다. 오류를 확인한 뒤 다시 처리하세요.".into();
+                alert("처리 실패", &e, rfd::MessageLevel::Error);
+            }
+        }
+    }
+
+    fn change_period(&mut self, label: &str) {
+        if !self.require_current("과세기간을 바꾸") {
+            return;
+        }
+        let Some(p) = &mut self.processed else { return };
+        let Some(period) = p.result.periods.iter().find(|x| x.label() == label).copied() else { return };
+        match vat::process_transactions(&p.source, &p.settings, Some(period)) {
+            Ok(r) => {
+                p.result = r;
+                self.update_status();
+                self.warn_review();
+            }
+            Err(e) => alert("과세기간 변경 실패", &e, rfd::MessageLevel::Error),
+        }
+    }
+
+    fn update_status(&mut self) {
+        let Some(p) = &self.processed else { return };
+        let r = &p.result;
+        let in_period = r.rows.iter().filter(|x| x.in_period).count();
+        self.status = format!(
+            "{} · 업종 {} · 기간 안 {}건 · 불공 후보 {}건",
+            r.period.map(|x| x.label()).unwrap_or_else(|| "과세기간 없음".into()),
+            r.profile.name,
+            money(Decimal::from(in_period)),
+            money(Decimal::from(r.candidates.len()))
+        );
+    }
+
+    fn warn_review(&self) {
+        let Some(p) = &self.processed else { return };
+        let r = &p.result;
+        if r.review.is_empty() {
+            return;
+        }
+        let codes: std::collections::BTreeSet<&str> =
+            r.review.iter().map(|&i| r.rows[i].t.account_code.as_str()).collect();
+        alert(
+            "구분요망",
+            &format!(
+                "{} 업종에 맞지 않는 계정 {} 매입이 {}건 있습니다. 계정과목 구분이 잘못되었을 수 있습니다.\n\
+                 저장한 엑셀의 구분요망 시트에서 확인하세요. 의도한 계정이면 업체 설정의 계정 예외로 지정하세요.",
+                r.profile.name,
+                codes.into_iter().collect::<Vec<_>>().join(", "),
+                money(Decimal::from(r.review.len()))
+            ),
+            rfd::MessageLevel::Error,
+        );
+    }
+
+    fn save(&mut self) {
+        if !self.require_current("저장하") {
+            return;
+        }
+        let Some(p) = &self.processed else { return };
+        if !p.result.validation_passed
+            && !confirm(
+                "검산 실패",
+                "미집계 유형·미분류 등 검산 실패 항목이 있습니다. 실패 상태를 포함한 검토용 엑셀을 저장할까요?",
+            )
+        {
+            return;
+        }
+        let period = p.result.period.map(|x| x.label().replace(' ', "_")).unwrap_or_else(|| "기간없음".into());
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("결과 엑셀 저장")
+            .add_filter("Excel 통합 문서", &["xlsx"])
+            .set_file_name(format!("{}_{period}_부가세_집계.xlsx", self.company));
+        if let Some(dir) = p.file.parent() {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(mut path) = dialog.save_file() else { return };
+        if path.extension().is_none() {
+            path.set_extension("xlsx");
+        }
+        match vat::export_workbook(&p.result, &path) {
+            Ok(()) => {
+                alert("저장 완료", &format!("결과 엑셀을 저장했습니다.\n{}", path.display()), rfd::MessageLevel::Info)
+            }
+            Err(e) => alert("저장 실패", &e, rfd::MessageLevel::Error),
+        }
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if let Some(first) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
+            self.choose_file(first);
+        }
+        self.form_ui(&ctx);
+
+        ui.add_space(6.0);
+        egui::Frame::group(ui.style()).fill(Color32::WHITE).corner_radius(8.0).inner_margin(12.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::Grid::new("vat-input").num_columns(3).spacing([12.0, 8.0]).show(ui, |ui| {
+                ui.label("업체");
+                let mut picked = self.company.clone();
+                egui::ComboBox::from_id_salt("vat-company")
+                    .width(320.0)
+                    .selected_text(if picked.is_empty() {
+                        "업체 설정을 추가하세요".to_string()
+                    } else {
+                        picked.clone()
+                    })
+                    .show_ui(ui, |ui| {
+                        for c in &self.companies {
+                            ui.selectable_value(&mut picked, c.clone(), c);
+                        }
+                    });
+                self.company = picked;
+                if ui.button("새 업체 설정 추가").clicked() {
+                    self.form = Some(CompanyForm::default());
+                }
+                ui.end_row();
+
+                ui.label("매입매출장");
+                match &self.file {
+                    Some(p) => ui.label(RichText::new(file_name(p)).color(style::TEAL)),
+                    None => ui.label(RichText::new("파일을 선택하거나 끌어 놓으세요").color(style::MUTED)),
+                };
+                if ui.button("엑셀 선택").clicked()
+                    && let Some(p) = rfd::FileDialog::new()
+                        .set_title("매입매출장 선택")
+                        .add_filter("Excel 통합 문서", &EXCEL_EXTENSIONS)
+                        .pick_file()
+                {
+                    self.choose_file(p);
+                }
+                ui.end_row();
+            });
+            ui.add_space(6.0);
+            let start = egui::Button::new(RichText::new("처리 시작").strong().color(Color32::WHITE)).fill(style::TEAL);
+            if ui.add_sized([ui.available_width(), 34.0], start).clicked() {
+                self.process();
+            }
+            if let Some(p) = &self.processed {
+                let mut chosen: Option<String> = None;
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("과세기간");
+                    let current = p.result.period.map(|x| x.label()).unwrap_or_default();
+                    egui::ComboBox::from_id_salt("vat-period").width(240.0).selected_text(current.clone()).show_ui(
+                        ui,
+                        |ui| {
+                            for period in &p.result.periods {
+                                let label = period.label();
+                                if ui.selectable_label(label == current, &label).clicked() && label != current {
+                                    chosen = Some(label);
+                                }
+                            }
+                        },
+                    );
+                });
+                if let Some(label) = chosen {
+                    self.change_period(&label);
+                }
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let (banner, color) = match &self.processed {
+                None => ("아직 처리한 결과가 없습니다.", style::MUTED),
+                Some(_) if !self.is_current() => ("재처리 필요", style::ERROR),
+                Some(p) if p.result.validation_passed => ("검산 완료", style::OK),
+                Some(_) => ("검산 실패", style::ERROR),
+            };
+            ui.label(RichText::new(banner).strong().color(color));
+            ui.label(RichText::new(&self.status).color(style::MUTED));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let save =
+                    egui::Button::new(RichText::new("엑셀 저장").strong().color(Color32::WHITE)).fill(style::TEAL);
+                if ui.add_enabled(self.processed.is_some(), save).clicked() {
+                    self.save();
+                }
+            });
+        });
+        if self.processed.is_some() && !self.is_current() {
+            ui.label(
+                RichText::new("파일·업체·업체 설정이 바뀌었습니다. 처리 시작을 다시 실행하세요.")
+                    .small()
+                    .color(style::ERROR),
+            );
+        }
+        ui.separator();
+        self.result_ui(ui);
+    }
+
+    fn result_ui(&self, ui: &mut egui::Ui) {
+        let Some(p) = &self.processed else {
+            ui.label(
+                RichText::new(
+                    "원본 파일은 이 PC에서만 처리되며 서버나 외부 API로 전송되지 않습니다. \
+                     불공·의제·공통 안분·경감·예정·가산세 등은 저장한 엑셀의 녹색 칸에 입력하세요.",
+                )
+                .color(style::MUTED),
+            );
+            return;
+        };
+        let r = &p.result;
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.columns(2, |cols| {
+                let left = &mut cols[0];
+                left.label(RichText::new("블록별 기간 합계").strong());
+                left.label(RichText::new("매수 · 공급가액 · 세액 (결제 채널은 합계금액)").small().color(style::MUTED));
+                egui::Grid::new("vat-blocks").striped(true).spacing([12.0, 3.0]).show(left, |ui| {
+                    for (block, columns) in &r.layout {
+                        ui.label(RichText::new(block_title(block)).strong());
+                        ui.end_row();
+                        for column in columns {
+                            let labels: Vec<String> = if column.sum_of.is_empty() {
+                                vec![column.label.clone()]
+                            } else {
+                                column.sum_of.clone()
+                            };
+                            let bold = !column.sum_of.is_empty();
+                            let text = |s: String| if bold { RichText::new(s).strong() } else { RichText::new(s) };
+                            ui.label(text(format!("  {}", column.label)));
+                            let right = |ui: &mut egui::Ui, s: String| {
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(text(s))
+                                });
+                            };
+                            if column.kind == "amount" {
+                                right(ui, String::new());
+                                right(ui, money(cell_total(&r.cells, block, &labels, "total")));
+                                right(ui, String::new());
+                            } else {
+                                right(ui, money(cell_total(&r.cells, block, &labels, "count")));
+                                right(ui, money(cell_total(&r.cells, block, &labels, "supply")));
+                                right(ui, money(cell_total(&r.cells, block, &labels, "tax")));
+                            }
+                            ui.end_row();
+                        }
+                    }
+                });
+
+                let right_col = &mut cols[1];
+                right_col.label(RichText::new("요약").strong());
+                right_col.label(
+                    RichText::new("입력 칸은 0으로 계산했습니다. 최종 금액은 저장한 엑셀에서 확인하세요.")
+                        .small()
+                        .color(style::MUTED),
+                );
+                egui::Grid::new("vat-summary").striped(true).spacing([12.0, 3.0]).show(right_col, |ui| {
+                    for row in &r.summary {
+                        let bold = ["purchase", "taxable", "final", "payable"].contains(&row.key);
+                        let text = |s: String| if bold { RichText::new(s).strong() } else { RichText::new(s) };
+                        ui.label(text(row.label.to_string()));
+                        for v in [row.supply, row.tax] {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(text(v.map(money).unwrap_or_default()))
+                            });
+                        }
+                        ui.end_row();
+                    }
+                });
+                right_col.add_space(10.0);
+                right_col.label(RichText::new("검산").strong());
+                for c in &r.validation {
+                    let color = match c.status {
+                        "통과" => style::OK,
+                        "실패" => style::ERROR,
+                        _ => style::MUTED,
+                    };
+                    let actual = match &c.actual {
+                        vat::core::CheckValue::Dec(d) => money(*d),
+                        other => other.display(),
+                    };
+                    let mut line = format!("[{}] {}: {actual}", c.status, c.check);
+                    if !c.detail.is_empty() {
+                        line.push_str(&format!(" · {}", c.detail));
+                    }
+                    right_col.label(RichText::new(line).small().color(color));
+                }
+            });
+        });
+    }
+
+    fn form_ui(&mut self, ctx: &egui::Context) {
+        let Some(form) = &mut self.form else { return };
+        let mut close: Option<bool> = None;
+        egui::Modal::new(egui::Id::unique("vat-company-form")).show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.label(RichText::new("새 업체 설정").size(17.0).strong());
+            ui.add_space(6.0);
+            egui::Grid::new("vat-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                ui.label("업체명");
+                hangul_edit(ui, egui::TextEdit::singleline(&mut form.name).desired_width(360.0));
+                ui.end_row();
+                ui.label("업종");
+                egui::ComboBox::from_id_salt("vat-industry").selected_text(form.industry).show_ui(ui, |ui| {
+                    for i in INDUSTRIES {
+                        ui.selectable_value(&mut form.industry, i, i);
+                    }
+                });
+                ui.end_row();
+                for (label, value, hangul) in [
+                    ("고정자산 계정코드 · 쉼표 구분", &mut form.fixed, false),
+                    ("계정 예외 · 예: 899=도급", &mut form.overrides, false),
+                    ("불공 후보 차량 키워드", &mut form.vehicle, true),
+                    ("불공 후보 거래처 키워드", &mut form.vendor, true),
+                    ("불공 후보 사업 무관 키워드", &mut form.personal, true),
+                ] {
+                    ui.label(label);
+                    let edit = egui::TextEdit::singleline(value).desired_width(360.0);
+                    if hangul {
+                        hangul_edit(ui, edit);
+                    } else {
+                        ui.add(edit);
+                    }
+                    ui.end_row();
+                }
+                ui.label("");
+                ui.checkbox(
+                    &mut form.card_deduction,
+                    "카드매출 세액공제 대상 · 과세 결제 합계의 13/1000, 납부세액 한도",
+                );
+                ui.end_row();
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let ok = egui::Button::new(RichText::new("저장").strong().color(Color32::WHITE)).fill(style::TEAL);
+                    if ui.add(ok).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        close = Some(true);
+                    }
+                    if ui.button("취소").clicked() {
+                        close = Some(false);
+                    }
+                });
+            });
+        });
+        match close {
+            Some(true) => match form.build() {
+                Ok(settings) => {
+                    if let Err(e) = self.store.save(&settings) {
+                        alert("업체 설정 오류", &e, rfd::MessageLevel::Error);
+                        return;
+                    }
+                    self.form = None;
+                    self.refresh_companies();
+                    self.company = settings.name;
+                }
+                Err(e) => alert("업체 설정 오류", &e, rfd::MessageLevel::Error),
+            },
+            Some(false) => self.form = None,
+            None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn money_like_python() {
+        assert_eq!(money(Decimal::from(1234567)), "1,234,567");
+        assert_eq!(money(Decimal::from(-1000)), "-1,000");
+        assert_eq!(money(Decimal::ZERO), "0");
+        assert_eq!(money("1234.50".parse().unwrap()), "1,234.5");
+    }
+
+    #[test]
+    fn company_form_parses_overrides() {
+        let mut f = CompanyForm { name: "가상".into(), ..CompanyForm::default() };
+        f.overrides = "899=도급, 777 = 기타".into();
+        let s = f.build().unwrap();
+        assert_eq!(s.account_overrides["899"], "도급");
+        assert_eq!(s.account_overrides["777"], "기타");
+        f.overrides = "899".into();
+        assert!(f.build().unwrap_err().contains("코드=열"));
+    }
+}

@@ -8,7 +8,7 @@
 |---|---|---|
 | 건별산출 | [BN8624/cpc](https://github.com/BN8624/cpc) `건별_v5.0.html` | **완료**. 원본과 결과가 같음을 테스트로 확인 |
 | 급여·소득 집계 | [BN8624/Payroll](https://github.com/BN8624/Payroll) `f3dadd1` | **완료**. 원본과 결과 엑셀이 셀 단위로 같음을 테스트로 확인 |
-| 부가세 집계 | [BN8624/tally](https://github.com/BN8624/tally) | 예정. 그동안은 기존 Tally 사용 |
+| 부가세 집계 | [BN8624/tally](https://github.com/BN8624/tally) `93509b1`(정본 v3.4) | **완료**. 원본과 결과 엑셀이 셀 단위로 같음을 테스트로 확인 |
 
 ## 실행
 
@@ -32,6 +32,15 @@
 - 식대는 제출비과세(K열), 자가운전·자가운전보조비는 미제출비과세(L열)로 나눕니다. 신고서 계산액은 지급액에서 미제출비과세를 뺀 값입니다.
 - 일용직·사업소득·기타소득 자료가 없으면 해당 열을 숨깁니다.
 
+### 부가세 집계
+
+1. `새 업체 설정 추가`에서 업체명과 업종(기본·건설·도소매·음식점·제조·택시)을 고릅니다. 필요하면 고정자산 계정코드, 계정 예외(예: `899=도급`), 불공 후보 키워드, 카드매출 세액공제 대상 여부를 넣습니다.
+2. 매입매출장 엑셀(`.xlsx`, `.xlsm`)을 고르거나 끌어 놓고 `처리 시작`을 누릅니다.
+3. 과세기간을 확인합니다. 기본값은 원장의 마지막 거래 월까지 끝난 가장 최근 분기이며, 예정·확정·확정(6개월) 중에서 바꿀 수 있습니다.
+4. `엑셀 저장`으로 결과를 저장하고, 엑셀의 녹색 칸에 필요한 값을 넣습니다.
+
+계산 규칙과 결과 시트는 원본 Tally 정본(TALLY_CANON.md v3.4)과 같습니다. 업체 설정은 `TaxLoom.exe` 옆의 `data/companies.json`에 원본 Tally와 같은 형식으로 저장하므로, 기존 Tally 폴더의 `data/companies.json`을 복사해 쓸 수 있습니다. 처리한 뒤 파일·업체·업체 설정이 바뀌면 `재처리 필요`가 표시되고 과세기간 변경과 저장이 막힙니다.
+
 ### 건별산출
 
 1. 매출 원장 엑셀(`.xlsx`, `.xlsm`, `.xls`)을 `엑셀 선택`으로 고르거나 창에 끌어 놓습니다. 엑셀 파일을 `TaxLoom.exe` 아이콘에 끌어 놓아도 됩니다.
@@ -54,10 +63,12 @@ Rust 1.88 이상이 필요합니다.
 crates/
   cpc/      건별산출 계산(엑셀 읽기·배분·결과 쓰기)
   payroll/  급여·소득 집계(원천 엑셀 읽기·집계·양식에 채워 결과 쓰기)
+  vat/      부가세 집계(매입매출장 읽기·업종 틀 배치·요약·검산·결과 쓰기)
   app/      egui 화면. 실행 파일 이름은 TaxLoom.exe
 tools/
   cpc-parity/      원본 HTML로 기대값을 만드는 Node 스크립트
   payroll-parity/  원본 C#을 Mono로 돌려 기대값을 만드는 스크립트
+  vat-parity/      원본 파이썬 Tally로 기대값을 만들고 Rust 결과와 셀 단위로 비교하는 스크립트
 ```
 
 테스트:
@@ -90,6 +101,9 @@ cargo build --release --target x86_64-pc-windows-gnu -p taxloom
 - `crates/payroll/tests/parity.rs`: 가짜 원천 자료 6묶음(전체 자료, 급여대장만, 오류 4가지)을 원본 Payroll과 Rust로 각각 처리해 결과 엑셀의 셀 값·수식·서식 번호·열 너비·숨김 열·병합과 오류 문구를 비교합니다.
 - `crates/payroll/tests/real_data.rs`: 실제 자료로 같은 비교를 합니다. 자료는 저장소에 넣지 않고, `PAYROLL_REAL_DIR`에 묶음별 폴더(원천 엑셀과 원본이 만든 `expected.xlsx`)를 두고 `--ignored`로 실행합니다.
 
+- `crates/vat/tests/parity.rs`, `tools/vat-parity/check.py`: 가짜 매입매출장 15개(업종 6개, 정본 요약 사례, 연도 넘김, 전자세금 열 없음, 오류 6가지)로 만든 사례 39개를 원본 Tally와 Rust로 각각 처리합니다. 오류 문구·검산 통과 여부·과세기간은 `cargo test`에서, 결과 엑셀의 셀 값·수식·서식·병합·열 너비·틀 고정·인쇄 설정은 `check.py`에서 비교합니다(CI에서 둘 다 실행).
+- `crates/vat/tests/summary.rs`: 정본 CANON-12의 요약 산식 사례(카드공제 한도, 택시 경감·배분, 건별 역산 등).
+
 건별산출 기대값을 다시 만들 때(원본 HTML을 고쳤을 때 등):
 
 ```
@@ -108,6 +122,21 @@ TZ=UTC node run-original.mjs <cpc 저장소>/건별_v5.0.html cases.json ../../c
 cd tools/payroll-parity
 python3 make_fixtures.py ../../crates/payroll/tests/fixtures
 ./run_original.sh <Payroll 저장소> ../../crates/payroll/tests/fixtures
+```
+
+부가세 집계 기대값을 다시 만들 때(원본 Tally를 고쳤을 때 등). Python `pandas`·`openpyxl`이 필요합니다.
+
+```
+cd tools/vat-parity
+python3 make_fixtures.py ../../crates/vat/tests/fixtures
+python3 run_original.py <tally 저장소> ../../crates/vat/tests/fixtures
+```
+
+Rust 결과를 셀 단위로 비교:
+
+```
+cargo run -p vat --example run_cases -- crates/vat/tests/fixtures /tmp/vat-out
+cd tools/vat-parity && python3 check.py ../../crates/vat/tests/fixtures /tmp/vat-out
 ```
 
 ## 자료 관리

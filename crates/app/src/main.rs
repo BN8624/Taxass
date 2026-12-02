@@ -7,6 +7,7 @@ mod ime;
 mod payroll_tab;
 mod startup;
 mod style;
+mod vat_tab;
 mod widgets;
 
 use eframe::egui;
@@ -33,6 +34,7 @@ impl Tool {
 struct TaxLoom {
     tool: Tool,
     payroll: payroll_tab::PayrollTab,
+    vat: vat_tab::VatTab,
     cpc: cpc_tab::CpcTab,
 }
 
@@ -54,7 +56,7 @@ impl TaxLoom {
             }
             _ => payroll.import(args, None),
         }
-        Self { tool, payroll, cpc }
+        Self { tool, payroll, vat: vat_tab::VatTab::default(), cpc }
     }
 }
 
@@ -81,19 +83,10 @@ impl eframe::App for TaxLoom {
 
         egui::CentralPanel::default().show(ui, |ui| match self.tool {
             Tool::Payroll => self.payroll.ui(ui),
-            Tool::Vat => pending(ui, "부가세 집계", "Tally"),
+            Tool::Vat => self.vat.ui(ui),
             Tool::Cpc => self.cpc.ui(ui),
         });
     }
-}
-
-fn pending(ui: &mut egui::Ui, name: &str, old: &str) {
-    ui.add_space(40.0);
-    ui.vertical_centered(|ui| {
-        ui.label(egui::RichText::new(name).size(20.0).strong());
-        ui.add_space(8.0);
-        ui.label(format!("{name} 기능은 옮기는 중입니다. 완료될 때까지 기존 {old}을(를) 사용하세요."));
-    });
 }
 
 fn main() {
