@@ -1,0 +1,17 @@
+[package]
+name = "payroll"
+description = "급여·소득 집계: 월별 급여대장과 일용직·사업소득·기타소득을 반기·월별 집계 엑셀로 만든다"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+quick-xml = "0.42"
+regex = "1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+zip = { version = "9", default-features = false, features = ["deflate"] }

@@ -2543,6 +2543,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "73072a9470554c8e794778acece2312661218aaabb635600957d952cf01c716e"
 
 [[package]]
+name = "payroll"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "quick-xml 0.42.0",
+ "regex",
+ "zip",
+]
+
+[[package]]
 name = "peniko"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

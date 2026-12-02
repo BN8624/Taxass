@@ -1,0 +1,118 @@
+//! 두 결과 엑셀을 셀 단위로 비교한다(값·수식·서식 번호·자료형, 열 너비·숨김, 병합, 시트 목록).
+//! 압축 순서나 XML 선언처럼 결과에 영향이 없는 차이는 보지 않는다.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+
+use payroll::xml::{self, Element};
+
+fn parts(bytes: &[u8]) -> BTreeMap<String, Element> {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).expect("zip");
+    let mut out = BTreeMap::new();
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).unwrap();
+        let name = f.name().unwrap().to_string();
+        if name.ends_with(".xml") || name.ends_with(".rels") {
+            let mut b = Vec::new();
+            f.read_to_end(&mut b).unwrap();
+            out.insert(name, xml::parse(&b).unwrap());
+        }
+    }
+    out
+}
+
+fn cells(sheet: &Element) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    if let Some(data) = sheet.child("sheetData") {
+        for row in data.children_named("row") {
+            for c in row.children_named("c") {
+                let r = c.attr("r").unwrap_or("?").to_string();
+                let f = c.child("f").map(|f| f.text()).unwrap_or_default();
+                let v = c.child("v").map(|v| v.text());
+                let is = c.child("is").map(|i| i.text());
+                out.insert(
+                    r,
+                    format!(
+                        "s={:?} t={:?} f={f:?} v={v:?} is={is:?} row={}",
+                        c.attr("s"),
+                        c.attr("t"),
+                        row.attr("r").unwrap_or("")
+                    ),
+                );
+            }
+        }
+    }
+    out
+}
+
+fn attrs(e: &Element) -> BTreeMap<String, String> {
+    e.attrs.iter().cloned().collect()
+}
+
+fn sheet_shape(sheet: &Element) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(d) = sheet.child("dimension") {
+        out.push(format!("dimension {:?}", d.attr("ref")));
+    }
+    if let Some(cols) = sheet.child("cols") {
+        for c in cols.children_named("col") {
+            out.push(format!("col {:?}", attrs(c)));
+        }
+    }
+    let merges: BTreeSet<String> = sheet
+        .child("mergeCells")
+        .map(|m| m.children_named("mergeCell").filter_map(|c| c.attr("ref").map(String::from)).collect())
+        .unwrap_or_default();
+    out.push(format!("merge {merges:?}"));
+    out.push(format!("children {:?}", sheet.elements().map(|e| e.local().to_string()).collect::<Vec<_>>()));
+    out
+}
+
+/// 차이 목록(비었으면 같다)
+pub fn compare(expected: &[u8], actual: &[u8]) -> Vec<String> {
+    let a = parts(expected);
+    let b = parts(actual);
+    let mut diffs = Vec::new();
+    let names_a: BTreeSet<_> = a.keys().collect();
+    let names_b: BTreeSet<_> = b.keys().collect();
+    if names_a != names_b {
+        diffs.push(format!("구성 요소가 다름: {names_a:?} vs {names_b:?}"));
+    }
+    for sheet in ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml", "xl/worksheets/guide.xml"] {
+        let (Some(x), Some(y)) = (a.get(sheet), b.get(sheet)) else {
+            diffs.push(format!("{sheet} 없음"));
+            continue;
+        };
+        let (cx, cy) = (cells(x), cells(y));
+        for k in cx.keys().chain(cy.keys()).collect::<BTreeSet<_>>() {
+            if cx.get(k) != cy.get(k) {
+                diffs.push(format!("{sheet} {k}: 기대 {:?} / 실제 {:?}", cx.get(k), cy.get(k)));
+            }
+        }
+        let (sx, sy) = (sheet_shape(x), sheet_shape(y));
+        if sx != sy {
+            diffs.push(format!("{sheet} 모양: 기대 {sx:?} / 실제 {sy:?}"));
+        }
+        let rows = |s: &Element| -> Vec<BTreeMap<String, String>> {
+            s.child("sheetData").map(|d| d.children_named("row").map(attrs).collect()).unwrap_or_default()
+        };
+        if rows(x) != rows(y) {
+            diffs.push(format!("{sheet} 행 속성: 기대 {:?} / 실제 {:?}", rows(x), rows(y)));
+        }
+    }
+    let wb = |p: &BTreeMap<String, Element>| {
+        let w = &p["xl/workbook.xml"];
+        let sheets: Vec<_> = w.descendants("sheet").into_iter().map(attrs).collect();
+        (sheets, w.child("calcPr").map(attrs))
+    };
+    if wb(&a) != wb(&b) {
+        diffs.push(format!("통합 문서: 기대 {:?} / 실제 {:?}", wb(&a), wb(&b)));
+    }
+    for part in ["xl/_rels/workbook.xml.rels", "[Content_Types].xml"] {
+        let set = |p: &BTreeMap<String, Element>| p[part].elements().map(attrs).collect::<BTreeSet<_>>();
+        if set(&a) != set(&b) {
+            diffs.push(format!("{part}: 기대 {:?} / 실제 {:?}", set(&a), set(&b)));
+        }
+    }
+    diffs
+}
