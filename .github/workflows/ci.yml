@@ -45,4 +45,10 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" target/release/TaxLoom.exe --title "$GITHUB_REF_NAME" --generate-notes
+        run: |
+          # v0.1.0-beta.1처럼 하이픈이 붙은 태그는 시험판(pre-release)으로 올린다.
+          flags=()
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+          notes="Windows 10 이상에서 TaxLoom.exe를 받아 실행하세요. 설치는 필요 없습니다.
+          서명하지 않은 실행 파일이라 처음 실행할 때 SmartScreen 경고가 나오면 '추가 정보' → '실행'을 누르세요."
+          gh release create "$GITHUB_REF_NAME" target/release/TaxLoom.exe --title "TaxLoom $GITHUB_REF_NAME" --notes "$notes" "${flags[@]}"
