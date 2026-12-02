@@ -101,7 +101,7 @@ fn guide_ends_with_employees_to_check() {
 }
 
 #[test]
-fn employer_name_and_one_page_print() {
+fn employer_name_in_a1() {
     let l = ledger("full");
     assert_eq!((l.employer.as_str(), l.year), ("가상상사", 2024));
     // 결과 엑셀 두 시트의 A1:B1에 업체명을 병합해 넣는다.
@@ -112,8 +112,38 @@ fn employer_name_and_one_page_print() {
         std::io::Read::read_to_string(&mut z.by_name(sheet).unwrap(), &mut text).unwrap();
         assert!(text.contains(r#"<c r="A1" t="inlineStr"><is><t>가상상사</t></is></c>"#), "{sheet}");
         assert!(text.contains(r#"<mergeCell ref="A1:B1" />"#), "{sheet}");
-        // 인쇄는 A4 가로 한 페이지
+    }
+}
+
+fn part(bytes: &[u8], name: &str) -> String {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut z.by_name(name).unwrap(), &mut text).unwrap();
+    text
+}
+
+#[test]
+fn print_on_one_or_two_landscape_pages() {
+    // 급여만 있으면 A4 가로 한 페이지에 맞춘다.
+    let only = payroll::workbook_bytes(&ledger("payroll_only")).unwrap();
+    for sheet in ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"] {
+        let text = part(&only, sheet);
         assert!(text.contains(r#"<pageSetUpPr fitToPage="1" />"#), "{sheet}");
         assert!(text.contains(r#"orientation="landscape" fitToWidth="1" fitToHeight="1""#), "{sheet}");
+        assert!(!text.contains("colBreaks"), "{sheet}");
     }
+    assert!(!part(&only, "xl/workbook.xml").contains("Print_Titles"));
+
+    // 다른 소득이 있으면 급여(A~L)와 그 밖(M~X) 두 페이지, A열 반복, 고정 배율
+    let full = payroll::workbook_bytes(&ledger("full")).unwrap();
+    for sheet in ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"] {
+        let text = part(&full, sheet);
+        assert!(!text.contains("fitToPage"), "{sheet}");
+        assert!(text.contains(r#"<brk id="12" max="1048575" man="1" />"#), "{sheet}");
+        let scale: i64 = text.split(r#"scale=""#).nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+        assert!((60..=100).contains(&scale), "{sheet} 배율 {scale}");
+    }
+    let wb = part(&full, "xl/workbook.xml");
+    assert!(wb.contains(r#"localSheetId="0">'반기별'!$A:$A</definedName>"#), "{wb}");
+    assert!(wb.contains(r#"localSheetId="1">'월별'!$A:$A</definedName>"#), "{wb}");
 }

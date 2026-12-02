@@ -331,22 +331,110 @@ impl Writer {
     }
 }
 
-/// 인쇄: A4 가로 한 페이지에 모두 나오도록 맞춘다.
-fn fit_one_page(ws: &mut Element) {
-    if ws.child("sheetPr").is_none() {
-        let p = ws.position("dimension").unwrap_or(0);
-        ws.children.insert(p, Node::Element(Element::new("sheetPr")));
-    }
-    let pr = ws.child_mut("sheetPr").expect("sheetPr");
-    if pr.child("pageSetUpPr").is_none() {
-        pr.push(Element::new("pageSetUpPr"));
-    }
-    pr.child_mut("pageSetUpPr").expect("pageSetUpPr").set_attr("fitToPage", 1);
+/// 급여 열(A~L) 다음, 일용직·사업소득·기타소득 열(M~X)이 시작하는 열 번호
+const OTHER_INCOME_FIRST_COL: usize = 13;
+
+/// 열 너비(글자 수)를 포인트로. 맑은 고딕 11pt의 숫자 폭은 8픽셀 안팎이지만 PC·글꼴에 따라
+/// 넓어질 수 있어, 9픽셀로 넉넉히 잡는다(픽셀 = 너비×9+5, 1픽셀 = 0.75pt).
+fn col_points(width: f64) -> f64 {
+    (width * 9.0 + 5.0).trunc() * 0.75
+}
+
+/// 인쇄 설정. A4 가로로,
+/// - 급여 열만 보이면 한 페이지에 맞춘다.
+/// - 일용직·사업소득·기타소득 열이 보이면 급여(A~L)와 그 밖(M~X) 두 페이지로 나누고,
+///   두 페이지 모두 왼쪽에 월(A열)을 반복한다. 엑셀은 '한 페이지에 맞춤'에서 직접 넣은
+///   페이지 나누기를 무시하므로, 열 너비로 계산한 고정 배율을 쓴다.
+///
+/// 두 페이지로 나눴으면 통합 문서에 넣을 인쇄 제목(A열 반복) 정의를 돌려준다.
+fn print_setup(ws: &mut Element, sheet_index: usize, sheet_name: &str) -> Option<Element> {
+    let widths: Vec<(usize, f64)> = ws
+        .child("cols")
+        .map(|cols| {
+            cols.elements()
+                .filter(|c| c.attr("hidden") != Some("1"))
+                .filter_map(|c| {
+                    let min: usize = c.attr("min")?.parse().ok()?;
+                    let w: f64 = c.attr("width")?.parse().ok()?;
+                    Some((min, w))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let two_pages = widths.iter().any(|&(c, _)| c >= OTHER_INCOME_FIRST_COL);
+
     let setup = ws.child_mut("pageSetup").expect("양식에 인쇄 설정이 없습니다");
     setup.set_attr("paperSize", 9);
     setup.set_attr("orientation", "landscape");
-    setup.set_attr("fitToWidth", 1);
-    setup.set_attr("fitToHeight", 1);
+    if !two_pages {
+        setup.set_attr("fitToWidth", 1);
+        setup.set_attr("fitToHeight", 1);
+        if ws.child("sheetPr").is_none() {
+            let p = ws.position("dimension").unwrap_or(0);
+            ws.children.insert(p, Node::Element(Element::new("sheetPr")));
+        }
+        let pr = ws.child_mut("sheetPr").expect("sheetPr");
+        if pr.child("pageSetUpPr").is_none() {
+            pr.push(Element::new("pageSetUpPr"));
+        }
+        pr.child_mut("pageSetUpPr").expect("pageSetUpPr").set_attr("fitToPage", 1);
+        return None;
+    }
+
+    // 페이지마다 들어갈 너비: 1쪽은 A~L, 2쪽은 반복하는 A열 + M~X
+    let first_col = widths.iter().find(|&&(c, _)| c == 1).map_or(0.0, |&(_, w)| col_points(w));
+    let page1: f64 = widths.iter().filter(|&&(c, _)| c < OTHER_INCOME_FIRST_COL).map(|&(_, w)| col_points(w)).sum();
+    let page2: f64 = first_col
+        + widths.iter().filter(|&&(c, _)| c >= OTHER_INCOME_FIRST_COL).map(|&(_, w)| col_points(w)).sum::<f64>();
+    let default_height: f64 =
+        ws.child("sheetFormatPr").and_then(|f| f.attr("defaultRowHeight")).and_then(|h| h.parse().ok()).unwrap_or(16.5);
+    let height: f64 = ws
+        .child("sheetData")
+        .map(|d| {
+            let rows: Vec<&Element> = d.children_named("row").collect();
+            let last = rows.iter().map(|r| row_no(r)).max().unwrap_or(0);
+            (1..=last)
+                .map(|n| {
+                    rows.iter()
+                        .find(|r| row_no(r) == n)
+                        .and_then(|r| r.attr("ht"))
+                        .and_then(|h| h.parse().ok())
+                        .unwrap_or(default_height)
+                })
+                .sum()
+        })
+        .unwrap_or(0.0);
+    let margin = |name: &str, default: f64| {
+        ws.child("pageMargins").and_then(|m| m.attr(name)).and_then(|v| v.parse::<f64>().ok()).unwrap_or(default)
+    };
+    // A4 가로 841.9pt × 595.3pt에서 여백(인치)을 뺀 인쇄 영역
+    let page_width = 841.9 - (margin("left", 0.7) + margin("right", 0.7)) * 72.0;
+    let page_height = 595.3 - (margin("top", 0.75) + margin("bottom", 0.75)) * 72.0;
+    let fit = (page_width / page1.max(page2)).min(page_height / height.max(1.0));
+    // 글꼴 렌더링 차이를 생각해 1%를 덜 잡는다.
+    let scale = ((fit * 100.0).floor() as i64 - 1).clamp(10, 100);
+
+    let setup = ws.child_mut("pageSetup").expect("pageSetup");
+    setup.remove_attr("fitToWidth");
+    setup.remove_attr("fitToHeight");
+    setup.set_attr("scale", scale);
+    let breaks = Element::new("colBreaks").with_attr("count", 1).with_attr("manualBreakCount", 1).with_child(
+        Element::new("brk").with_attr("id", OTHER_INCOME_FIRST_COL - 1).with_attr("max", 1048575).with_attr("man", 1),
+    );
+    // 배율을 넉넉히 잡아 남는 폭은 가운데 맞춤으로 양쪽에 나눈다.
+    if ws.child("printOptions").is_none() {
+        let p = ws.position("pageMargins").expect("양식에 여백 설정이 없습니다");
+        ws.children.insert(p, Node::Element(Element::new("printOptions")));
+    }
+    ws.child_mut("printOptions").expect("printOptions").set_attr("horizontalCentered", 1);
+    let after = ws.position("headerFooter").or_else(|| ws.position("pageSetup")).expect("pageSetup");
+    ws.children.insert(after + 1, Node::Element(breaks));
+    Some(
+        Element::new("definedName")
+            .with_attr("name", "_xlnm.Print_Titles")
+            .with_attr("localSheetId", sheet_index)
+            .with_text(&format!("'{sheet_name}'!$A:$A")),
+    )
 }
 
 fn text_cell(c: &str, row: usize, text: &str) -> Element {
@@ -476,10 +564,26 @@ pub fn workbook_bytes(ledger: &Ledger) -> Result<Vec<u8>, String> {
     writer.fill(&mut half, ledger);
     let mut monthly = part("xl/worksheets/sheet2.xml")?;
     writer.monthly_view(&half, &mut monthly);
-    fit_one_page(&mut half);
-    fit_one_page(&mut monthly);
-
     let mut wb = part("xl/workbook.xml")?;
+    let sheet_names: Vec<String> = wb
+        .child("sheets")
+        .map(|s| s.children_named("sheet").filter_map(|e| e.attr("name").map(String::from)).collect())
+        .unwrap_or_default();
+    let name_of = |i: usize| sheet_names.get(i).cloned().unwrap_or_default();
+    let print_titles: Vec<Element> =
+        [print_setup(&mut half, 0, &name_of(0)), print_setup(&mut monthly, 1, &name_of(1))]
+            .into_iter()
+            .flatten()
+            .collect();
+    if !print_titles.is_empty() {
+        let mut names = Element::new("definedNames");
+        for n in print_titles {
+            names.push(n);
+        }
+        let p = wb.position("sheets").ok_or("양식 통합 문서에 시트 목록이 없습니다.")? + 1;
+        wb.children.insert(p, Node::Element(names));
+    }
+
     let r_prefix = wb
         .attrs
         .iter()

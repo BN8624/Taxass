@@ -83,7 +83,7 @@ fn without_review_rows(mut p: BTreeMap<String, Element>) -> BTreeMap<String, Ele
     p
 }
 
-/// 원본에 없는 업체명 칸(A1, A1:B1 병합)과 한 페이지 인쇄 설정(sheetPr)을 뺀다.
+/// 원본에 없는 업체명 칸(A1, A1:B1 병합)과 인쇄 설정(sheetPr, colBreaks, printOptions)을 뺀다.
 fn without_employer(mut p: BTreeMap<String, Element>) -> BTreeMap<String, Element> {
     for sheet in ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"] {
         let Some(ws) = p.get_mut(sheet) else { continue };
@@ -92,7 +92,9 @@ fn without_employer(mut p: BTreeMap<String, Element>) -> BTreeMap<String, Elemen
                 row.children.retain(|n| !matches!(n, xml::Node::Element(c) if c.attr("r") == Some("A1")));
             }
         }
-        ws.children.retain(|n| !matches!(n, xml::Node::Element(e) if e.local() == "sheetPr"));
+        ws.children.retain(
+            |n| !matches!(n, xml::Node::Element(e) if matches!(e.local(), "sheetPr" | "colBreaks" | "printOptions")),
+        );
         if let Some(m) = ws.child_mut("mergeCells") {
             m.children.retain(|n| !matches!(n, xml::Node::Element(c) if c.attr("ref") == Some("A1:B1")));
         }
