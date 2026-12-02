@@ -123,6 +123,49 @@ impl Ledger {
                 let reasons = flags.iter().map(Flag::describe).collect::<Vec<_>>().join(" / ");
                 Some(format!("{} {} · {reasons}", e.code, e.name))
             })
+            .chain(self.exit_mismatches())
             .collect()
+    }
+
+    /// 중도퇴사자 목록과 급여대장으로 추정한 퇴사가 다른 사원. 목록을 넣지 않았으면 없다.
+    pub fn exit_mismatches(&self) -> Vec<String> {
+        if !self.exits_given {
+            return self
+                .retirement_unmatched
+                .iter()
+                .map(|(code, name)| {
+                    format!("{code} {name} · 퇴직소득 자료는 중도퇴사자 목록과 함께 넣어야 결과에 들어갑니다.")
+                })
+                .collect();
+        }
+        let mut out = Vec::new();
+        for x in &self.exits {
+            let found = x.employee.as_ref().and_then(|code| self.employees.iter().find(|e| &e.code == code));
+            match found {
+                None => out.push(format!(
+                    "{} {} · 중도퇴사자 목록에 있지만 급여대장에서 찾지 못했습니다. 목록에는 퇴사월을 ?로 적었습니다.",
+                    x.code, x.name
+                )),
+                Some(e) if e.inferred_exit.is_none() => out.push(format!(
+                    "{} {} · 중도퇴사자 목록에 있지만 급여대장으로는 퇴사로 보지 않아(12월까지 등재, 12월 환급 없음) 중도퇴사(G~J열)에 넣지 않았습니다.",
+                    e.code, e.name
+                )),
+                Some(_) => {}
+            }
+        }
+        for (code, name) in &self.retirement_unmatched {
+            out.push(format!("{code} {name} · 퇴직소득 자료에 있지만 중도퇴사자 목록에 없어 결과에 넣지 않았습니다."));
+        }
+        for e in &self.employees {
+            if let Some(m) = e.inferred_exit
+                && !self.exits.iter().any(|x| x.employee.as_ref() == Some(&e.code))
+            {
+                out.push(format!(
+                    "{} {} · 급여대장으로는 {m}월 퇴사로 보아 중도퇴사(G~J열)에 넣었지만 중도퇴사자 목록에 없습니다.",
+                    e.code, e.name
+                ));
+            }
+        }
+        out
     }
 }

@@ -125,6 +125,40 @@ pub struct Output {
     pub sum: i64,
     /// 저장할 때 기본으로 제안할 파일 이름
     pub file_name: String,
+    /// 기간별 배분 결과(저장 전 확인용). 원본에는 없는 정보라 로그와 따로 둔다.
+    pub periods: Vec<PeriodSummary>,
+}
+
+/// 한 기간의 배분 결과: 목표 금액, 배분 합계, 건수, 한 건 최소·최대 금액
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeriodSummary {
+    pub start_month: u32,
+    pub end_month: u32,
+    pub target: i64,
+    pub sum: i64,
+    pub count: usize,
+    pub min: i64,
+    pub max: i64,
+}
+
+impl PeriodSummary {
+    /// 예: `1~3월: 목표 1,000,000원 · 합계 1,000,000원 · 25건 · 한 건 32,000~48,000원`
+    pub fn describe(&self) -> String {
+        let months = if self.start_month == self.end_month {
+            format!("{}월", self.start_month)
+        } else {
+            format!("{}~{}월", self.start_month, self.end_month)
+        };
+        let check = if self.sum == self.target { "" } else { " ⚠️ 목표와 다름" };
+        format!(
+            "{months}: 목표 {}원 · 합계 {}원 · {}건 · 한 건 {}~{}원{check}",
+            group(self.target),
+            group(self.sum),
+            self.count,
+            group(self.min),
+            group(self.max)
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -294,6 +328,7 @@ fn process(
         if req.unit_250 { (250, 1000, 0) } else { (req.unit, req.min_amount, req.max_amount) };
     let opts = Options { unit, min_amount, max_amount, cancelled };
 
+    let mut summaries = Vec::new();
     for period in &req.periods {
         check()?;
         if period.amount <= 0 {
@@ -320,6 +355,16 @@ fn process(
         for (&i, &a) in members.iter().zip(&result.amounts) {
             groups[i].assigned = a;
         }
+        let used: Vec<i64> = result.amounts.iter().copied().filter(|&a| a > 0).collect();
+        summaries.push(PeriodSummary {
+            start_month: period.start_month,
+            end_month: period.end_month,
+            target: period.amount,
+            sum: used.iter().sum(),
+            count: used.len(),
+            min: used.iter().copied().min().unwrap_or(0),
+            max: used.iter().copied().max().unwrap_or(0),
+        });
         logs.push(format!(
             "   ↳ 평균기준 {}: 사용 {}/{}일 / 평균 {}원 / 범위 {}~{}원 / {}",
             if req.unit_250 { "250원 모드" } else { "일반 모드" },
@@ -388,7 +433,13 @@ fn process(
         return Err(format!("요청 합계와 결과 합계가 다릅니다. 요청 {}원 / 결과 {}원", group(total), group(sum)));
     }
     check()?;
-    Ok(Output { count: rows.len(), rows, sum, file_name: output_file_name(&req.file_name, req.taxable) })
+    Ok(Output {
+        count: rows.len(),
+        rows,
+        sum,
+        file_name: output_file_name(&req.file_name, req.taxable),
+        periods: summaries,
+    })
 }
 
 #[cfg(test)]

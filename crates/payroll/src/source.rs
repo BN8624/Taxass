@@ -18,7 +18,9 @@ pub const BUSINESS: &str = "사업소득";
 pub const OTHER: &str = "기타소득";
 /// 중도퇴사자 목록(연말정산 프로그램의 Code·사원명 목록). 원본 Payroll에는 없는 유형이다.
 pub const EXITS: &str = "중도퇴사자";
-pub const TYPES: [&str; 5] = [MONTHLY, DAILY, BUSINESS, OTHER, EXITS];
+/// 퇴직소득 지급 내역(Code·사원명·퇴직금·소득세·지방소득세). 원본 Payroll에는 없는 유형이다.
+pub const RETIREMENT: &str = "퇴직소득";
+pub const TYPES: [&str; 6] = [MONTHLY, DAILY, BUSINESS, OTHER, EXITS, RETIREMENT];
 
 /// 한 행의 셀: (열 번호, 값). 엑셀에 나온 순서를 지킨다(머리글을 앞에서부터 찾기 때문).
 pub type Row = Vec<(u32, String)>;
@@ -228,6 +230,8 @@ impl Sheet {
                 s.kind = DAILY;
             } else if s.header(1, "소득자명") > 0 && s.header(1, "지급년월일") > 0 {
                 s.kind = BUSINESS;
+            } else if s.header(1, "Code") > 0 && s.header(1, "퇴직금") > 0 && s.header(1, "지방소득세") > 0 {
+                s.kind = RETIREMENT;
             } else if s.header(1, "Code") > 0 && s.header(1, "사원명") > 0 && s.header(1, "완료") > 0 {
                 s.kind = EXITS;
             }

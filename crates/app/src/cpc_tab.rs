@@ -78,6 +78,8 @@ pub struct CpcTab {
     tax_code: String,
     logs: Vec<LogLine>,
     job: Option<Job>,
+    /// 기간별 결과를 로그에 보여 준 뒤 저장 창을 띄울 결과(남은 화면 그리기 횟수)
+    pending_save: Option<(PathBuf, Output, u8)>,
     /// 업체별 기본값: 업체 목록은 부가세 집계의 업체 설정과 같다. 비어 있으면 업체를 고르지 않은 것.
     presets: PresetStore,
     companies: Vec<String>,
@@ -114,6 +116,7 @@ impl CpcTab {
             tax_code: "14".into(),
             logs: Vec::new(),
             job: None,
+            pending_save: None,
             presets: PresetStore::new(crate::paths::cpc_presets_file()),
             companies: Vec::new(),
             company: String::new(),
@@ -149,7 +152,7 @@ fn section(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 
 impl CpcTab {
     pub fn is_busy(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.pending_save.is_some()
     }
 
     fn log(&mut self, text: impl Into<String>) {
@@ -289,6 +292,16 @@ impl CpcTab {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        // 저장 창은 화면을 멈추므로, 기간별 결과가 로그에 그려진 다음에 띄운다.
+        if let Some((source, out, frames)) = self.pending_save.take() {
+            if frames > 0 {
+                self.pending_save = Some((source, out, frames - 1));
+                ctx.request_repaint();
+            } else {
+                self.save(&source, &out);
+            }
+            return;
+        }
         let Some(job) = &self.job else { return };
         match job.rx.try_recv() {
             Err(TryRecvError::Empty) => {
@@ -305,7 +318,14 @@ impl CpcTab {
                     self.log(line);
                 }
                 match result.outcome {
-                    Ok(out) => self.save(&source, &out),
+                    Ok(out) => {
+                        self.log("📊 기간별 결과");
+                        for p in &out.periods {
+                            self.log(format!("   {}", p.describe()));
+                        }
+                        self.pending_save = Some((source, out, 2));
+                        ctx.request_repaint();
+                    }
                     Err(Failure::Cancelled) => {}
                     Err(Failure::Input(msg) | Failure::Error(msg)) => {
                         alert("건별산출", &msg, rfd::MessageLevel::Warning);

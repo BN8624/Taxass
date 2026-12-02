@@ -167,6 +167,13 @@ fn matches_original_end_to_end() {
                     assert_eq!(got, want, "{} {}번째 행", c.name, i + 1);
                 }
                 assert_eq!(Some(&out.file_name), e.out_name.as_ref(), "{} 파일 이름", c.name);
+                // 저장 전에 보여 주는 기간별 결과는 목표를 정확히 맞추고, 건수·합계가 결과와 같다.
+                for p in &out.periods {
+                    assert_eq!(p.sum, p.target, "{} {}~{}월", c.name, p.start_month, p.end_month);
+                    assert!(p.count > 0 && p.min <= p.max && p.min > 0, "{} {p:?}", c.name);
+                }
+                assert_eq!(out.periods.iter().map(|p| p.count).sum::<usize>(), out.count, "{}", c.name);
+                assert_eq!(out.periods.iter().map(|p| p.sum).sum::<i64>(), out.sum, "{}", c.name);
                 assert_eq!(e.alerts, [format!("✅ 완료!\n합계: {}원\n건수: {}건", cpc::js::group(out.sum), out.count)]);
             }
             Err(Failure::Input(msg)) => {

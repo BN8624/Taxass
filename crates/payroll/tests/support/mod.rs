@@ -83,6 +83,26 @@ fn without_review_rows(mut p: BTreeMap<String, Element>) -> BTreeMap<String, Ele
     p
 }
 
+/// 원본은 반기별·월별 두 시트를 만들었지만 이제는 신고 주기에 맞는 한 시트만 만든다.
+/// 원본 결과에서 월별 시트(sheet2)와 그 등록을 빼고 반기별 시트끼리 비교한다.
+fn without_monthly_sheet(mut p: BTreeMap<String, Element>) -> BTreeMap<String, Element> {
+    p.remove("xl/worksheets/sheet2.xml");
+    if let Some(wb) = p.get_mut("xl/workbook.xml")
+        && let Some(sheets) = wb.child_mut("sheets")
+    {
+        sheets.children.retain(|n| !matches!(n, xml::Node::Element(e) if e.attr("name") == Some("월별")));
+    }
+    if let Some(rels) = p.get_mut("xl/_rels/workbook.xml.rels") {
+        rels.children
+            .retain(|n| !matches!(n, xml::Node::Element(e) if e.attr("Target") == Some("worksheets/sheet2.xml")));
+    }
+    if let Some(ct) = p.get_mut("[Content_Types].xml") {
+        ct.children
+            .retain(|n| !matches!(n, xml::Node::Element(e) if e.attr("PartName") == Some("/xl/worksheets/sheet2.xml")));
+    }
+    p
+}
+
 /// 원본에 없는 업체명 칸(A1, A1:B1 병합)과 인쇄 설정(sheetPr, colBreaks, printOptions)을 뺀다.
 fn without_employer(mut p: BTreeMap<String, Element>) -> BTreeMap<String, Element> {
     for sheet in ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"] {
@@ -104,15 +124,15 @@ fn without_employer(mut p: BTreeMap<String, Element>) -> BTreeMap<String, Elemen
 
 /// 차이 목록(비었으면 같다). 원본에 없는 '확인할 사원' 줄, 업체명 칸, 한 페이지 인쇄 설정은 보지 않는다.
 pub fn compare(expected: &[u8], actual: &[u8]) -> Vec<String> {
-    let a = without_employer(without_review_rows(parts(expected)));
-    let b = without_employer(without_review_rows(parts(actual)));
+    let a = without_monthly_sheet(without_employer(without_review_rows(parts(expected))));
+    let b = without_monthly_sheet(without_employer(without_review_rows(parts(actual))));
     let mut diffs = Vec::new();
     let names_a: BTreeSet<_> = a.keys().collect();
     let names_b: BTreeSet<_> = b.keys().collect();
     if names_a != names_b {
         diffs.push(format!("구성 요소가 다름: {names_a:?} vs {names_b:?}"));
     }
-    for sheet in ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml", "xl/worksheets/guide.xml"] {
+    for sheet in ["xl/worksheets/sheet1.xml", "xl/worksheets/guide.xml"] {
         let (Some(x), Some(y)) = (a.get(sheet), b.get(sheet)) else {
             diffs.push(format!("{sheet} 없음"));
             continue;

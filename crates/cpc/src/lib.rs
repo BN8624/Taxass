@@ -9,5 +9,7 @@ pub mod parse;
 pub mod run;
 pub mod table;
 
-pub use run::{Failure, Output, Period, Request, RunResult, TermInput, month_periods, run, run_file, term_periods};
+pub use run::{
+    Failure, Output, Period, PeriodSummary, Request, RunResult, TermInput, month_periods, run, run_file, term_periods,
+};
 pub use table::{Table, read_first_sheet, write_output};

@@ -12,7 +12,7 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use regex::Regex;
 
 use crate::review::{Employee, EmployeeMonth};
-use crate::source::{BUSINESS, DAILY, EXITS, MONTHLY, OTHER, Sheet, TYPES, num};
+use crate::source::{BUSINESS, DAILY, EXITS, MONTHLY, OTHER, RETIREMENT, Sheet, TYPES, num};
 
 pub const LABELS: [&str; 24] = [
     "월",
@@ -72,6 +72,15 @@ pub struct Exit {
     pub code: String,
     pub name: String,
     pub month: Option<u32>,
+    /// 급여대장에서 찾은 사원의 사원코드
+    pub employee: Option<String>,
+    /// 퇴직소득 자료의 [퇴직금, 퇴직소득세, 퇴직지방소득세]. 자료가 없으면 None(빈칸).
+    pub retirement: Option<[i64; 3]>,
+}
+
+/// 같은 사원코드인지(앞의 0은 보지 않는다)
+fn same_code(a: &str, b: &str) -> bool {
+    a == b || (!a.is_empty() && a.trim_start_matches('0') == b.trim_start_matches('0'))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +96,12 @@ pub struct Ledger {
     pub employer: String,
     /// 중도퇴사자 목록(퇴사월 순)
     pub exits: Vec<Exit>,
+    /// 중도퇴사자 목록 파일을 넣었는지(비어 있어도 대조한다)
+    pub exits_given: bool,
+    /// 퇴직소득 자료에 있지만 중도퇴사자 목록에 없는 사람(코드, 성명)
+    pub retirement_unmatched: Vec<(String, String)>,
+    /// 반기 신고면 true(반기별 집계), 월별 신고면 false(월별 집계). 결과 엑셀의 시트 모양을 정한다.
+    pub semiannual: bool,
     pub year: i32,
     pub day_records: i64,
     pub biz_records: i64,
@@ -162,6 +177,9 @@ impl Ledger {
             notes: Vec::new(),
             employer: String::new(),
             exits: Vec::new(),
+            exits_given: false,
+            retirement_unmatched: Vec::new(),
+            semiannual: true,
             year: 0,
             day_records: 0,
             biz_records: 0,
@@ -214,6 +232,7 @@ impl Ledger {
             || count(BUSINESS) > 1
             || count(OTHER) > 1
             || count(EXITS) > 1
+            || count(RETIREMENT) > 1
             || sources.iter().any(|s| !TYPES.contains(&s.kind))
         {
             return Err(
@@ -243,6 +262,9 @@ impl Ledger {
         if let Some(exits) = sources.iter().find(|s| s.kind == EXITS) {
             data.read_exits(exits)?;
         }
+        if let Some(retirement) = sources.iter().find(|s| s.kind == RETIREMENT) {
+            data.read_retirement(retirement)?;
+        }
         data.source_values = data.v;
         Ok(data)
     }
@@ -252,8 +274,6 @@ impl Ledger {
     fn read_exits(&mut self, s: &Sheet) -> Result<(), String> {
         let code_col = s.need(1, "Code")?;
         let name_col = s.need(1, "사원명")?;
-        let same_code =
-            |a: &str, b: &str| a == b || (!a.is_empty() && a.trim_start_matches('0') == b.trim_start_matches('0'));
         let mut exits = Vec::new();
         for row in s.rows_after(1) {
             let code = s.at(row, code_col).to_string();
@@ -268,15 +288,43 @@ impl Ledger {
                 .or_else(|| self.employees.iter().find(|e| e.name == name));
             let month = found
                 .and_then(|e| e.inferred_exit.or_else(|| (1..=12u32).rev().find(|&m| e.months[m as usize].is_some())));
-            if month.is_none() {
-                self.notes.push(format!(
-                    "중도퇴사자 목록의 {name}(코드 {code})을(를) 급여대장에서 찾지 못해 퇴사월을 ?로 적었습니다."
-                ));
-            }
-            exits.push(Exit { code, name, month });
+            let employee = found.map(|e| e.code.clone());
+            exits.push(Exit { code, name, month, employee, retirement: None });
         }
         exits.sort_by_key(|e| e.month.unwrap_or(13));
         self.exits = exits;
+        self.exits_given = true;
+        Ok(())
+    }
+
+    /// 퇴직소득 자료의 퇴직금·소득세·지방소득세를 중도퇴사자 목록의 사람에게 붙인다(사원코드, 없으면 성명).
+    /// 사원코드가 빈 행(맨 아래 순인원 합계 등)은 건너뛴다.
+    fn read_retirement(&mut self, s: &Sheet) -> Result<(), String> {
+        let code_col = s.need(1, "Code")?;
+        let name_col = s.need(1, "사원명")?;
+        let cols = [s.need(1, "퇴직금")?, s.need(1, "소득세")?, s.need(1, "지방소득세")?];
+        for row in s.rows_after(1) {
+            let code = s.at(row, code_col).to_string();
+            let name = s.at(row, name_col).to_string();
+            if code.is_empty() {
+                continue;
+            }
+            let values = [s.money(row, cols[0], false)?, s.money(row, cols[1], false)?, s.money(row, cols[2], false)?];
+            let found = self
+                .exits
+                .iter_mut()
+                .position(|x| same_code(&x.code, &code))
+                .or_else(|| self.exits.iter().position(|x| !name.is_empty() && x.name == name));
+            match found {
+                Some(i) => {
+                    let total = self.exits[i].retirement.get_or_insert([0; 3]);
+                    for (t, v) in total.iter_mut().zip(values) {
+                        *t += v;
+                    }
+                }
+                None => self.retirement_unmatched.push((code, name)),
+            }
+        }
         Ok(())
     }
 

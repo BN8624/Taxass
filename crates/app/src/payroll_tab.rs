@@ -28,6 +28,8 @@ pub struct PayrollTab {
     ledger: Option<Ledger>,
     view: View,
     status: String,
+    /// 신고 주기: 반기면 true(반기별 집계), 월별이면 false(월별 집계)
+    semiannual: bool,
 }
 
 impl Default for PayrollTab {
@@ -36,8 +38,9 @@ impl Default for PayrollTab {
             files: BTreeMap::new(),
             ledger: None,
             view: View::Sources,
-            status: "같은 사업장·연도의 월별 급여대장 12개를 선택하세요. 일용직·사업소득·기타소득은 자료가 있는 것만 추가합니다."
+            status: "같은 사업장·연도의 월별 급여대장 12개를 선택하세요. 일용직·사업소득·기타소득·중도퇴사자·퇴직소득은 자료가 있는 것만 추가합니다."
                 .into(),
+            semiannual: true,
         }
     }
 }
@@ -102,11 +105,16 @@ impl PayrollTab {
             }
             Some(l) => {
                 self.status = format!(
-                    "급여대장 12개월 · 일용직 {} · 사업소득 {} · 기타소득 {} · 중도퇴사자 {}   |   월별 집계를 저장할 수 있습니다.",
+                    "급여대장 12개월 · 일용직 {} · 사업소득 {} · 기타소득 {} · 중도퇴사자 {} · 퇴직소득 {}   |   결과 엑셀을 저장할 수 있습니다.",
                     records(l.has_daily, l.day_records),
                     records(l.has_business, l.biz_records),
                     records(l.has_other, l.other_records),
-                    if l.exits.is_empty() { "미입력".to_string() } else { format!("{}명", l.exits.len()) }
+                    if l.exits_given { format!("{}명", l.exits.len()) } else { "미입력".to_string() },
+                    if self.files.contains_key(payroll::RETIREMENT) {
+                        format!("{}명", l.exits.iter().filter(|x| x.retirement.is_some()).count())
+                    } else {
+                        "미입력".to_string()
+                    }
                 );
                 self.view = View::Summary;
             }
@@ -145,6 +153,9 @@ impl PayrollTab {
 
     fn save(&mut self) {
         let Some(ledger) = &self.ledger else { return };
+        let mut ledger = ledger.clone();
+        ledger.semiannual = self.semiannual;
+        let ledger = &ledger;
         let year = if ledger.year == 0 { "급여소득".to_string() } else { ledger.year.to_string() };
         let name = if ledger.employer.is_empty() {
             format!("최종결과물_{year}.xlsx")
@@ -228,6 +239,20 @@ impl PayrollTab {
             .inner_margin(16.0)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("신고 주기").strong());
+                    ui.add_space(8.0);
+                    ui.radio_value(&mut self.semiannual, true, "반기");
+                    ui.radio_value(&mut self.semiannual, false, "월별");
+                    ui.add_space(8.0);
+                    let hint = if self.semiannual {
+                        "결과 엑셀에 반기별 시트(상·하반기 소계 포함)를 만듭니다."
+                    } else {
+                        "결과 엑셀에 월별 시트(1~12월, 반기 소계 없음)를 만듭니다."
+                    };
+                    ui.label(RichText::new(hint).small().color(style::MUTED));
+                });
+                ui.add_space(8.0);
                 let pick_all = egui::Button::new(RichText::new("엑셀 파일 선택").strong().color(Color32::WHITE)).fill(style::TEAL);
                 if ui.add(pick_all).clicked() {
                     self.pick(None);
@@ -269,7 +294,7 @@ impl PayrollTab {
                 }
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("급여대장의 월은 파일명 끝의 연월(사업장명-YYYYMM.xlsx)로 구분합니다. 다른 소득 자료는 유형별로 한 개씩 추가할 수 있습니다.")
+                    RichText::new("급여대장의 월은 파일명 끝의 연월(사업장명-YYYYMM.xlsx)로 구분합니다. 다른 자료는 유형별로 한 개씩 추가할 수 있습니다. 퇴직소득은 중도퇴사자 목록과 함께 넣으면 퇴사자 줄에 들어갑니다.")
                         .small()
                         .color(style::MUTED),
                 );
