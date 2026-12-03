@@ -387,15 +387,14 @@ fn no_exit_list_means_no_exit_notes() {
 }
 
 #[test]
-fn zero_headcounts_look_blank_but_stay_zero() {
-    // 인원수 열(B·G·M·Q·U)의 0은 서식으로만 빈칸이다. 값 0이 남아야 반기·총계 수식(COUNT=6)이 맞는다.
+fn zero_headcounts_show_dash_like_amounts() {
+    // 인원수 열(B·G·M·Q·U)도 금액처럼 회계 서식(0은 -)이다. 값 0이 남아야 반기·총계 수식(COUNT=6)이 맞는다.
     let l = ledger("full");
     let bytes = payroll::workbook_bytes(&l).unwrap();
     let styles = part(&bytes, "xl/styles.xml");
-    assert!(styles.contains(r#"<numFmt numFmtId="176" formatCode="0;-0;;@" />"#), "{styles}");
     let xfs = &styles[styles.find("<cellXfs").unwrap()..];
     let fourth = xfs.match_indices("<xf ").nth(3).unwrap().0;
-    assert!(xfs[fourth..].starts_with(r#"<xf numFmtId="176""#), "{}", &xfs[fourth..fourth + 80]);
+    assert!(xfs[fourth..].starts_with(r#"<xf numFmtId="41""#), "{}", &xfs[fourth..fourth + 80]);
     let sheet = part(&bytes, SHEET);
     for col in ["B", "G", "M", "Q", "U"] {
         for r in 7..=21 {
@@ -403,6 +402,4 @@ fn zero_headcounts_look_blank_but_stay_zero() {
             assert!(sheet[at..].split('>').next().unwrap().contains(r#"s="3""#), "{col}{r}");
         }
     }
-    // 금액 열은 그대로 회계 서식(0은 -)
-    assert!(!sheet.contains(r#"<c r="C7" s="3""#));
 }
