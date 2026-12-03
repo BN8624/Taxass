@@ -41,6 +41,8 @@ struct TaxLoom {
     payroll: payroll_tab::PayrollTab,
     vat: vat_tab::VatTab,
     cpc: cpc_tab::CpcTab,
+    /// 첫 화면에서 창을 모니터 위쪽 가운데로 옮겼는지.
+    placed: bool,
 }
 
 impl TaxLoom {
@@ -61,12 +63,37 @@ impl TaxLoom {
             }
             _ => payroll.import(args, None),
         }
-        Self { tool, payroll, vat: vat_tab::VatTab::default(), cpc }
+        Self { tool, payroll, vat: vat_tab::VatTab::default(), cpc, placed: false }
     }
 }
 
+impl TaxLoom {
+    /// 켜자마자 창을 모니터 위쪽 가운데에 둔다. 화면이 낮으면 작업 표시줄에
+    /// 가리지 않도록 높이를 줄인다. 모니터 크기를 아직 모르면 다음 화면에서 다시 본다.
+    fn place_window(&mut self, ctx: &egui::Context) {
+        let (monitor, outer, inner) =
+            ctx.input(|i| (i.viewport().monitor_size, i.viewport().outer_rect, i.viewport().inner_rect));
+        let (Some(monitor), Some(outer), Some(inner)) = (monitor, outer, inner) else { return };
+        self.placed = true;
+        let frame = outer.size() - inner.size();
+        let height = inner.height().min(monitor.y - frame.y - TASKBAR_ROOM).max(MIN_HEIGHT);
+        if height < inner.height() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(inner.width(), height)));
+        }
+        let x = ((monitor.x - outer.width()) * 0.5).max(0.0);
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(x, 0.0)));
+    }
+}
+
+/// 작업 표시줄과 여유를 위해 모니터 아래쪽에 남기는 높이.
+const TASKBAR_ROOM: f32 = 56.0;
+const MIN_HEIGHT: f32 = 600.0;
+
 impl eframe::App for TaxLoom {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if !self.placed {
+            self.place_window(ui.ctx());
+        }
         egui::Panel::top("tools").show(ui, |ui| {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -108,7 +135,7 @@ fn main() {
         viewport: egui::ViewportBuilder::default()
             .with_title(format!("TaxLoom {VERSION}"))
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([760.0, 600.0])
+            .with_min_inner_size([760.0, MIN_HEIGHT])
             .with_drag_and_drop(true),
         renderer: startup::renderer(),
         ..Default::default()
