@@ -37,6 +37,10 @@ fn fmt_width(w: f64) -> String {
 
 /// 양식의 회계 서식 스타일 번호(numFmt 41: 쉼표, 0은 -)
 const AMOUNT_STYLE: u32 = 4;
+/// 양식에서 인원수 열(B·G·M·Q·U의 월·반기·총계 행)만 쓰는 스타일 번호
+const COUNT_STYLE: usize = 3;
+/// 인원수 서식: 0은 빈칸으로 보인다. 값은 0으로 남으므로 COUNT·SUM으로 만든 계는 그대로 맞는다.
+const COUNT_FORMAT: (u32, &str) = (176, "0;-0;;@");
 
 /// 표 마지막 행(계)과 중도퇴사자 목록 머리글 사이: 두 행을 비운다.
 const EXITS_GAP: usize = 3;
@@ -758,8 +762,12 @@ pub fn workbook_bytes(ledger: &Ledger) -> Result<Vec<u8>, String> {
             .with_attr("ContentType", WORKSHEET_TYPE),
     );
 
+    let mut styles = part("xl/styles.xml")?;
+    hide_zero_counts(&mut styles)?;
+
     let replaced: Vec<(&str, Vec<u8>)> = vec![
         ("xl/worksheets/sheet1.xml", xml::write(&sheet)),
+        ("xl/styles.xml", xml::write(&styles)),
         ("docProps/app.xml", app_properties(name)),
         ("xl/workbook.xml", xml::write(&wb)),
         ("xl/_rels/workbook.xml.rels", xml::write(&rels)),
@@ -780,6 +788,27 @@ pub fn workbook_bytes(ledger: &Ledger) -> Result<Vec<u8>, String> {
         out.write_all(bytes).map_err(|e| e.to_string())?;
     }
     Ok(out.finish().map_err(|e| e.to_string())?.into_inner())
+}
+
+/// 인원수 칸의 0을 빈칸으로 보이게 한다. 칸을 비우면 반기·총계 수식(COUNT로 여섯 달이 다 있는지 확인)이
+/// 빈칸이 되므로, 값은 0으로 두고 서식만 바꾼다.
+fn hide_zero_counts(styles: &mut Element) -> Result<(), String> {
+    let (id, code) = COUNT_FORMAT;
+    if styles.child("numFmts").is_none() {
+        let p = styles.position("fonts").unwrap_or(0);
+        styles.children.insert(p, Node::Element(Element::new("numFmts")));
+    }
+    let formats = styles.child_mut("numFmts").expect("numFmts");
+    formats.push(Element::new("numFmt").with_attr("numFmtId", id).with_attr("formatCode", code));
+    let count = formats.elements().count();
+    formats.set_attr("count", count);
+    let xf = styles
+        .child_mut("cellXfs")
+        .and_then(|x| x.elements_mut().nth(COUNT_STYLE))
+        .ok_or("양식 서식에 인원수 스타일이 없습니다.")?;
+    xf.set_attr("numFmtId", id);
+    xf.set_attr("applyNumberFormat", 1);
+    Ok(())
 }
 
 /// 결과를 저장한다. 원천 파일을 덮어쓰지 않고, 임시 파일에 다 쓴 뒤 바꿔 넣는다.
