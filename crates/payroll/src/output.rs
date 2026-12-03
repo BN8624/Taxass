@@ -382,10 +382,10 @@ impl Writer {
         let header = layout.row(27) + EXITS_GAP;
         text(grid, "B", header, "퇴직소득");
         let mut row = header + 1;
-        let halves = if layout.semiannual { vec![1..=6, 7..=12] } else { vec![1..=12] };
-        for months in halves {
+        let halves: &[(u32, u32)] = if layout.semiannual { &[(1, 6), (7, 12)] } else { &[(1, 12)] };
+        for &(first, last) in halves {
             let mut half_people = Vec::new();
-            for m in months {
+            for m in first..=last {
                 let mut month_people = Vec::new();
                 for (i, x) in ledger.exits.iter().filter(|x| x.month == Some(m)).enumerate() {
                     person(self, grid, row, Some(m), i == 0, x);
