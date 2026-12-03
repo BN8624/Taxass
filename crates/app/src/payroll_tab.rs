@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Color32, RichText};
 use payroll::{LABELS, Ledger, Sheet, num_opt};
 
-use crate::style;
+use crate::employer_names::EmployerNames;
+use crate::{paths, style};
 
 /// 미리보기에 보이는 급여 열(결과 양식의 열 번호). 사람이 판단할 부분은 급여뿐이고,
 /// 일용직·사업소득·기타소득은 원천 자료 그대로 결과 엑셀에 들어가므로 화면에 표로 띄우지 않는다.
@@ -30,6 +31,11 @@ pub struct PayrollTab {
     status: String,
     /// 신고 주기: 반기면 true(반기별 집계), 월별이면 false(월별 집계)
     semiannual: bool,
+    /// 결과 엑셀 A1과 파일 이름에 쓸 업체명. 처음엔 기억한 이름 또는 파일명의 사업장명.
+    employer: String,
+    /// 업체명을 채운 급여대장 파일명의 사업장명(다른 업체 자료가 들어오면 다시 채운다)
+    employer_source: Option<String>,
+    employers: EmployerNames,
 }
 
 impl Default for PayrollTab {
@@ -41,6 +47,9 @@ impl Default for PayrollTab {
             status: "같은 사업장·연도의 월별 급여대장 12개를 선택하세요. 일용직·사업소득·기타소득·중도퇴사자·퇴직소득은 자료가 있는 것만 추가합니다."
                 .into(),
             semiannual: true,
+            employer: String::new(),
+            employer_source: None,
+            employers: EmployerNames::new(paths::payroll_employers_file()),
         }
     }
 }
@@ -99,6 +108,7 @@ impl PayrollTab {
         };
         self.files = next;
         self.ledger = result;
+        self.fill_employer();
         match &self.ledger {
             None => {
                 self.status = format!("{}개 선택됨. 남은 월별 급여대장을 추가하세요.", self.files.len());
@@ -118,6 +128,18 @@ impl PayrollTab {
                 );
                 self.view = View::Summary;
             }
+        }
+    }
+
+    /// 다른 업체(파일명의 사업장명)의 급여대장이 들어오면 업체명 칸을 그 업체의 이름으로 채운다.
+    fn fill_employer(&mut self) {
+        let Some(l) = &self.ledger else { return };
+        if self.employer_source.as_deref() != Some(l.employer.as_str()) {
+            // 파일을 넣기 전에 직접 적은 이름은 그대로 둔다.
+            if self.employer_source.is_some() || self.employer.trim().is_empty() {
+                self.employer = self.employers.get(&l.employer);
+            }
+            self.employer_source = Some(l.employer.clone());
         }
     }
 
@@ -155,6 +177,13 @@ impl PayrollTab {
         let Some(ledger) = &self.ledger else { return };
         let mut ledger = ledger.clone();
         ledger.semiannual = self.semiannual;
+        let employer = self.employer.trim();
+        if !ledger.employer.is_empty() && !employer.is_empty() {
+            let _ = self.employers.save(&ledger.employer, employer);
+        }
+        if !employer.is_empty() {
+            ledger.employer = employer.to_string();
+        }
         let ledger = &ledger;
         let year = if ledger.year == 0 { "급여소득".to_string() } else { ledger.year.to_string() };
         let name = if ledger.employer.is_empty() {
@@ -251,6 +280,22 @@ impl PayrollTab {
                         "결과 엑셀에 월별 시트(1~12월, 반기 소계 없음)를 만듭니다."
                     };
                     ui.label(RichText::new(hint).small().color(style::MUTED));
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("업체명").strong());
+                    ui.add_space(22.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.employer)
+                            .desired_width(220.0)
+                            .hint_text("급여대장 파일명의 사업장명"),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("결과 엑셀 A1과 파일 이름에 씁니다. 고친 이름은 다음에도 기억합니다.")
+                            .small()
+                            .color(style::MUTED),
+                    );
                 });
                 ui.add_space(8.0);
                 let pick_all = egui::Button::new(RichText::new("엑셀 파일 선택").strong().color(Color32::WHITE)).fill(style::TEAL);

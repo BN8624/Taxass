@@ -34,6 +34,11 @@ pub fn cpc_presets_file() -> PathBuf {
     app_data_dir().join("cpc_presets.json")
 }
 
+/// 급여·소득 집계 업체명(파일명의 사업장명 → 결과 엑셀 업체명) 파일
+pub fn payroll_employers_file() -> PathBuf {
+    app_data_dir().join("payroll_employers.json")
+}
+
 fn migrate_from_exe_folder(target: &Path) {
     if target.exists() {
         return;

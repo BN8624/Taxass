@@ -2,14 +2,14 @@
 //!
 //! - 반기 신고: 반기별 시트. 월별 내역(7~12, 14~19행), 반기 소계(13·20행), 총계(21행), 연말 조정(22~27행)
 //! - 월별 신고: 월별 시트. 반기 소계 없이 1~12월(7~18행), 총계(19행), 연말 조정(20~25행)
-//! - 표 아래 한 행을 비우고 중도퇴사자 목록(퇴사월. 성명, 퇴직금·세액, 월계·반기계)
+//! - 표 아래 두 행을 비우고 중도퇴사자 목록(퇴사월·성명, 퇴직금·세액, 월계·반기 계)
 //! - 작성 안내 시트: 집계 기준과 확인 사항
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 
-use crate::ledger::{LABELS, Ledger, MANUAL_COLS};
+use crate::ledger::{Exit, LABELS, Ledger, MANUAL_COLS};
 use crate::source::{Sheet, col_index, col_name, num, num_opt};
 use crate::xml::{self, Element, Node};
 
@@ -38,8 +38,8 @@ fn fmt_width(w: f64) -> String {
 /// 양식의 회계 서식 스타일 번호(numFmt 41: 쉼표, 0은 -)
 const AMOUNT_STYLE: u32 = 4;
 
-/// 표 마지막 행(계)과 중도퇴사자 목록 사이: 한 행을 비운다.
-const EXITS_GAP: usize = 2;
+/// 표 마지막 행(계)과 중도퇴사자 목록 머리글 사이: 두 행을 비운다.
+const EXITS_GAP: usize = 3;
 
 /// 결과 시트의 행 배치. 반기 신고는 양식(반기별) 그대로, 월별 신고는 반기 소계(13·20행)를 뺀다.
 #[derive(Clone, Copy)]
@@ -255,7 +255,7 @@ impl Writer {
             }
         }
         if !ledger.employer.is_empty() {
-            // 업체명: 길 수 있어 A1:B1을 병합해 넣는다.
+            // 업체명: A열 너비를 이름에 맞춘다(아래 열 너비). 아주 길면 빈 B1로 넘쳐 보인다.
             let a1 = cell(&mut grid, "A1");
             *a1 = text_cell("A", 1, &ledger.employer);
         }
@@ -290,12 +290,6 @@ impl Writer {
         if let Some(d) = worksheet.child_mut("dimension") {
             d.set_attr("ref", format!("A1:X{}", last_row.max(r27)));
         }
-        if !ledger.employer.is_empty() {
-            let merges = worksheet.child_mut("mergeCells").expect("mergeCells");
-            merges.push(Element::new("mergeCell").with_attr("ref", "A1:B1"));
-            let count = merges.elements().count();
-            merges.set_attr("count", count);
-        }
 
         let numbers = &self.numbers;
         let columns = worksheet.child_mut("cols").expect("cols");
@@ -311,6 +305,9 @@ impl Writer {
             let mut width: f64 = source.and_then(|s| s.attr("width")).and_then(|w| w.parse().ok()).unwrap_or(8.5);
             if c == 11 || c == 12 {
                 width = width.max(17.0);
+            }
+            if c == 1 && !ledger.employer.is_empty() {
+                width = width.max(text_width(&ledger.employer).min(EMPLOYER_MAX_WIDTH));
             }
             let unused_other = c >= 21 && !ledger.has_other && !(1..=12).any(|m| ledger.v[m][c].is_some());
             if ((13..=16).contains(&c) && !ledger.has_daily)
@@ -334,78 +331,93 @@ impl Writer {
         }
     }
 
-    /// 표 아래 중도퇴사자 목록: "퇴사월. 성명"과 퇴직금(C)·퇴직소득세(E)·퇴직지방소득세(F).
-    /// 같은 달에 두 명 이상이면 월계, 반기 신고면 퇴사자가 있는 반기마다 반기계를 붙인다(인원은 B열).
+    /// 표 아래 중도퇴사자 목록. 머리글(B열 "퇴직소득") 다음 줄부터 퇴사월(B, 그 달 첫 줄에만)·성명(C)과
+    /// 퇴직금(E)·퇴직소득세(F)·퇴직지방소득세(G)를 적는다. 같은 달에 두 명 이상이면 월계,
+    /// 반기 신고면 퇴사자가 있는 반기마다 계를 붙인다(C열에 이름표, D열에 인원).
     /// 마지막으로 쓴 행 번호를 돌려준다(목록이 없으면 0).
     fn exit_rows(&mut self, grid: &mut Element, ledger: &Ledger, layout: Layout) -> usize {
-        const AMOUNT_COLS: [&str; 3] = ["C", "E", "F"];
-        // 금액은 표와 같은 회계 서식(양식의 4번 스타일: 쉼표, 0은 -)
-        let amount = |w: &mut Writer, grid: &mut Element, a: &str, val: Option<i64>, formula: Option<&str>| {
-            w.put(grid, a, val, formula);
-            cell(grid, a).set_attr("s", AMOUNT_STYLE);
-        };
-        let mut row = layout.row(27) + EXITS_GAP;
-        let mut last = 0;
-        let text = |grid: &mut Element, row: usize, value: &str| {
-            *cell(grid, &format!("A{row}")) = text_cell("A", row, value);
-        };
-        let subtotal = |w: &mut Writer, grid: &mut Element, row: usize, label: &str, people: &[usize]| {
-            text(grid, row, label);
-            w.put(grid, &format!("B{row}"), Some(people.len() as i64), None);
-            for a in AMOUNT_COLS {
-                let refs: Vec<String> = people.iter().map(|r| format!("{a}{r}")).collect();
-                let any = refs.iter().any(|x| w.get(x).is_some());
-                let val = any.then(|| refs.iter().map(|x| w.get(x).unwrap_or(0)).sum());
-                if any {
-                    amount(w, grid, &format!("{a}{row}"), val, Some(&format!("SUM({})", refs.join(","))));
+        if ledger.exits.is_empty() {
+            return 0;
+        }
+        const AMOUNT_COLS: [&str; 3] = ["E", "F", "G"];
+        // 금액 칸은 값이 없어도 표와 같은 회계 서식(양식의 4번 스타일: 쉼표, 0은 -)을 둔다.
+        let amounts = |w: &mut Writer, grid: &mut Element, row: usize, values: [Option<(i64, Option<String>)>; 3]| {
+            for (a, v) in AMOUNT_COLS.iter().zip(values) {
+                let address = format!("{a}{row}");
+                match v {
+                    Some((val, formula)) => w.put(grid, &address, Some(val), formula.as_deref()),
+                    None => {
+                        cell(grid, &address);
+                    }
                 }
+                cell(grid, &address).set_attr("s", AMOUNT_STYLE);
             }
         };
-        let halves: Vec<(&str, std::ops::RangeInclusive<u32>)> = if layout.semiannual {
-            vec![("상반기계", 1..=6), ("하반기계", 7..=12)]
-        } else {
-            vec![("", 1..=12)]
+        let text = |grid: &mut Element, col: &str, row: usize, value: &str| {
+            *cell(grid, &format!("{col}{row}")) = text_cell(col, row, value);
         };
-        for (half_label, months) in halves {
+        let person = |w: &mut Writer, grid: &mut Element, row: usize, month: Option<u32>, first: bool, x: &Exit| {
+            if first {
+                match month {
+                    Some(m) => w.put(grid, &format!("B{row}"), Some(i64::from(m)), None),
+                    None => text(grid, "B", row, "?"),
+                }
+            }
+            text(grid, "C", row, &x.name);
+            amounts(w, grid, row, x.retirement.map_or([None, None, None], |v| v.map(|n| Some((n, None)))));
+        };
+        let subtotal = |w: &mut Writer, grid: &mut Element, row: usize, label: &str, people: &[usize]| {
+            text(grid, "C", row, label);
+            w.put(grid, &format!("D{row}"), Some(people.len() as i64), None);
+            let sums = AMOUNT_COLS.map(|a| {
+                let refs: Vec<String> = people.iter().map(|r| format!("{a}{r}")).collect();
+                refs.iter().any(|x| w.get(x).is_some()).then(|| {
+                    let val = refs.iter().map(|x| w.get(x).unwrap_or(0)).sum();
+                    (val, Some(format!("SUM({})", refs.join(","))))
+                })
+            });
+            amounts(w, grid, row, sums);
+        };
+
+        let header = layout.row(27) + EXITS_GAP;
+        text(grid, "B", header, "퇴직소득");
+        let mut row = header + 1;
+        let halves = if layout.semiannual { vec![1..=6, 7..=12] } else { vec![1..=12] };
+        for months in halves {
             let mut half_people = Vec::new();
             for m in months {
                 let mut month_people = Vec::new();
-                for x in ledger.exits.iter().filter(|x| x.month == Some(m)) {
-                    text(grid, row, &format!("{m}. {}", x.name));
-                    if let Some(values) = x.retirement {
-                        for (a, v) in AMOUNT_COLS.iter().zip(values) {
-                            amount(self, grid, &format!("{a}{row}"), Some(v), None);
-                        }
-                    }
+                for (i, x) in ledger.exits.iter().filter(|x| x.month == Some(m)).enumerate() {
+                    person(self, grid, row, Some(m), i == 0, x);
                     month_people.push(row);
-                    last = row;
                     row += 1;
                 }
                 if month_people.len() >= 2 {
                     subtotal(self, grid, row, "월계", &month_people);
-                    last = row;
                     row += 1;
                 }
                 half_people.extend(month_people);
             }
-            if !half_label.is_empty() && !half_people.is_empty() {
-                subtotal(self, grid, row, half_label, &half_people);
-                last = row;
+            if layout.semiannual && !half_people.is_empty() {
+                subtotal(self, grid, row, "계", &half_people);
                 row += 1;
             }
         }
-        for x in ledger.exits.iter().filter(|x| x.month.is_none()) {
-            text(grid, row, &format!("?. {}", x.name));
-            if let Some(values) = x.retirement {
-                for (a, v) in AMOUNT_COLS.iter().zip(values) {
-                    amount(self, grid, &format!("{a}{row}"), Some(v), None);
-                }
-            }
-            last = row;
+        for (i, x) in ledger.exits.iter().filter(|x| x.month.is_none()).enumerate() {
+            person(self, grid, row, None, i == 0, x);
             row += 1;
         }
-        last
+        row - 1
     }
+}
+
+/// 업체명에 맞춰 넓히는 A열의 최대 너비. A열은 두 쪽 인쇄 때 쪽마다 되풀이된다.
+const EMPLOYER_MAX_WIDTH: f64 = 24.0;
+
+/// 맑은 고딕 11pt에서 글자가 차지하는 열 너비(한글 등 전각 2, 나머지 1)와 여백.
+fn text_width(text: &str) -> f64 {
+    let chars: usize = text.chars().map(|ch| if ch as u32 >= 0x1100 { 2 } else { 1 }).sum();
+    chars as f64 + 0.75
 }
 
 /// 급여 열(A~L) 다음, 일용직·사업소득·기타소득 열(M~X)이 시작하는 열 번호
@@ -606,21 +618,22 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
     }
     if !ledger.exits.is_empty() {
         let totals = if layout.semiannual {
-            "같은 달 퇴사자가 둘 이상이면 월계, 퇴사자가 있는 반기마다 반기계를 붙이고 B열에 인원을 적습니다."
+            "같은 달 퇴사자가 둘 이상이면 월계, 퇴사자가 있는 반기마다 계를 붙이고 D열에 인원을 적습니다."
         } else {
-            "같은 달 퇴사자가 둘 이상이면 월계를 붙이고 B열에 인원을 적습니다."
+            "같은 달 퇴사자가 둘 이상이면 월계를 붙이고 D열에 인원을 적습니다."
         };
         let retirement = if ledger.exits.iter().any(|x| x.retirement.is_some()) {
-            "퇴직소득 자료의 퇴직금·퇴직소득세·퇴직지방소득세를 C·E·F열에 적었습니다."
+            "퇴직소득 자료의 퇴직금·퇴직소득세·퇴직지방소득세를 E·F·G열에 적었습니다."
         } else {
-            "퇴직금·퇴직소득세·퇴직지방소득세(C·E·F열)는 퇴직소득 자료를 넣으면 채웁니다."
+            "퇴직금·퇴직소득세·퇴직지방소득세(E·F·G열)는 퇴직소득 자료를 넣으면 채웁니다."
         };
+        let header = r27 + EXITS_GAP;
         line(
             "중도퇴사자",
             format!(
-                "중도퇴사자 목록 {}명을 사원코드로 급여대장과 맞춰 {sheet} 시트 A{}부터 \"퇴사월. 성명\"으로 적었습니다. 퇴사월은 급여대장의 마지막 등재월(중도퇴사 정산월)입니다. {totals} {retirement}",
+                "중도퇴사자 목록 {}명을 사원코드로 급여대장과 맞춰 {sheet} 시트 {header}행(B열 \"퇴직소득\") 아래 {}행부터 퇴사월(B열)과 성명(C열)으로 적었습니다. 퇴사월은 급여대장의 마지막 등재월(중도퇴사 정산월)이고 그 달 첫 줄에만 적습니다. {totals} {retirement}",
                 ledger.exits.len(),
-                r27 + EXITS_GAP
+                header + 1
             ),
         );
     }
