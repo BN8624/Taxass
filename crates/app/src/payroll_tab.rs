@@ -31,6 +31,8 @@ pub struct PayrollTab {
     status: String,
     /// 신고 주기: 반기면 true(반기별 집계), 월별이면 false(월별 집계)
     semiannual: bool,
+    /// 급여 지급 시기: 익월지급(귀속월 다음 달 지급)이면 true. 반기 신고에서만 고를 수 있다.
+    deferred: bool,
     /// 결과 엑셀 A1과 파일 이름에 쓸 업체명. 처음엔 기억한 이름 또는 파일명의 사업장명.
     employer: String,
     /// 업체명을 채운 급여대장 파일명의 사업장명(다른 업체 자료가 들어오면 다시 채운다)
@@ -47,6 +49,7 @@ impl Default for PayrollTab {
             status: "같은 사업장·연도의 월별 급여대장 12개를 선택하세요. 일용직·사업소득·기타소득·중도퇴사자·퇴직소득은 자료가 있는 것만 추가합니다."
                 .into(),
             semiannual: true,
+            deferred: false,
             employer: String::new(),
             employer_source: None,
             employers: EmployerNames::new(paths::payroll_employers_file()),
@@ -67,8 +70,23 @@ fn records(has: bool, n: i64) -> String {
 }
 
 impl PayrollTab {
+    /// 전년도 12월(익월지급용)을 뺀 월별 급여대장 수
     fn monthly_count(files: &BTreeMap<String, Sheet>) -> usize {
-        files.values().filter(|s| s.kind == payroll::MONTHLY).count()
+        Self::current_months(files.values()).len()
+    }
+
+    /// 가장 최근 연도의 바로 앞 연도 12월 급여대장이면 익월지급용 전년도 12월로 본다.
+    fn is_prior_december<'a>(all: impl Iterator<Item = &'a Sheet> + Clone, s: &Sheet) -> bool {
+        let year = all.filter(|x| x.kind == payroll::MONTHLY).map(|x| x.payroll_year).max().unwrap_or(0);
+        s.kind == payroll::MONTHLY && s.payroll_year == year - 1 && s.month == 12
+    }
+
+    fn current_months<'a>(all: impl Iterator<Item = &'a Sheet> + Clone) -> Vec<&'a Sheet> {
+        all.clone().filter(|s| s.kind == payroll::MONTHLY && !Self::is_prior_december(all.clone(), s)).collect()
+    }
+
+    fn has_prior_december(files: &BTreeMap<String, Sheet>) -> bool {
+        files.values().any(|s| Self::is_prior_december(files.values(), s))
     }
 
     /// 원본 `Import`: 파일을 읽어 자리(월·유형)에 넣고, 12개월이 모이면 집계한다.
@@ -91,7 +109,7 @@ impl PayrollTab {
         if slots.len() != list.len() {
             return alert("같은 월의 급여대장 또는 같은 유형의 집계 파일을 중복 선택했습니다.");
         }
-        let full_batch = list.iter().filter(|s| s.kind == payroll::MONTHLY).count() == 12;
+        let full_batch = Self::current_months(list.iter()).len() == 12;
         let mut next =
             if full_batch && Self::monthly_count(&self.files) > 0 { BTreeMap::new() } else { self.files.clone() };
         for s in list {
@@ -114,8 +132,9 @@ impl PayrollTab {
                 self.status = format!("{}개 선택됨. 남은 월별 급여대장을 추가하세요.", self.files.len());
             }
             Some(l) => {
+                let prior = if l.has_prior_december() { " + 전년도 12월" } else { "" };
                 self.status = format!(
-                    "급여대장 12개월 · 일용직 {} · 사업소득 {} · 기타소득 {} · 중도퇴사자 {} · 퇴직소득 {}   |   결과 엑셀을 저장할 수 있습니다.",
+                    "급여대장 12개월{prior} · 일용직 {} · 사업소득 {} · 기타소득 {} · 중도퇴사자 {} · 퇴직소득 {}   |   결과 엑셀을 저장할 수 있습니다.",
                     records(l.has_daily, l.day_records),
                     records(l.has_business, l.biz_records),
                     records(l.has_other, l.other_records),
@@ -177,6 +196,10 @@ impl PayrollTab {
         let Some(ledger) = &self.ledger else { return };
         let mut ledger = ledger.clone();
         ledger.semiannual = self.semiannual;
+        ledger.deferred = self.semiannual && self.deferred;
+        if ledger.deferred && !ledger.has_prior_december() {
+            return alert(&payroll::prior_december_missing(&ledger));
+        }
         let employer = self.employer.trim();
         if !ledger.employer.is_empty() && !employer.is_empty() {
             let _ = self.employers.save(&ledger.employer, employer);
@@ -281,6 +304,34 @@ impl PayrollTab {
                     };
                     ui.label(RichText::new(hint).small().color(style::MUTED));
                 });
+                if !self.semiannual {
+                    self.deferred = false;
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("급여 지급").strong());
+                    ui.add_space(8.0);
+                    ui.radio_value(&mut self.deferred, false, "당월지급");
+                    ui.add_enabled_ui(self.semiannual, |ui| {
+                        ui.radio_value(&mut self.deferred, true, "익월지급")
+                            .on_disabled_hover_text("익월지급은 반기 신고에서만 집계합니다.");
+                    });
+                    ui.add_space(8.0);
+                    let hint = if self.deferred {
+                        "귀속월 다음 달 지급. 전년도 12월 급여대장도 함께 넣습니다. 급여는 귀속월 기준(전년12월 / 1~5월 / 계 / 6~11월 / 계 / 12월 / 총계)."
+                    } else {
+                        "1월분 급여를 1월에 지급하는 경우(귀속월 = 지급월)."
+                    };
+                    ui.label(RichText::new(hint).small().color(style::MUTED));
+                });
+                if self.deferred
+                    && let Some(l) = &self.ledger
+                    && !l.has_prior_december()
+                {
+                    ui.label(
+                        RichText::new(format!("⚠ {}", payroll::prior_december_missing(l))).color(Color32::from_rgb(190, 60, 40)),
+                    );
+                }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("업체명").strong());
@@ -312,15 +363,24 @@ impl PayrollTab {
                         let text = if group.is_empty() {
                             RichText::new("선택 전").color(style::MUTED)
                         } else if kind == payroll::MONTHLY {
-                            let mut months: Vec<u32> = group.iter().map(|s| s.month).collect();
+                            let current = Self::current_months(group.iter().copied());
+                            let mut months: Vec<u32> = current.iter().map(|s| s.month).collect();
                             months.sort_unstable();
                             let list = months.iter().map(|m| format!("{m}월")).collect::<Vec<_>>().join(", ");
-                            RichText::new(format!("{} / 12개월   ·   {list}", group.len())).color(style::INK)
+                            let prior = if Self::has_prior_december(&self.files) { " + 전년도 12월" } else { "" };
+                            RichText::new(format!("{} / 12개월{prior}   ·   {list}", current.len())).color(style::INK)
                         } else {
                             RichText::new(file_name(&group[0].path)).color(style::INK)
                         };
                         let has = !group.is_empty();
-                        ui.add(egui::Label::new(text).truncate());
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(520.0, 20.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_width(520.0);
+                                ui.add(egui::Label::new(text).truncate());
+                            },
+                        );
                         ui.horizontal(|ui| {
                             if ui.button("선택").clicked() {
                                 action = Some((true, kind));

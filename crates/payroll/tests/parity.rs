@@ -403,3 +403,82 @@ fn zero_headcounts_show_dash_like_amounts() {
         }
     }
 }
+
+/// 익월지급용 전년도 12월 급여대장(가짜: 2024년 12월 대장을 2023년 12월로)
+fn prior_december() -> payroll::Sheet {
+    let mut s = payroll::Sheet::read(&fixtures().join("full").join("가상상사-202412.xlsx")).unwrap();
+    s.payroll_year = 2023;
+    s
+}
+
+#[test]
+fn deferred_pay_lays_out_salary_by_attribution_month() {
+    let mut l = full_with(vec![prior_december()]);
+    assert!(l.has_prior_december());
+    // 당월지급이면 전년도 12월 대장은 쓰지 않는다.
+    let plain = full_with(vec![]);
+    assert_eq!(
+        part(&payroll::workbook_bytes(&l).unwrap(), SHEET),
+        part(&payroll::workbook_bytes(&plain).unwrap(), SHEET)
+    );
+
+    l.deferred = true;
+    let bytes = payroll::workbook_bytes(&l).unwrap();
+    let c = cells(&bytes, SHEET);
+    // 급여(A~L): 4행 전년 12월, 7~11행 1~5월, 12행 계, 13~18행 6~11월, 19행 계, 20행 12월, 21행 총계
+    assert_eq!(value(&c, "A4"), "12");
+    assert_eq!(value(&c, "C4"), l.v[0][3].unwrap().to_string());
+    assert_eq!(c["E4"].0, format!("IF(ISNUMBER(I4),{}-I4,\"\")", l.net[0][0].unwrap()));
+    let a: Vec<String> = (7..=21).map(|r| value(&c, &format!("A{r}"))).collect();
+    let want = ["1", "2", "3", "4", "5", "계", "6", "7", "8", "9", "10", "11", "계", "12", "총계"];
+    assert_eq!(a, want);
+    assert_eq!(value(&c, "C13"), l.v[6][3].unwrap().to_string());
+    assert_eq!(value(&c, "C20"), l.v[12][3].unwrap().to_string());
+    assert_eq!(c["C12"].0, "SUM(C7:C11)");
+    assert_eq!(c["B19"].0, "IF(COUNT(B13:B18)=6,SUM(B13:B18),\"\")");
+    assert_eq!(c["E12"].0, "IF(COUNT(E7:E11)=5,SUM(E7:E11),\"\")");
+    assert_eq!(c["C21"].0, "IF(COUNT(C12,C19,C20)=3,SUM(C12,C19,C20),\"\")");
+    // 4행(전년 12월)은 계·총계에 넣지 않는다.
+    assert_eq!(value(&c, "C21"), l.annual(3).to_string());
+    // 신고서(D): 계(1~5월)·계(6~11월)·12월에 C−L. 6월 행(13)은 비운다.
+    assert_eq!(c["D12"].0, "C12-L12");
+    assert_eq!(c["D19"].0, "C19-L19");
+    assert_eq!(c["D20"].0, "C20-L20");
+    assert_eq!(value(&c, "D13"), "");
+    let reported = l.annual(3) - l.annual(12);
+    assert_eq!(value(&c, "D21"), reported.to_string());
+
+    // 일용직·사업·기타소득은 지급월 1~6월·7~12월 그대로 N~Y열로 밀리고, 앞의 M열에 월 이름
+    let m: Vec<String> = (7..=21).map(|r| value(&c, &format!("M{r}"))).collect();
+    let want = ["1", "2", "3", "4", "5", "6", "계", "7", "8", "9", "10", "11", "12", "계", "총계"];
+    assert_eq!(m, want);
+    assert_eq!(value(&c, "M5"), "월");
+    assert_eq!(value(&c, "N5"), "일용직");
+    assert_eq!(value(&c, "V5"), "기타소득");
+    assert_eq!(value(&c, "N7"), l.v[1][13].unwrap().to_string());
+    assert_eq!(value(&c, "N12"), l.v[6][13].unwrap().to_string());
+    assert_eq!(c["N13"].0, "IF(COUNT(N7:N12)=6,SUM(N7:N12),\"\")");
+    assert_eq!(c["Y21"].0, "IF(COUNT(Y13,Y20)=2,SUM(Y13,Y20),\"\")");
+    let sheet = part(&bytes, SHEET);
+    assert!(sheet.contains(r#"<mergeCell ref="M5:M6" />"#));
+    assert!(sheet.contains(r#"<mergeCell ref="N5:O5" />"#));
+    assert!(sheet.contains(r#"<dimension ref="A1:Y27" />"#));
+    assert!(sheet.contains(r#"<brk id="12""#));
+    // 두 번째 쪽은 M열이 월을 보여 주므로 A열을 되풀이하지 않는다.
+    assert!(!part(&bytes, "xl/workbook.xml").contains("Print_Titles"));
+    let guide = payroll::guide_lines(&l);
+    assert!(guide.iter().any(|(k, v)| k == "지급 시기" && v.contains("4행 전년도 12월")), "{guide:?}");
+    assert!(guide.iter().any(|(k, v)| k == "입력 내역" && v.contains("+ 2023년 12월")), "{guide:?}");
+}
+
+#[test]
+fn deferred_pay_needs_prior_december_and_semiannual_filing() {
+    let mut l = full_with(vec![]);
+    l.deferred = true;
+    let err = payroll::workbook_bytes(&l).unwrap_err();
+    assert!(err.contains("전년도 12월 급여대장(가상상사-202312.xlsx)"), "{err}");
+    let mut l = full_with(vec![prior_december()]);
+    l.deferred = true;
+    l.semiannual = false;
+    assert_eq!(payroll::workbook_bytes(&l).unwrap_err(), "익월지급은 반기 신고에서만 집계합니다.");
+}

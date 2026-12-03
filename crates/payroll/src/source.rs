@@ -250,7 +250,12 @@ impl Sheet {
 
     /// 화면·중복 확인용 자리 이름: 월별 급여대장은 월마다, 나머지는 유형마다 하나
     pub fn slot(&self) -> String {
-        if self.kind == MONTHLY { format!("{}{}", self.kind, self.month) } else { self.kind.to_string() }
+        // 익월지급이면 전년도 12월 급여대장도 함께 넣으므로 연도까지 구분한다.
+        if self.kind == MONTHLY {
+            format!("{}{:04}{:02}", self.kind, self.payroll_year, self.month)
+        } else {
+            self.kind.to_string()
+        }
     }
 
     pub fn at(&self, row: u32, col: u32) -> &str {

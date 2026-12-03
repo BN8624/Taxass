@@ -85,7 +85,7 @@ fn same_code(a: &str, b: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ledger {
-    /// [월][열]. 0행·0열은 쓰지 않는다.
+    /// [월][열]. 0열은 쓰지 않는다. 0행은 전년도 12월(귀속) 급여대장(익월지급용, 넣었을 때만).
     pub v: Grid,
     /// 원천에서 집계한 값(보완 전)
     pub source_values: Grid,
@@ -102,6 +102,9 @@ pub struct Ledger {
     pub retirement_unmatched: Vec<(String, String)>,
     /// 반기 신고면 true(반기별 집계), 월별 신고면 false(월별 집계). 결과 엑셀의 시트 모양을 정한다.
     pub semiannual: bool,
+    /// 급여를 다음 달에 지급(귀속월 ≠ 지급월)하면 true. 반기 신고에서만 쓴다. 급여 열은 귀속월 기준으로 두고
+    /// 맨 위에 전년도 12월(귀속) 한 줄(`v[0]`)을 더하며, 반기 계는 1~5월·6~11월이 된다.
+    pub deferred: bool,
     pub year: i32,
     pub day_records: i64,
     pub biz_records: i64,
@@ -180,6 +183,7 @@ impl Ledger {
             exits_given: false,
             retirement_unmatched: Vec::new(),
             semiannual: true,
+            deferred: false,
             year: 0,
             day_records: 0,
             biz_records: 0,
@@ -221,8 +225,13 @@ impl Ledger {
     }
 
     /// 원천 파일들로 집계한다. 월별 급여대장 12개가 필요하고, 다른 소득 자료는 유형별로 1개까지다.
+    /// 익월지급용 전년도 12월 급여대장을 더 넣을 수 있다(`v[0]`).
     pub fn build(sources: &[Sheet]) -> Result<Ledger, String> {
         let mut monthly: Vec<&Sheet> = sources.iter().filter(|s| s.kind == MONTHLY).collect();
+        let year = monthly.iter().map(|s| s.payroll_year).max().unwrap_or(0);
+        let is_prior = |s: &Sheet| s.payroll_year == year - 1 && s.month == 12;
+        let prior: Vec<&Sheet> = monthly.iter().copied().filter(|s| is_prior(s)).collect();
+        monthly.retain(|s| !is_prior(s));
         monthly.sort_by_key(|s| s.month);
         let distinct: HashSet<u32> = monthly.iter().map(|s| s.month).collect();
         let count = |kind: &str| sources.iter().filter(|s| s.kind == kind).count();
@@ -247,6 +256,12 @@ impl Ledger {
         data.year = monthly[0].payroll_year;
         data.employer = monthly[0].employer.clone();
         data.read_months(&monthly)?;
+        if let Some(prior) = prior.first() {
+            if prior.employer != data.employer {
+                return Err("월별 급여대장의 사업장 또는 연도가 서로 다릅니다.".into());
+            }
+            data.read_prior_december(prior)?;
+        }
         if let Some(daily) = sources.iter().find(|s| s.kind == DAILY) {
             data.has_daily = true;
             data.daily(daily)?;
@@ -324,6 +339,90 @@ impl Ledger {
                 }
                 None => self.retirement_unmatched.push((code, name)),
             }
+        }
+        Ok(())
+    }
+
+    /// 전년도 12월(귀속) 급여대장이 있는지(익월지급 결과에 꼭 필요)
+    pub fn has_prior_december(&self) -> bool {
+        self.v[0][3].is_some()
+    }
+
+    /// 익월지급 업체의 전년도 12월(귀속) 급여대장을 `v[0]`에 모은다. 결과 시트 맨 위 한 줄로만 쓰고
+    /// 계·총계에는 넣지 않는다. 퇴사 추정은 12월 규칙과 같다: 올해 대장에 다시 나오지 않고 일반 세목에
+    /// 음수 환급이 있으면 중도퇴사(G·I·J열). 누적 지급액(H열)은 전년도 자료가 없어 비운다.
+    fn read_prior_december(&mut self, s: &Sheet) -> Result<(), String> {
+        let label = "전년도 12월 급여대장";
+        let code = s.need(1, "사원코드")?;
+        let name = s.need(1, "사원명")?;
+        let pay = s.need(2, "지급액계")?;
+        let meal = s.header(2, "식대");
+        let mut driving: Vec<u32> = Vec::new();
+        for c in [s.header(2, "자가운전"), s.header(2, "자가운전보조비")] {
+            if c > 0 && !driving.contains(&c) {
+                driving.push(c);
+            }
+        }
+        let taxes = [s.need(2, "소득세")?, s.need(2, "지방소득세")?];
+        let current: HashSet<&str> = self.employees.iter().map(|e| e.code.as_str()).collect();
+        let mut ids: HashSet<String> = HashSet::new();
+        let (mut paid, mut count, mut meals, mut vehicles, mut leavers) = (0i64, 0i64, 0i64, 0i64, 0i64);
+        let (mut combined, mut exit) = ([0i64; 2], [0i64; 2]);
+        let mut total = 0u32;
+        for row in s.rows_after(2) {
+            let id = s.at(row, code).to_string();
+            if id.replace(' ', "") == "합계" {
+                if total != 0 {
+                    return Err(s.err(row, "합계 행이 중복됐습니다."));
+                }
+                total = row;
+                continue;
+            }
+            if id.is_empty() || s.at(row, name).is_empty() || !ids.insert(id.clone()) {
+                return Err(s.err(row, "사원코드·성명 또는 중복 행을 확인하세요."));
+            }
+            let gross = s.money(row, pay, true)?;
+            paid += gross;
+            if gross > 0 {
+                count += 1;
+            }
+            meals += s.money(row, meal, false)?;
+            for &c in &driving {
+                vehicles += s.money(row, c, false)?;
+            }
+            let line = [s.money(row, taxes[0], false)?, s.money(row, taxes[1], false)?];
+            let leaver = !current.contains(id.as_str()) && line.iter().any(|v| *v < 0);
+            if leaver {
+                leavers += 1;
+            }
+            for t in 0..2 {
+                combined[t] += line[t];
+                if leaver && line[t] < 0 {
+                    exit[t] += line[t];
+                }
+            }
+        }
+        let mismatch = total == 0
+            || s.money(total, pay, true)? != paid
+            || s.money(total, taxes[0], true)? != combined[0]
+            || s.money(total, taxes[1], true)? != combined[1];
+        if mismatch {
+            return Err(format!("{label}의 지급액 또는 세액이 상세행 합계와 다릅니다."));
+        }
+        self.v[0][2] = Some(count);
+        self.v[0][3] = Some(paid);
+        self.v[0][7] = Some(leavers);
+        self.v[0][11] = Some(meals);
+        self.v[0][12] = Some(vehicles);
+        for t in 0..2 {
+            self.net[0][t] = Some(combined[t]);
+            self.v[0][9 + t] = Some(exit[t]);
+            self.v[0][5 + t] = Some(combined[t] - exit[t]);
+        }
+        if leavers > 0 {
+            self.notes.push(format!(
+                "{label}에서 올해 대장에 다시 나오지 않고 환급이 있는 {leavers}명을 4행 중도퇴사(G·I·J열)로 보았습니다. 누적 지급액(H4)은 전년도 자료가 없어 비워 두었습니다."
+            ));
         }
         Ok(())
     }
