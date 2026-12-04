@@ -88,6 +88,8 @@ pub struct Attributed {
     pub differing: i64,
     /// 지급 반기와 놓인 행의 반기가 다른 건(귀속년월, 지급일, 지급액)
     pub crossing: Vec<(String, String, i64)>,
+    /// 다음 해 1월에 지급한 건수(자료를 1월~다음 해 1월 지급분으로 내려받았을 때)
+    pub next_january: i64,
 }
 
 /// 귀속 행의 반기: 0행·1~5월은 상반기 지급(1), 6~11월은 하반기 지급(2), 12월은 다음 해 지급(3)
@@ -719,6 +721,9 @@ impl Ledger {
         }
         let mut people: HashSet<String> = HashSet::new();
         let mut total_row = 0u32;
+        // 다음 해 1월 지급분의 [지급액, 소득세, 지방세]. 지급월 기준 값에는 넣지 않지만 연간소득계에는 들어 있다.
+        let mut later = [0i64; 3];
+        let mut skipped = 0i64;
         for row in s.rows_after(1) {
             let category = s.at(row, id);
             if s.at(row, name).is_empty() && ["연간소득계", "소액징수계", "소액제외계"].contains(&category)
@@ -729,21 +734,31 @@ impl Ledger {
                 continue;
             }
             let day = parse_pay_date(s.at(row, date), s.date1904).ok_or_else(|| s.err(row, "지급일을 확인하세요."))?;
-            if self.year != 0 && day.year() != self.year {
+            // 귀속과 지급이 다르면 자료를 1월~다음 해 1월 지급분으로 내려받는다(12월 귀속분을 다음 해 1월에 지급).
+            let next_january = self.year != 0 && day.year() == self.year + 1 && day.month() == 1;
+            if self.year != 0 && day.year() != self.year && !next_january {
                 return Err(s.err(row, "지급연도가 섞여 있습니다. 한 연도씩 내보내세요."));
             }
-            self.year = day.year();
+            if self.year == 0 {
+                self.year = day.year();
+            }
             let m = day.month() as usize;
             let key = self.person_key(s, row, id, name)?;
-            if people.insert(format!("{m}/{key}")) {
-                self.add(m, dest, 1)?;
-            }
             let g = s.money(row, gross, true)?;
-            self.add(m, dest + 1, g)?;
             let t = s.money(row, tax, false)?;
-            self.add(m, dest + 2, t)?;
             let l = s.money(row, local, false)?;
-            self.add(m, dest + 3, l)?;
+            if next_january {
+                for (sum, x) in later.iter_mut().zip([g, t, l]) {
+                    *sum = sum.checked_add(x).ok_or("금액 합계가 너무 큽니다.")?;
+                }
+            } else {
+                if people.insert(format!("{m}/{key}")) {
+                    self.add(m, dest, 1)?;
+                }
+                self.add(m, dest + 1, g)?;
+                self.add(m, dest + 2, t)?;
+                self.add(m, dest + 3, l)?;
+            }
             // 귀속월 기준 값도 함께 모은다(반기 신고에서 귀속과 지급이 다른 건이 있을 때 쓴다).
             let raw = if attribution > 0 { s.at(row, attribution) } else { "" };
             let (ay, am) = match parse_year_month(raw, s.date1904) {
@@ -764,7 +779,20 @@ impl Ledger {
             if (ay, am) != (day.year(), day.month()) {
                 attributed.differing += 1;
             }
-            let ar = if ay == day.year() { am as usize } else { 0 };
+            if other {
+                self.other_records += 1;
+            } else {
+                self.biz_records += 1;
+            }
+            if ay > self.year {
+                // 귀속도 다음 해인 건은 이 해 자료가 아니다.
+                skipped += 1;
+                continue;
+            }
+            if next_january {
+                attributed.next_january += 1;
+            }
+            let ar = if ay == self.year { am as usize } else { 0 };
             if attributed_people.insert(format!("{ar}/{key}")) {
                 attributed.v[ar][0] = Some(attributed.v[ar][0].unwrap_or(0) + 1);
             }
@@ -772,19 +800,21 @@ impl Ledger {
                 let cur = attributed.v[ar][i + 1].unwrap_or(0);
                 attributed.v[ar][i + 1] = Some(cur.checked_add(x).ok_or("금액 합계가 너무 큽니다.")?);
             }
-            if attributed_half(ar) != if m <= 6 { 1 } else { 2 } {
-                attributed.crossing.push((format!("{ay}-{am:02}"), day.to_string(), g));
-            }
-            if other {
-                self.other_records += 1;
+            let paid_half = if next_january {
+                3
+            } else if m <= 6 {
+                1
             } else {
-                self.biz_records += 1;
+                2
+            };
+            if attributed_half(ar) != paid_half {
+                attributed.crossing.push((format!("{ay}-{am:02}"), day.to_string(), g));
             }
         }
         if total_row != 0
-            && (self.annual(dest + 1) != s.money(total_row, gross, false)?
-                || self.annual(dest + 2) != s.money(total_row, tax, false)?
-                || self.annual(dest + 3) != s.money(total_row, local, false)?)
+            && (self.annual(dest + 1) + later[0] != s.money(total_row, gross, false)?
+                || self.annual(dest + 2) + later[1] != s.money(total_row, tax, false)?
+                || self.annual(dest + 3) + later[2] != s.money(total_row, local, false)?)
         {
             return Err(s.err(total_row, "지급 상세와 연간소득계의 금액 또는 세액이 다릅니다."));
         }
@@ -799,6 +829,14 @@ impl Ledger {
                 if other { "기타소득" } else { "사업소득" }
             ));
             self.attributed[usize::from(other)] = Some(attributed);
+        }
+        if skipped > 0 {
+            self.notes.push(format!(
+                "{}에서 귀속년월이 {}년인 다음 해 1월 지급분 {}건은 이 해 자료가 아니어서 뺐습니다.",
+                s.kind,
+                self.year + 1,
+                skipped
+            ));
         }
         Ok(())
     }

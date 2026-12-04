@@ -483,8 +483,8 @@ fn deferred_pay_needs_prior_december_and_semiannual_filing() {
     assert_eq!(payroll::workbook_bytes(&l).unwrap_err(), "익월지급은 반기 신고에서만 집계합니다.");
 }
 
-/// 귀속년월과 지급일이 다른 건이 있는 가짜 사업소득(전년 12월 귀속 1월 지급, 5월 귀속 6월 지급,
-/// 6월 귀속 6월 지급, 11월 귀속 12월 지급)
+/// 귀속년월과 지급일이 다른 건이 있는 가짜 사업소득(1월~다음 해 1월 지급분: 전년 12월 귀속 1월 지급,
+/// 5월 귀속 6월 지급, 6월 귀속 6월 지급, 11월 귀속 12월 지급, 12월 귀속 다음 해 1월 지급, 다음 해 1월 귀속·지급)
 fn deferred_business() -> payroll::Sheet {
     let row = |name: &'static str,
                id: &'static str,
@@ -501,6 +501,9 @@ fn deferred_business() -> payroll::Sheet {
         row("가상을", "810101-2******", "2024-05", "2024-06-10", "2000000", "60000", "6000"),
         row("가상갑", "800101-1******", "2024-06", "2024-06-30", "500000", "15000", "1500"),
         row("가상병", "820101-1******", "2024-11", "2024-12-10", "700000", "21000", "2100"),
+        row("가상병", "820101-1******", "2024-12", "2025-01-10", "800000", "24000", "2400"),
+        row("가상정", "830101-1******", "2025-01", "2025-01-20", "300000", "9000", "900"),
+        vec!["", "", "연간소득계", "(소득자: 5명  건수: 6)", "", "", "5,300,000", "", "", "159,000", "15,900"],
     ];
     let rows: Vec<&[&str]> = rows.iter().map(|r| r.as_slice()).collect();
     sheet_of(
@@ -531,11 +534,14 @@ fn business_income_paid_later_is_laid_out_by_attribution_month() {
         .collect();
     sources.push(deferred_business());
     let mut l = payroll::Ledger::build(&sources).unwrap();
-    // 집계 값(v)은 지급월 기준 그대로이고, 귀속월 기준 값은 따로 둔다.
+    // 집계 값(v)은 지급월 기준 그대로(다음 해 1월 지급분 제외)이고, 귀속월 기준 값은 따로 둔다.
     assert_eq!(l.v[1][18], Some(1_000_000));
     assert_eq!(l.v[6][18], Some(2_500_000));
+    assert_eq!(l.annual(18), 4_200_000);
     let a = l.attributed[0].as_ref().unwrap();
-    assert_eq!((a.differing, a.v[0][1], a.v[5][1], a.v[6][1]), (3, Some(1_000_000), Some(2_000_000), Some(500_000)));
+    assert_eq!((a.differing, a.v[0][1], a.v[5][1], a.v[6][1]), (4, Some(1_000_000), Some(2_000_000), Some(500_000)));
+    assert_eq!((a.next_january, a.v[12][1]), (1, Some(800_000)));
+    assert!(l.notes.iter().any(|n| n.contains("귀속년월이 2025년인 다음 해 1월 지급분 1건은")), "{:?}", l.notes);
     assert!(l.attributed[1].is_none(), "기타소득은 귀속과 지급이 같다");
 
     let bytes = payroll::workbook_bytes(&l).unwrap();
@@ -558,8 +564,9 @@ fn business_income_paid_later_is_laid_out_by_attribution_month() {
     assert_eq!(c["S12"].0, "IF(COUNT(S7:S11)=5,SUM(S7:S11),\"\")");
     assert_eq!(value(&c, "S12"), "2000000");
     assert_eq!(value(&c, "S19"), "1200000");
+    assert_eq!(value(&c, "S20"), "800000");
     assert_eq!(c["S21"].0, "IF(COUNT(S12,S19,S20)=3,SUM(S12,S19,S20),\"\")");
-    assert_eq!(value(&c, "S21"), "3200000");
+    assert_eq!(value(&c, "S21"), "4000000");
     // 기타소득은 지급월 배치(13행 계)
     assert_eq!(c["X13"].0, "IF(COUNT(X7:X12)=6,SUM(X7:X12),\"\")");
     let sheet = part(&bytes, SHEET);
@@ -569,9 +576,32 @@ fn business_income_paid_later_is_laid_out_by_attribution_month() {
     // 두 번째 쪽 첫 묶음(일용직)은 급여와 같은 배치라 A열을 되풀이한다.
     assert!(part(&bytes, "xl/workbook.xml").contains("Print_Titles"));
     let guide = payroll::guide_lines(&l);
-    assert!(guide.iter().any(|(k, v)| k == "사업소득 귀속월" && v.contains("3건") && v.contains("R~U열")), "{guide:?}");
+    assert!(
+        guide.iter().any(|(k, v)| k == "사업소득 귀속월"
+            && v.contains("4건")
+            && v.contains("R~U열")
+            && v.contains("다음 해 1월 지급분 1건")),
+        "{guide:?}"
+    );
     assert!(guide.iter().any(|(k, v)| k == "확인 사항" && v.contains("2024-06 귀속·2024-06-30 지급")), "{guide:?}");
     assert!(guide.iter().any(|(k, v)| k == "기타소득" && v.starts_with("W열 인원")), "{guide:?}");
+
+    // 다음 해 2월 지급분은 받지 않는다.
+    let mut late = deferred_business();
+    late.rows.insert(
+        10,
+        vec![
+            (1, "가상무".into()),
+            (3, "840101-1******".into()),
+            (5, "2024-12".into()),
+            (6, "2025-02-10".into()),
+            (7, "100".into()),
+        ],
+    );
+    let mut bad = sources.clone();
+    *bad.last_mut().unwrap() = late;
+    let err = payroll::Ledger::build(&bad).unwrap_err();
+    assert!(err.contains("지급연도가 섞여 있습니다"), "{err}");
 
     // 월별 신고는 지급월 기준 그대로(월 열 없음)
     l.semiannual = false;
