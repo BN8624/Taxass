@@ -9,3 +9,4 @@
 
 # 도구 의존성
 /tools/**/node_modules
+__pycache__/
