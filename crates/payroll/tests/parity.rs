@@ -482,3 +482,100 @@ fn deferred_pay_needs_prior_december_and_semiannual_filing() {
     l.semiannual = false;
     assert_eq!(payroll::workbook_bytes(&l).unwrap_err(), "익월지급은 반기 신고에서만 집계합니다.");
 }
+
+/// 귀속년월과 지급일이 다른 건이 있는 가짜 사업소득(전년 12월 귀속 1월 지급, 5월 귀속 6월 지급,
+/// 6월 귀속 6월 지급, 11월 귀속 12월 지급)
+fn deferred_business() -> payroll::Sheet {
+    let row = |name: &'static str,
+               id: &'static str,
+               attributed: &'static str,
+               paid: &'static str,
+               amount: &'static str,
+               tax: &'static str,
+               local: &'static str|
+     -> Vec<&'static str> {
+        vec![name, "내", id, "[940600]자문/고문", attributed, paid, amount, "3.000%", "0", tax, local]
+    };
+    let rows = [
+        row("가상갑", "800101-1******", "2023-12", "2024-01-10", "1000000", "30000", "3000"),
+        row("가상을", "810101-2******", "2024-05", "2024-06-10", "2000000", "60000", "6000"),
+        row("가상갑", "800101-1******", "2024-06", "2024-06-30", "500000", "15000", "1500"),
+        row("가상병", "820101-1******", "2024-11", "2024-12-10", "700000", "21000", "2100"),
+    ];
+    let rows: Vec<&[&str]> = rows.iter().map(|r| r.as_slice()).collect();
+    sheet_of(
+        payroll::BUSINESS,
+        &[
+            "소득자명",
+            "주민(외국인)등록번호",
+            "",
+            "소득구분",
+            "귀속년월",
+            "지급년월일",
+            "지급액",
+            "세율(%)",
+            "학자금상환액",
+            "소득세",
+            "지방소득세",
+        ],
+        &rows,
+    )
+}
+
+#[test]
+fn business_income_paid_later_is_laid_out_by_attribution_month() {
+    let mut sources: Vec<_> = inputs(&fixtures().join("full"))
+        .iter()
+        .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with("사업소득"))
+        .map(|p| payroll::Sheet::read(p).unwrap())
+        .collect();
+    sources.push(deferred_business());
+    let mut l = payroll::Ledger::build(&sources).unwrap();
+    // 집계 값(v)은 지급월 기준 그대로이고, 귀속월 기준 값은 따로 둔다.
+    assert_eq!(l.v[1][18], Some(1_000_000));
+    assert_eq!(l.v[6][18], Some(2_500_000));
+    let a = l.attributed[0].as_ref().unwrap();
+    assert_eq!((a.differing, a.v[0][1], a.v[5][1], a.v[6][1]), (3, Some(1_000_000), Some(2_000_000), Some(500_000)));
+    assert!(l.attributed[1].is_none(), "기타소득은 귀속과 지급이 같다");
+
+    let bytes = payroll::workbook_bytes(&l).unwrap();
+    let c = cells(&bytes, SHEET);
+    // 일용직(M~P)은 급여와 같은 1~6월 배치라 월 열이 없고, 사업소득 앞(Q)에 귀속월, 기타소득 앞(V)에 지급월 이름
+    assert_eq!(value(&c, "M5"), "일용직");
+    let q: Vec<String> = (4..=21).filter(|&r| r != 6).map(|r| value(&c, &format!("Q{r}"))).collect();
+    let want = ["12", "월", "1", "2", "3", "4", "5", "계", "6", "7", "8", "9", "10", "11", "계", "12", "총계"];
+    assert_eq!(q, want);
+    assert_eq!(value(&c, "R5"), "사업소득");
+    let v: Vec<String> = (7..=21).map(|r| value(&c, &format!("V{r}"))).collect();
+    let want = ["1", "2", "3", "4", "5", "6", "계", "7", "8", "9", "10", "11", "12", "계", "총계"];
+    assert_eq!(v, want);
+    assert_eq!(value(&c, "W5"), "기타소득");
+    // 4행 전년도 귀속분(계·총계 제외), 11행 5월, 13행 6월, 18행 11월
+    assert_eq!((value(&c, "R4"), value(&c, "S4"), value(&c, "T4")), ("1".into(), "1000000".into(), "30000".into()));
+    assert_eq!(value(&c, "S11"), "2000000");
+    assert_eq!(value(&c, "S13"), "500000");
+    assert_eq!(value(&c, "S18"), "700000");
+    assert_eq!(c["S12"].0, "IF(COUNT(S7:S11)=5,SUM(S7:S11),\"\")");
+    assert_eq!(value(&c, "S12"), "2000000");
+    assert_eq!(value(&c, "S19"), "1200000");
+    assert_eq!(c["S21"].0, "IF(COUNT(S12,S19,S20)=3,SUM(S12,S19,S20),\"\")");
+    assert_eq!(value(&c, "S21"), "3200000");
+    // 기타소득은 지급월 배치(13행 계)
+    assert_eq!(c["X13"].0, "IF(COUNT(X7:X12)=6,SUM(X7:X12),\"\")");
+    let sheet = part(&bytes, SHEET);
+    assert!(sheet.contains(r#"<mergeCell ref="Q5:Q6" />"#));
+    assert!(sheet.contains(r#"<mergeCell ref="V5:V6" />"#));
+    assert!(sheet.contains(r#"<dimension ref="A1:Z27" />"#));
+    // 두 번째 쪽 첫 묶음(일용직)은 급여와 같은 배치라 A열을 되풀이한다.
+    assert!(part(&bytes, "xl/workbook.xml").contains("Print_Titles"));
+    let guide = payroll::guide_lines(&l);
+    assert!(guide.iter().any(|(k, v)| k == "사업소득 귀속월" && v.contains("3건") && v.contains("R~U열")), "{guide:?}");
+    assert!(guide.iter().any(|(k, v)| k == "확인 사항" && v.contains("2024-06 귀속·2024-06-30 지급")), "{guide:?}");
+    assert!(guide.iter().any(|(k, v)| k == "기타소득" && v.starts_with("W열 인원")), "{guide:?}");
+
+    // 월별 신고는 지급월 기준 그대로(월 열 없음)
+    l.semiannual = false;
+    let c = cells(&payroll::workbook_bytes(&l).unwrap(), SHEET);
+    assert_eq!(value(&c, "R7"), "1000000");
+    assert_eq!(value(&c, "Q5"), "사업소득");
+}

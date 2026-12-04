@@ -186,6 +186,14 @@ def make_daily(path):
     write(path, rows)
 
 
+def year_month(date):
+    """지급일 문자열(yyyy-MM-dd, yyyy/M/d, yyyyMMdd)의 귀속년월(yyyy-MM). 가짜 자료는 귀속 = 지급월이다."""
+    digits = date.replace("/", "-").split("-")
+    if len(digits) == 3:
+        return f"{int(digits[0]):04d}-{int(digits[1]):02d}"
+    return f"{date[:4]}-{date[4:6]}"
+
+
 def income_rows(year, other):
     data = [
         ("자문갑", "750505-1000005", f"{year}-02-21", 7_000_000),
@@ -199,11 +207,11 @@ def income_rows(year, other):
         if other:
             expense = amount * 60 // 100
             tax = (amount - expense) * 20 // 100
-            rows.append([name, "내", rid, "[76] 강연료 등", date[:7], date, amount, expense, amount - expense, 20,
+            rows.append([name, "내", rid, "[76] 강연료 등", year_month(date), date, amount, expense, amount - expense, 20,
                          tax, tax // 10, 0, amount - tax - tax // 10, ""])
         else:
             tax = amount * 3 // 100
-            rows.append([name, "내", rid, "[940600]자문/고문", date[:7], date, amount, "3.000%", 0, tax, tax // 10,
+            rows.append([name, "내", rid, "[940600]자문/고문", year_month(date), date, amount, "3.000%", 0, tax, tax // 10,
                          0, 0, 0, 0, amount - tax - tax // 10, "", ""])
     return rows
 

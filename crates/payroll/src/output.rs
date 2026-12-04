@@ -61,11 +61,57 @@ struct Layout {
     /// 13~18행 6~11월, 19행 계, 20행 12월, 21행 총계. 일용직·사업·기타소득은 양식 그대로(지급월 1~6월·7~12월)
     /// 두고 그 앞에 월 열을 하나 넣는다(M열, 원래 M~X열은 N~Y열로 밀린다).
     deferred: bool,
+    /// 사업소득(Q~T열)을 귀속월 기준(급여 익월지급과 같은 행)으로 놓는지. 반기 신고에서 귀속년월과 지급월이
+    /// 다른 건이 있을 때다. 같으면 일용직처럼 1~6월·7~12월(지급월 = 귀속월) 그대로다.
+    business: bool,
+    /// 기타소득(U~X열)을 귀속월 기준으로 놓는지(사업소득과 따로 판단)
+    other: bool,
 }
+
+/// 일용직·사업소득·기타소득 묶음의 첫 열(원래 양식 기준)
+const GROUP_FIRST_COLS: [usize; 3] = [13, 17, 21];
+const GROUP_NAMES: [&str; 3] = ["일용직", "사업소득", "기타소득"];
 
 impl Layout {
     fn of(ledger: &Ledger) -> Self {
-        Layout { semiannual: ledger.semiannual, deferred: ledger.semiannual && ledger.deferred }
+        let s = ledger.semiannual;
+        Layout {
+            semiannual: s,
+            deferred: s && ledger.deferred,
+            business: s && ledger.attributed[0].is_some(),
+            other: s && ledger.attributed[1].is_some(),
+        }
+    }
+
+    /// 열(c)이 귀속월 기준 행 배치(4행 전년도, 1~5월, 계, 6~11월, 계, 12월, 총계)인지
+    fn by_attribution(self, c: usize) -> bool {
+        match c {
+            ..=SALARY_LAST_COL => self.deferred,
+            13..=16 => false,
+            17..=20 => self.business,
+            _ => self.other,
+        }
+    }
+
+    /// 앞에 월 열을 넣을 묶음: (원래 첫 열, 귀속월 배치인지). 보이는 묶음 가운데 행의 월이 왼쪽 묶음
+    /// (처음은 급여 A열)과 다른 곳에 넣는다.
+    fn month_columns(self, ledger: &Ledger) -> Vec<(usize, bool)> {
+        let mut out = Vec::new();
+        if !self.semiannual {
+            return out;
+        }
+        let mut left = self.deferred;
+        for (g, &first) in GROUP_FIRST_COLS.iter().enumerate() {
+            if !group_visible(ledger, g) {
+                continue;
+            }
+            let here = self.by_attribution(first);
+            if here != left {
+                out.push((first, here));
+            }
+            left = here;
+        }
+        out
     }
 
     /// 익월지급 급여 열에서 귀속월의 행
@@ -77,9 +123,9 @@ impl Layout {
         }
     }
 
-    /// 열(c)에 따라 월의 행. 익월지급이면 급여 열(A~L)만 귀속월 배치를 쓴다.
+    /// 열(c)에 따라 월의 행. 귀속월 배치인 열(익월지급의 급여, 귀속과 지급이 다른 사업·기타소득)은 귀속월의 행이다.
     fn month_row_in(self, m: usize, c: usize) -> usize {
-        if self.deferred && c <= SALARY_LAST_COL { Self::deferred_month_row(m) } else { self.month_row(m) }
+        if self.by_attribution(c) { Self::deferred_month_row(m) } else { self.month_row(m) }
     }
 
     /// 양식(반기별)의 행 번호를 이 시트의 행 번호로
@@ -113,6 +159,31 @@ impl Layout {
             }
         }
     }
+}
+
+/// 묶음(0 일용직, 1 사업소득, 2 기타소득)의 열이 결과에 보이는지
+fn group_visible(ledger: &Ledger, g: usize) -> bool {
+    match g {
+        0 => ledger.has_daily,
+        1 => ledger.has_business,
+        _ => ledger.has_other || (1..=12).any(|m| (21..=24).any(|c| ledger.v[m][c].is_some())),
+    }
+}
+
+/// 월(0행은 전년도) 칸의 값. 귀속월 배치인 사업·기타소득 열은 귀속월로 모은 값이다.
+fn value_at(ledger: &Ledger, layout: Layout, m: usize, c: usize) -> Option<i64> {
+    if c >= 17
+        && layout.by_attribution(c)
+        && let Some(a) = &ledger.attributed[(c - 17) / 4]
+    {
+        return a.v[m][(c - 17) % 4];
+    }
+    ledger.v[m][c]
+}
+
+/// 월 열을 넣은 뒤 원래 열(c)의 열 이름
+fn final_col(c: usize, inserted: &[(usize, bool)]) -> String {
+    col(c + inserted.iter().filter(|(f, _)| *f <= c).count())
 }
 
 #[derive(Default)]
@@ -223,7 +294,7 @@ impl Writer {
     }
 
     /// 월 칸 하나. 급여 소득세·지방세(E·F)는 월 세목 합계에서 퇴사 환급(I·J)을 뺀 수식이다.
-    fn month_cell(&mut self, grid: &mut Element, ledger: &Ledger, m: usize, c: usize, row: usize) {
+    fn month_cell(&mut self, grid: &mut Element, ledger: &Ledger, layout: Layout, m: usize, c: usize, row: usize) {
         let mut formula = None;
         if (c == 5 || c == 6)
             && let Some(net) = ledger.net[m][c - 5]
@@ -231,24 +302,20 @@ impl Writer {
             let exit_cell = format!("{}{row}", col(c + 4));
             formula = Some(format!("IF(ISNUMBER({exit_cell}),{net}-{exit_cell},\"\")"));
         }
-        self.put(grid, &format!("{}{row}", col(c)), ledger.v[m][c], formula.as_deref());
+        self.put(grid, &format!("{}{row}", col(c)), value_at(ledger, layout, m, c), formula.as_deref());
     }
 
     /// 익월지급의 급여 열: 4행 전년도 12월(귀속)과 A열 월 이름(1~5, 계, 6~11, 계, 12)
-    fn deferred_rows(&mut self, grid: &mut Element, ledger: &Ledger) {
+    fn deferred_rows(&mut self, grid: &mut Element, ledger: &Ledger, layout: Layout) {
         let row = PRIOR_DECEMBER_ROW;
         self.put(grid, &format!("A{row}"), Some(12), None);
         for c in 2..=SALARY_LAST_COL {
             if c != 4 {
-                self.month_cell(grid, ledger, 0, c, row);
+                self.month_cell(grid, ledger, layout, 0, c, row);
             }
         }
-        // 4행은 양식에 서식이 없으므로 7행(1월)의 서식을 따른다.
         for c in 1..=SALARY_LAST_COL {
-            let style = cell(grid, &format!("{}7", col(c))).attr("s").map(String::from);
-            if let Some(style) = style {
-                cell(grid, &format!("{}{row}", col(c))).set_attr("s", style);
-            }
+            copy_style(grid, c, 7, row);
         }
         for m in 1..=12 {
             let r = Layout::deferred_month_row(m);
@@ -298,11 +365,18 @@ impl Writer {
                     continue;
                 }
                 let row = layout.month_row_in(m, c);
-                self.month_cell(&mut grid, ledger, m, c, row);
+                self.month_cell(&mut grid, ledger, layout, m, c, row);
             }
         }
         if layout.deferred {
-            self.deferred_rows(&mut grid, ledger);
+            self.deferred_rows(&mut grid, ledger, layout);
+        }
+        // 귀속월 배치인 사업·기타소득: 4행에 전년도 이전 귀속분(계·총계에 넣지 않음)
+        for c in 17..=24 {
+            if layout.by_attribution(c) {
+                self.month_cell(&mut grid, ledger, layout, 0, c, PRIOR_DECEMBER_ROW);
+                copy_style(&mut grid, c, 7, PRIOR_DECEMBER_ROW);
+            }
         }
         for (key, value) in &ledger.extra {
             // 반기 신고서 금액(D13·D20)은 반기 신고에만 있다.
@@ -325,7 +399,7 @@ impl Writer {
         let total = r(21);
         for c in 2..=24 {
             let a = col(c);
-            if layout.deferred && c <= SALARY_LAST_COL {
+            if layout.by_attribution(c) {
                 self.deferred_sums(&mut grid, ledger, c, total);
             } else if layout.semiannual {
                 for end in [13usize, 20] {
@@ -541,7 +615,7 @@ fn col_points(width: f64) -> f64 {
 ///   페이지 나누기를 무시하므로, 열 너비로 계산한 고정 배율을 쓴다.
 ///
 /// 두 페이지로 나눴으면 통합 문서에 넣을 인쇄 제목(A열 반복) 정의를 돌려준다.
-/// `repeat_first`면 두 번째 쪽에도 A열(월)을 되풀이한다(익월지급은 일용직 앞에 월 열이 따로 있어 되풀이하지 않는다).
+/// `repeat_first`면 두 번째 쪽에도 A열(월)을 되풀이한다(두 번째 쪽 첫 묶음 앞에 월 열을 넣었으면 되풀이하지 않는다).
 fn print_setup(ws: &mut Element, sheet_index: usize, sheet_name: &str, repeat_first: bool) -> Option<Element> {
     let widths: Vec<(usize, f64)> = ws
         .child("cols")
@@ -646,10 +720,11 @@ fn shift_ref(address: &str, from: u32) -> String {
         .into_owned()
 }
 
-/// 익월지급: 일용직 앞(M열)에 월 열을 넣는다. 원래 M~X열(값·수식·병합·열 너비)은 한 칸씩 밀린다.
-/// 일용직·사업·기타소득은 지급월 기준이라 급여(A열)와 행의 월이 다르기 때문이다.
-fn insert_month_column(ws: &mut Element) {
-    let from = (SALARY_LAST_COL + 1) as u32;
+/// `from`열 앞에 월 열을 넣는다. `from`열부터 오른쪽(값·수식·병합·열 너비)은 한 칸씩 밀린다.
+/// 그 묶음의 행의 월이 왼쪽(급여 A열 또는 앞 묶음)과 다를 때 쓴다. `attribution`이면 귀속월 배치의 이름
+/// (4행 12, 1~5, 계, 6~11, 계, 12, 총계), 아니면 지급월 1~6, 계, 7~12, 계, 총계다.
+fn insert_month_column(ws: &mut Element, from: usize, attribution: bool) {
+    let from = from as u32;
     let mut labels: HashMap<usize, Option<String>> = HashMap::new();
     let grid = ws.child_mut("sheetData").expect("sheetData");
     for row in grid.elements_mut().filter(|e| e.local() == "row") {
@@ -669,19 +744,27 @@ fn insert_month_column(ws: &mut Element) {
             }
         }
     }
-    // 월 열: 양식 A열(반기별)과 같은 이름과 서식
-    for r in 5..=21usize {
-        let style = cell(grid, &format!("A{r}")).attr("s").map(String::from);
+    // 월 열: 양식 A열(반기별)과 같은 서식. 4행은 양식에 서식이 없어 7행(1월)을 따른다.
+    let first_row = if attribution { PRIOR_DECEMBER_ROW } else { 5 };
+    for r in first_row..=21usize {
+        let source = if r == PRIOR_DECEMBER_ROW { 7 } else { r };
+        let style = cell(grid, &format!("A{source}")).attr("s").map(String::from);
         labels.insert(r, style);
     }
     let name = col_name(from);
-    for r in 5..=21usize {
+    for r in first_row..=21usize {
         let address = format!("{name}{r}");
         let label = match r {
             5 => Some("월".to_string()),
             6 => None,
-            13 | 20 => Some("계".to_string()),
             21 => Some("총계".to_string()),
+            _ if attribution => Some(match r {
+                PRIOR_DECEMBER_ROW | 20 => "12".to_string(),
+                12 | 19 => "계".to_string(),
+                7..=11 => (r - 6).to_string(),
+                _ => (r - 7).to_string(),
+            }),
+            13 | 20 => Some("계".to_string()),
             7..=12 => Some((r - 6).to_string()),
             _ => Some((r - 7).to_string()),
         };
@@ -709,7 +792,6 @@ fn insert_month_column(ws: &mut Element) {
         merges.set_attr("count", count);
     }
     if let Some(cols) = ws.child_mut("cols") {
-        let mut others_hidden = true;
         let mut first = None;
         for c in cols.elements_mut() {
             let min: u32 = c.attr("min").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -717,7 +799,6 @@ fn insert_month_column(ws: &mut Element) {
                 first = Some(c.clone());
             }
             if min >= from {
-                others_hidden &= c.attr("hidden") == Some("1");
                 c.set_attr("min", min + 1);
                 let max: u32 = c.attr("max").and_then(|v| v.parse().ok()).unwrap_or(min);
                 c.set_attr("max", max + 1);
@@ -728,11 +809,7 @@ fn insert_month_column(ws: &mut Element) {
         month.set_attr("max", from);
         month.set_attr("width", 6);
         month.set_attr("customWidth", 1);
-        if others_hidden {
-            month.set_attr("hidden", 1);
-        } else {
-            month.remove_attr("hidden");
-        }
+        month.remove_attr("hidden");
         let pos = cols
             .children
             .iter()
@@ -746,6 +823,14 @@ fn insert_month_column(ws: &mut Element) {
         && let Some(r) = d.attr("ref").map(|r| shift_ref(r, from))
     {
         d.set_attr("ref", r);
+    }
+}
+
+/// 4행처럼 양식에 서식이 없는 칸은 같은 열의 다른 행(7행, 1월) 서식을 따른다.
+fn copy_style(grid: &mut Element, c: usize, from_row: usize, to_row: usize) {
+    let style = cell(grid, &format!("{}{from_row}", col(c))).attr("s").map(String::from);
+    if let Some(style) = style {
+        cell(grid, &format!("{}{to_row}", col(c))).set_attr("s", style);
     }
 }
 
@@ -782,10 +867,54 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
             "지급 시기",
             "익월지급(귀속월 다음 달에 급여 지급). 급여(A~L열)는 귀속월 기준입니다: 4행 전년도 12월, 7~11행 1~5월, 12행 계(1~5월), 13~18행 6~11월, 19행 계(6~11월), 20행 12월, 21행 총계(1~12월). 4행은 계·총계에 넣지 않습니다. 상반기 원천징수이행상황신고(지급 1~6월)는 4행과 12행, 하반기(지급 7~12월)는 19행을 더해 봅니다. 연말정산은 21행(귀속 1~12월)입니다.".into(),
         );
+    }
+    let month_columns = layout.month_columns(ledger);
+    for (g, &first) in GROUP_FIRST_COLS.iter().enumerate().skip(1) {
+        let Some(a) = ledger.attributed[g - 1].as_ref().filter(|_| layout.by_attribution(first)) else {
+            continue;
+        };
+        let name = GROUP_NAMES[g];
+        let cols = format!("{}~{}", final_col(first, &month_columns), final_col(first + 3, &month_columns));
         line(
-            "일용직·사업·기타소득 행",
-            "일용직·사업소득·기타소득(N~Y열)은 지급월 기준이라 급여와 행의 월이 다릅니다. M열의 월(1~6, 계, 7~12, 계, 총계)을 보세요.".into(),
+            &format!("{name} 귀속월"),
+            format!(
+                "귀속년월과 지급월이 다른 건이 {}건 있어 {name}({cols}열)은 귀속월 기준입니다: 4행 전년도 귀속분, 7~11행 1~5월, 12행 계(1~5월), 13~18행 6~11월, 19행 계(6~11월), 20행 12월, 21행 총계(귀속 1~12월). 4행은 계·총계에 넣지 않으며 인원은 귀속월별로 셉니다. 원천징수이행상황신고(지급 기준)는 상반기 4행과 12행, 하반기 19행을 더해 봅니다. 원천 자료가 지급 기준(1~12월)이면 12월 귀속분 중 다음 해에 지급한 건은 들어 있지 않습니다.",
+                a.differing
+            ),
         );
+        for (attributed, paid, amount) in &a.crossing {
+            line(
+                "확인 사항",
+                format!(
+                    "{name} {attributed} 귀속·{paid} 지급({}원)은 지급 반기와 놓인 행(귀속월)의 반기가 다릅니다. 반기 신고서와 대조할 때 옮겨서 보세요.",
+                    num(*amount)
+                ),
+            );
+        }
+    }
+    if !month_columns.is_empty() {
+        let parts: Vec<String> = month_columns
+            .iter()
+            .map(|&(first, attribution)| {
+                let groups: Vec<&str> = GROUP_FIRST_COLS
+                    .iter()
+                    .enumerate()
+                    .filter(|&(g, &f)| {
+                        let next = month_columns.iter().map(|&(x, _)| x).find(|&x| x > first).unwrap_or(usize::MAX);
+                        f >= first && f < next && group_visible(ledger, g)
+                    })
+                    .map(|(g, _)| GROUP_NAMES[g])
+                    .collect();
+                let kind = if attribution {
+                    "귀속월: 4행 전년도, 1~5, 계, 6~11, 계, 12, 총계"
+                } else {
+                    "지급월: 1~6, 계, 7~12, 계, 총계"
+                };
+                let label = col(first + month_columns.iter().filter(|&&(x, _)| x < first).count());
+                format!("{label}열은 {}({kind})", groups.join("·"))
+            })
+            .collect();
+        line("월 열", format!("행의 월이 왼쪽과 다른 묶음 앞에 월 열을 넣었습니다. {}의 월입니다.", parts.join(", ")));
     }
     line(
         "입력 내역",
@@ -811,7 +940,7 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
         "일용직·사업소득",
         "지급월별로 소득자를 한 번씩 셉니다. 일용직은 과세 지급액, 사업소득은 원천의 지급액을 사용합니다.".into(),
     );
-    let other = if layout.deferred { ["V", "W", "X", "Y"] } else { ["U", "V", "W", "X"] };
+    let other: Vec<String> = (21..=24).map(|c| final_col(c, &month_columns)).collect();
     line(
         "기타소득",
         format!(
@@ -976,9 +1105,13 @@ pub fn workbook_bytes(ledger: &Ledger) -> Result<Vec<u8>, String> {
     let mut sheet = part("xl/worksheets/sheet1.xml")?;
     layout.shape(&mut sheet);
     Writer::default().fill(&mut sheet, ledger, layout);
-    if layout.deferred {
-        insert_month_column(&mut sheet);
+    let month_columns = layout.month_columns(ledger);
+    for &(first, attribution) in month_columns.iter().rev() {
+        insert_month_column(&mut sheet, first, attribution);
     }
+    // 두 번째 쪽 첫 묶음 앞에 월 열을 넣었으면 A열(월)을 되풀이하지 않는다.
+    let first_group = (0..3).find(|&g| group_visible(ledger, g)).map(|g| GROUP_FIRST_COLS[g]);
+    let repeat_first = !month_columns.iter().any(|&(f, _)| Some(f) == first_group);
     let mut wb = part("xl/workbook.xml")?;
     let sheets = wb.child_mut("sheets").ok_or("양식 통합 문서에 시트 목록이 없습니다.")?;
     let mut first = true;
@@ -987,7 +1120,7 @@ pub fn workbook_bytes(ledger: &Ledger) -> Result<Vec<u8>, String> {
         _ => true,
     });
     sheets.child_mut("sheet").expect("시트").set_attr("name", name);
-    if let Some(titles) = print_setup(&mut sheet, 0, name, !layout.deferred) {
+    if let Some(titles) = print_setup(&mut sheet, 0, name, repeat_first) {
         let p = wb.position("sheets").ok_or("양식 통합 문서에 시트 목록이 없습니다.")? + 1;
         wb.children.insert(p, Node::Element(Element::new("definedNames").with_child(titles)));
     }

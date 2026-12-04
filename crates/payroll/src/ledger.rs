@@ -78,6 +78,27 @@ pub struct Exit {
     pub retirement: Option<[i64; 3]>,
 }
 
+/// 사업소득·기타소득을 귀속월로 다시 모은 값. 귀속년월과 지급월이 다른 건이 있을 때만 만든다.
+/// 반기 신고 결과에서 그 소득을 급여 익월지급과 같은 행 배치(귀속월 기준)로 놓는 데 쓴다.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Attributed {
+    /// [행][인원·지급액·소득세·지방세]. 0행은 전년도 이전 귀속분(결과의 맨 위 줄), 1~12행은 그해 귀속월.
+    pub v: [[Option<i64>; 4]; 13],
+    /// 귀속년월과 지급월이 다른 건수
+    pub differing: i64,
+    /// 지급 반기와 놓인 행의 반기가 다른 건(귀속년월, 지급일, 지급액)
+    pub crossing: Vec<(String, String, i64)>,
+}
+
+/// 귀속 행의 반기: 0행·1~5월은 상반기 지급(1), 6~11월은 하반기 지급(2), 12월은 다음 해 지급(3)
+fn attributed_half(row: usize) -> u8 {
+    match row {
+        0..=5 => 1,
+        6..=11 => 2,
+        _ => 3,
+    }
+}
+
 /// 같은 사원코드인지(앞의 0은 보지 않는다)
 fn same_code(a: &str, b: &str) -> bool {
     a == b || (!a.is_empty() && a.trim_start_matches('0') == b.trim_start_matches('0'))
@@ -114,6 +135,8 @@ pub struct Ledger {
     pub has_daily: bool,
     pub has_business: bool,
     pub has_other: bool,
+    /// 사업소득(0)·기타소득(1)의 귀속월 기준 값. 귀속과 지급이 다른 건이 있을 때만 있다.
+    pub attributed: [Option<Attributed>; 2],
     /// [월][소득세·지방세] 급여대장의 월 세목 합계(퇴사분 포함)
     pub net: [[Option<i64>; 2]; 13],
     /// 급여대장에 나온 사원(처음 나온 순서)
@@ -121,6 +144,7 @@ pub struct Ledger {
 }
 
 static RE_ID_SEPARATORS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s-]").unwrap());
+static RE_YEAR_MONTH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{4})[-./]?(\d{1,2})$").unwrap());
 static RE_SERIAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d{4,5}(\.\d+)?$").unwrap());
 static RE_DATE_LOOSE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{4})([-/])(\d{1,2})[-/](\d{1,2})$").unwrap());
 static RE_DATE_DOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{4})\.(\d{2})\.(\d{2})$").unwrap());
@@ -155,6 +179,15 @@ fn parse_pay_date(v: &str, date1904: bool) -> Option<NaiveDate> {
         return Some(NaiveDateTime::new(date, t).date());
     }
     None
+}
+
+/// 귀속년월(`yyyy-MM`, `yyyyMM`, `yyyy.MM`, 날짜)을 (연, 월)로
+fn parse_year_month(v: &str, date1904: bool) -> Option<(i32, u32)> {
+    if let Some(c) = RE_YEAR_MONTH.captures(v) {
+        let (y, m): (i32, u32) = (c[1].parse().ok()?, c[2].parse().ok()?);
+        return (1..=12).contains(&m).then_some((y, m));
+    }
+    parse_pay_date(v, date1904).map(|d| (d.year(), d.month()))
 }
 
 /// .NET `Int32.TryParse`: 앞뒤 공백과 앞쪽 부호를 허용한다.
@@ -193,6 +226,7 @@ impl Ledger {
             has_daily: false,
             has_business: false,
             has_other: false,
+            attributed: [None, None],
             net: [[None; 2]; 13],
             employees: Vec::new(),
         }
@@ -674,7 +708,10 @@ impl Ledger {
         let gross = s.need(1, if other { "지급금액" } else { "지급액" })?;
         let tax = s.need(1, if other { "소득/법인세" } else { "소득세" })?;
         let local = s.need(1, "지방소득세")?;
+        let attribution = s.header(1, "귀속년월");
         let dest = if other { 21 } else { 17 };
+        let mut attributed = Attributed::default();
+        let mut attributed_people: HashSet<String> = HashSet::new();
         for m in 1..=12 {
             for c in dest..dest + 4 {
                 self.v[m][c] = Some(0);
@@ -707,6 +744,37 @@ impl Ledger {
             self.add(m, dest + 2, t)?;
             let l = s.money(row, local, false)?;
             self.add(m, dest + 3, l)?;
+            // 귀속월 기준 값도 함께 모은다(반기 신고에서 귀속과 지급이 다른 건이 있을 때 쓴다).
+            let raw = if attribution > 0 { s.at(row, attribution) } else { "" };
+            let (ay, am) = match parse_year_month(raw, s.date1904) {
+                Some(ym) => ym,
+                None => {
+                    if !raw.is_empty() {
+                        let message = format!("{}의 귀속년월을 읽지 못한 행은 지급월을 귀속월로 보았습니다.", s.kind);
+                        if !self.notes.contains(&message) {
+                            self.notes.push(message);
+                        }
+                    }
+                    (day.year(), day.month())
+                }
+            };
+            if (ay, am) > (day.year(), day.month()) {
+                return Err(s.err(row, "귀속년월이 지급일보다 늦습니다."));
+            }
+            if (ay, am) != (day.year(), day.month()) {
+                attributed.differing += 1;
+            }
+            let ar = if ay == day.year() { am as usize } else { 0 };
+            if attributed_people.insert(format!("{ar}/{key}")) {
+                attributed.v[ar][0] = Some(attributed.v[ar][0].unwrap_or(0) + 1);
+            }
+            for (i, x) in [g, t, l].into_iter().enumerate() {
+                let cur = attributed.v[ar][i + 1].unwrap_or(0);
+                attributed.v[ar][i + 1] = Some(cur.checked_add(x).ok_or("금액 합계가 너무 큽니다.")?);
+            }
+            if attributed_half(ar) != if m <= 6 { 1 } else { 2 } {
+                attributed.crossing.push((format!("{ay}-{am:02}"), day.to_string(), g));
+            }
             if other {
                 self.other_records += 1;
             } else {
@@ -719,6 +787,18 @@ impl Ledger {
                 || self.annual(dest + 3) != s.money(total_row, local, false)?)
         {
             return Err(s.err(total_row, "지급 상세와 연간소득계의 금액 또는 세액이 다릅니다."));
+        }
+        if attributed.differing > 0 {
+            for cell in attributed.v.iter_mut().flatten() {
+                cell.get_or_insert(0);
+            }
+            self.notes.push(format!(
+                "{}에 귀속년월과 지급월이 다른 건이 {}건 있습니다. 반기 신고 결과에서는 {}을 귀속월 기준(급여 익월지급과 같은 배치)으로 놓습니다.",
+                s.kind,
+                attributed.differing,
+                if other { "기타소득" } else { "사업소득" }
+            ));
+            self.attributed[usize::from(other)] = Some(attributed);
         }
         Ok(())
     }
