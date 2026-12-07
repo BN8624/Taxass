@@ -22,6 +22,7 @@
   - `windows`: 테스트 후 `TaxLoom.exe` 빌드, 결과물 이름 `TaxLoom-windows`
 - 사용자에게는 Actions 실행 링크(`https://github.com/BN8624/taxloom/actions/runs/<id>`)와 앱에 보일 버전 `0.1.0 (커밋 7자리)`를 알려 줍니다. 사용자는 로그인한 상태에서 페이지 아래 `TaxLoom-windows`로 받습니다.
 - CI의 clippy는 최신 stable이라 로컬보다 엄격할 수 있습니다(예: `single_range_in_vec_init`로 한 번 실패). 올린 뒤 CI 결과까지 확인합니다.
+- 작업 원칙 스킬: `.claude/skills/`(Claude Code)와 `.agents/skills/`(다른 에이전트)에 pstack 스킬 11개(원칙 7개, `tdd`, `blast-radius`, `why`, `bro`, `unslop`). ledger 저장소와 같은 복사본이며 출처·라이선스는 `LICENSE-pstack`. 두 폴더는 같게 유지합니다.
 - 사용자와는 한국어로, 결과 엑셀은 사용자가 직접 고친 파일을 올려 주면 셀 단위로 비교해서 그 모양에 맞추는 방식으로 진행해 왔습니다.
 
 ## 3. 원본과 달라진 점(사용자 요청)
