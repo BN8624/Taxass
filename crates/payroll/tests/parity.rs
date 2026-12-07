@@ -472,46 +472,15 @@ fn deferred_pay_lays_out_salary_by_attribution_month() {
 }
 
 #[test]
-fn deferred_pay_needs_prior_december() {
+fn deferred_pay_needs_prior_december_and_semiannual_filing() {
     let mut l = full_with(vec![]);
     l.deferred = true;
     let err = payroll::workbook_bytes(&l).unwrap_err();
     assert!(err.contains("전년도 12월 급여대장(가상상사-202312.xlsx)"), "{err}");
-    l.semiannual = false;
-    assert!(payroll::workbook_bytes(&l).unwrap_err().contains("전년도 12월 급여대장"));
-}
-
-#[test]
-fn monthly_filing_with_deferred_pay_lays_out_salary_by_attribution_month() {
     let mut l = full_with(vec![prior_december()]);
-    l.semiannual = false;
     l.deferred = true;
-    let bytes = payroll::workbook_bytes(&l).unwrap();
-    let c = cells(&bytes, SHEET);
-    // 급여(A~L): 4행 전년도 12월, 7~18행 귀속 1~12월, 19행 총계(4행 제외). 반기 계는 없다.
-    assert_eq!(value(&c, "A4"), "12");
-    assert_eq!(value(&c, "C4"), l.v[0][3].unwrap().to_string());
-    assert_eq!(c["E4"].0, format!("IF(ISNUMBER(I4),{}-I4,\"\")", l.net[0][0].unwrap()));
-    let a: Vec<String> = (7..=19).map(|r| value(&c, &format!("A{r}"))).collect();
-    let want = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "총계"];
-    assert_eq!(a, want);
-    assert_eq!(value(&c, "C12"), l.v[6][3].unwrap().to_string());
-    assert_eq!(value(&c, "C18"), l.v[12][3].unwrap().to_string());
-    assert_eq!(value(&c, "C19"), l.annual(3).to_string());
-    // 신고서(D): 각 행은 다음 달 지급 신고분이라 4행(1월 신고)에도 C−L을 넣고, 총계에는 넣지 않는다.
-    assert_eq!(c["D4"].0, "C4-L4");
-    assert_eq!(value(&c, "D4"), (l.v[0][3].unwrap() - l.v[0][12].unwrap_or(0)).to_string());
-    assert_eq!(c["D12"].0, "C12-L12");
-    assert_eq!(value(&c, "D19"), (l.annual(3) - l.annual(12)).to_string());
-    // 월별 시트는 모든 묶음이 1~12월이라 월 열이 없다.
-    assert_eq!(value(&c, "M5"), "일용직");
-    let guide = payroll::guide_lines(&l);
-    assert!(
-        guide.iter().any(|(k, v)| k == "지급 시기" && v.contains("7~18행 1~12월") && !v.contains("12행 계")),
-        "{guide:?}"
-    );
-    assert!(guide.iter().any(|(k, v)| k == "신고서 계산액" && v.contains("다음 달")), "{guide:?}");
-    assert!(guide.iter().any(|(k, v)| k == "입력 내역" && v.contains("+ 2023년 12월")), "{guide:?}");
+    l.semiannual = false;
+    assert_eq!(payroll::workbook_bytes(&l).unwrap_err(), "익월지급은 반기 신고에서만 집계합니다.");
 }
 
 /// 귀속년월과 지급일이 다른 건이 있는 가짜 사업소득(1월~다음 해 1월 지급분: 전년 12월 귀속 1월 지급,
