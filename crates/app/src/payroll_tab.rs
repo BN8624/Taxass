@@ -38,6 +38,8 @@ pub struct PayrollTab {
     /// 업체명을 채운 급여대장 파일명의 사업장명(다른 업체 자료가 들어오면 다시 채운다)
     employer_source: Option<String>,
     employers: EmployerNames,
+    /// 요약 화면의 확인 사항(결과 엑셀 작성 안내와 같은 줄). 신고 주기·지급 시기를 바꾸면 다시 만든다.
+    checks: Option<((bool, bool), Vec<String>)>,
 }
 
 impl Default for PayrollTab {
@@ -53,6 +55,7 @@ impl Default for PayrollTab {
             employer: String::new(),
             employer_source: None,
             employers: EmployerNames::new(paths::payroll_employers_file()),
+            checks: None,
         }
     }
 }
@@ -89,6 +92,27 @@ impl PayrollTab {
         files.values().any(|s| Self::is_prior_december(files.values(), s))
     }
 
+    /// 새로 고른 파일을 지금 자료에 넣는다. 12개월을 한꺼번에 고르면 새로 시작하되, 먼저 넣은
+    /// 같은 업체의 바로 앞 연도 12월 급여대장(익월지급용)은 남긴다.
+    fn merge(files: &BTreeMap<String, Sheet>, list: Vec<Sheet>) -> BTreeMap<String, Sheet> {
+        let batch = Self::current_months(list.iter());
+        let mut next = if batch.len() == 12 && Self::monthly_count(files) > 0 {
+            let prior = |s: &&Sheet| {
+                s.kind == payroll::MONTHLY
+                    && s.month == 12
+                    && s.payroll_year == batch[0].payroll_year - 1
+                    && s.employer == batch[0].employer
+            };
+            files.values().filter(prior).map(|s| (s.slot(), s.clone())).collect()
+        } else {
+            files.clone()
+        };
+        for s in list {
+            next.insert(s.slot(), s);
+        }
+        next
+    }
+
     /// 원본 `Import`: 파일을 읽어 자리(월·유형)에 넣고, 12개월이 모이면 집계한다.
     pub fn import(&mut self, paths: Vec<PathBuf>, expected: Option<&str>) {
         if paths.is_empty() {
@@ -109,12 +133,7 @@ impl PayrollTab {
         if slots.len() != list.len() {
             return alert("같은 월의 급여대장 또는 같은 유형의 집계 파일을 중복 선택했습니다.");
         }
-        let full_batch = Self::current_months(list.iter()).len() == 12;
-        let mut next =
-            if full_batch && Self::monthly_count(&self.files) > 0 { BTreeMap::new() } else { self.files.clone() };
-        for s in list {
-            next.insert(s.slot(), s);
-        }
+        let next = Self::merge(&self.files, list);
         let result = if Self::monthly_count(&next) == 12 {
             let sources: Vec<Sheet> = next.values().cloned().collect();
             match Ledger::build(&sources) {
@@ -135,6 +154,7 @@ impl PayrollTab {
 
     /// 상태 줄: 넣은 파일과 집계 결과에서 만든다(파일을 넣거나 뺄 때마다).
     fn update_status(&mut self) {
+        self.checks = None;
         let Some(l) = &self.ledger else {
             self.status = format!("{}개 선택됨. 남은 월별 급여대장을 추가하세요.", self.files.len());
             return;
@@ -197,11 +217,17 @@ impl PayrollTab {
         self.import(paths, expected);
     }
 
-    fn save(&mut self) {
-        let Some(ledger) = &self.ledger else { return };
+    /// 고른 신고 주기·지급 시기를 넣은 장부
+    fn configured(&self, ledger: &Ledger) -> Ledger {
         let mut ledger = ledger.clone();
         ledger.semiannual = self.semiannual;
         ledger.deferred = self.semiannual && self.deferred;
+        ledger
+    }
+
+    fn save(&mut self) {
+        let Some(ledger) = &self.ledger else { return };
+        let mut ledger = self.configured(ledger);
         if ledger.deferred && !ledger.has_prior_december() {
             return alert(&payroll::prior_december_missing(&ledger));
         }
@@ -419,6 +445,13 @@ impl PayrollTab {
 
     fn summary_ui(&mut self, ui: &mut egui::Ui) {
         let Some(ledger) = &self.ledger else { return };
+        let key = (self.semiannual, self.deferred);
+        if self.checks.as_ref().is_none_or(|(k, _)| *k != key) {
+            let lines = payroll::guide_lines(&self.configured(ledger));
+            let checks = lines.into_iter().filter(|(k, _)| k == payroll::CHECK_KEY).map(|(_, v)| v).collect();
+            self.checks = Some((key, checks));
+        }
+        let checks = self.checks.as_ref().map(|(_, c)| c.as_slice()).unwrap_or_default();
         egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             egui::Grid::new("payroll-summary").striped(true).min_col_width(64.0).spacing([14.0, 6.0]).show(ui, |ui| {
                 ui.label(RichText::new("월").strong());
@@ -453,13 +486,26 @@ impl PayrollTab {
                     .color(style::MUTED),
             );
 
+            // 자료 확인 사항(결과 엑셀 '작성 안내'에도 같은 줄이 들어간다)
+            let orange = Color32::from_rgb(196, 110, 0);
+            if !checks.is_empty() {
+                ui.add_space(12.0);
+                ui.label(RichText::new(format!("자료 확인 사항 {}건", checks.len())).strong().color(orange));
+                ui.label(
+                    RichText::new("결과 엑셀의 ‘작성 안내’에도 같은 내용이 들어갑니다.").small().color(style::MUTED),
+                );
+                ui.add_space(4.0);
+                for check in checks {
+                    ui.label(RichText::new(format!("• {check}")).color(style::INK));
+                }
+            }
+
             // 급여대장 실물과 대조할 사원(결과 엑셀 '작성 안내'에도 같은 내용이 들어간다)
             let notes = ledger.review_notes();
             ui.add_space(12.0);
             if notes.is_empty() {
                 ui.label(RichText::new("급여대장만으로 판단하기 어려운 사원이 없습니다.").color(style::OK));
             } else {
-                let orange = Color32::from_rgb(196, 110, 0);
                 ui.label(RichText::new(format!("급여대장 실물과 대조할 사원 {}명", notes.len())).strong().color(orange));
                 ui.label(
                     RichText::new("결과 엑셀의 ‘작성 안내’ 맨 아래에도 같은 내용이 들어갑니다. 실물과 다르면 해당 칸을 엑셀에서 고치세요.")
@@ -472,5 +518,63 @@ impl PayrollTab {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn month(employer: &str, year: i32, month: u32) -> Sheet {
+        Sheet {
+            path: PathBuf::from(format!("{employer}-{year}{month:02}.xlsx")),
+            kind: payroll::MONTHLY,
+            month,
+            payroll_year: year,
+            employer: employer.into(),
+            date1904: false,
+            rows: BTreeMap::new(),
+        }
+    }
+
+    fn year(employer: &str, y: i32) -> Vec<Sheet> {
+        (1..=12).map(|m| month(employer, y, m)).collect()
+    }
+
+    fn slots(files: &BTreeMap<String, Sheet>) -> Vec<(i32, u32)> {
+        files.values().map(|s| (s.payroll_year, s.month)).collect()
+    }
+
+    #[test]
+    fn prior_december_added_first_survives_the_twelve_months() {
+        let files = PayrollTab::merge(&BTreeMap::new(), vec![month("가나", 2023, 12)]);
+        let files = PayrollTab::merge(&files, year("가나", 2024));
+        assert_eq!(files.len(), 13);
+        assert!(PayrollTab::has_prior_december(&files));
+    }
+
+    #[test]
+    fn reloading_the_twelve_months_keeps_the_prior_december() {
+        let mut first = year("가나", 2024);
+        first.push(month("가나", 2023, 12));
+        let files = PayrollTab::merge(&BTreeMap::new(), first);
+        let files = PayrollTab::merge(&files, year("가나", 2024));
+        assert_eq!(files.len(), 13);
+        assert!(PayrollTab::has_prior_december(&files));
+    }
+
+    #[test]
+    fn other_employer_or_distant_year_starts_fresh() {
+        let mut first = year("가나", 2024);
+        first.push(month("가나", 2023, 12));
+        let base = PayrollTab::merge(&BTreeMap::new(), first);
+        // 다음 해로 넘어가면 같은 업체의 그해 12월이 새 연도의 전년도 12월로 남는다.
+        let next_year = PayrollTab::merge(&base, year("가나", 2025));
+        let expected: Vec<_> = std::iter::once((2024, 12)).chain((1..=12).map(|m| (2025, m))).collect();
+        assert_eq!(slots(&next_year), expected);
+        let two_years_later = PayrollTab::merge(&base, year("가나", 2026));
+        assert_eq!(slots(&two_years_later), (1..=12).map(|m| (2026, m)).collect::<Vec<_>>());
+        let other_employer = PayrollTab::merge(&base, year("다라", 2024));
+        assert_eq!(slots(&other_employer), (1..=12).map(|m| (2024, m)).collect::<Vec<_>>());
     }
 }

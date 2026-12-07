@@ -18,6 +18,8 @@ use crate::xml::{self, Element, Node};
 
 /// 작성 안내에서 실물과 대조할 사원 줄의 제목
 pub const REVIEW_KEY: &str = "확인할 사원";
+/// 작성 안내에서 자료를 확인할 점(앱 요약 화면에도 같은 줄을 보인다)
+pub const CHECK_KEY: &str = "확인 사항";
 
 const TEMPLATE: &[u8] = include_bytes!("../assets/template.xlsx");
 const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -892,7 +894,7 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
         );
         for (attributed, paid, amount) in &a.crossing {
             line(
-                "확인 사항",
+                CHECK_KEY,
                 format!(
                     "{name} {attributed} 귀속·{paid} 지급({}원)은 지급 반기와 놓인 행(귀속월)의 반기가 다릅니다. 반기 신고서와 대조할 때 옮겨서 보세요.",
                     num(*amount)
@@ -990,7 +992,7 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
         "반기·연간 인원은 월별 인원의 합입니다. 같은 소득자가 여러 달에 걸쳐 지급받으면 각 지급월에 포함됩니다.".into(),
     );
     for note in &ledger.notes {
-        line("확인 사항", note.clone());
+        line(CHECK_KEY, note.clone());
     }
     if !ledger.exits.is_empty() {
         let totals = if layout.semiannual {

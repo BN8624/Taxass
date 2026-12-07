@@ -1,5 +1,6 @@
 //! 부가세 집계 화면. 원본 Tally 앱의 업체 설정, 매입매출장 처리, 과세기간 선택, 결과 보기·저장을 옮겼다.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Color32, RichText};
@@ -106,7 +107,8 @@ struct Processed {
 
 pub struct VatTab {
     store: SettingsStore,
-    companies: Vec<String>,
+    /// 업체 설정 파일에서 읽은 업체들. 설정을 바꾸는 곳과 처리 결과를 쓰는 동작 앞에서 다시 읽는다.
+    companies: BTreeMap<String, CompanySettings>,
     company: String,
     file: Option<PathBuf>,
     processed: Option<Processed>,
@@ -118,7 +120,7 @@ impl Default for VatTab {
     fn default() -> Self {
         let mut tab = Self {
             store: SettingsStore::new(crate::paths::companies_file()),
-            companies: Vec::new(),
+            companies: BTreeMap::new(),
             company: String::new(),
             file: None,
             processed: None,
@@ -190,23 +192,25 @@ impl VatTab {
     fn refresh_companies(&mut self) {
         match self.store.load_all() {
             Ok(all) => {
-                self.companies = all.into_keys().collect();
-                if !self.companies.contains(&self.company) {
-                    self.company = self.companies.first().cloned().unwrap_or_default();
+                self.companies = all;
+                if !self.companies.contains_key(&self.company) {
+                    self.company = self.companies.keys().next().cloned().unwrap_or_default();
                 }
             }
             Err(e) => alert("업체 설정", &e, rfd::MessageLevel::Error),
         }
     }
 
-    /// 처리 뒤 파일·업체·업체 설정이 그대로인지
+    /// 처리 뒤 파일·업체·업체 설정이 그대로인지(화면마다 부르므로 파일은 읽지 않는다)
     fn is_current(&self) -> bool {
         let Some(p) = &self.processed else { return false };
-        let Ok(current) = self.store.get(&self.company) else { return false };
-        Some(&p.file) == self.file.as_ref() && p.company == self.company && same_settings(&p.settings, &current)
+        let Some(current) = self.companies.get(&self.company) else { return false };
+        Some(&p.file) == self.file.as_ref() && p.company == self.company && same_settings(&p.settings, current)
     }
 
-    fn require_current(&self, action: &str) -> bool {
+    fn require_current(&mut self, action: &str) -> bool {
+        // 앱 밖에서 설정 파일을 고쳤을 수도 있으니 결과를 쓰기 전에 다시 읽는다.
+        self.refresh_companies();
         if self.processed.is_none() {
             alert("처리 결과", "먼저 엑셀 파일을 처리하세요.", rfd::MessageLevel::Warning);
             return false;
@@ -253,6 +257,8 @@ impl VatTab {
         };
         match run() {
             Ok(p) => {
+                // 화면의 '재처리 필요' 판단이 방금 읽은 설정과 같은 값을 보게 한다.
+                self.companies.insert(p.company.clone(), p.settings.clone());
                 self.processed = Some(p);
                 self.update_status();
                 self.warn_review();
@@ -425,7 +431,7 @@ impl VatTab {
                         picked.clone()
                     })
                     .show_ui(ui, |ui| {
-                        for c in &self.companies {
+                        for c in self.companies.keys() {
                             ui.selectable_value(&mut picked, c.clone(), c);
                         }
                     });
@@ -681,7 +687,7 @@ impl VatTab {
                 Ok(settings) => {
                     let saved = match &form.editing {
                         Some(old) => self.store.replace(old, &settings),
-                        None if self.companies.contains(&settings.name) => {
+                        None if self.companies.contains_key(&settings.name) => {
                             Err(format!("같은 이름의 업체 설정이 이미 있습니다. 업체명={}", settings.name))
                         }
                         None => self.store.save(&settings),
