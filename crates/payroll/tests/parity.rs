@@ -525,68 +525,117 @@ fn deferred_business() -> payroll::Sheet {
     )
 }
 
-#[test]
-fn business_income_paid_later_is_laid_out_by_attribution_month() {
+/// `full` 원천의 사업소득을 바꾼 장부
+fn with_business(business: payroll::Sheet) -> payroll::Ledger {
     let mut sources: Vec<_> = inputs(&fixtures().join("full"))
         .iter()
         .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with("사업소득"))
         .map(|p| payroll::Sheet::read(p).unwrap())
         .collect();
-    sources.push(deferred_business());
-    let mut l = payroll::Ledger::build(&sources).unwrap();
-    // 집계 값(v)은 지급월 기준 그대로(다음 해 1월 지급분 제외)이고, 귀속월 기준 값은 따로 둔다.
-    assert_eq!(l.v[1][18], Some(1_000_000));
-    assert_eq!(l.v[6][18], Some(2_500_000));
-    assert_eq!(l.annual(18), 4_200_000);
-    let a = l.attributed[0].as_ref().unwrap();
-    assert_eq!((a.moved.len(), a.v[0][1], a.v[5][1], a.v[6][1]), (4, Some(1_000_000), Some(2_000_000), Some(500_000)));
-    assert_eq!(a.v[12][1], Some(800_000));
+    sources.push(business);
+    payroll::Ledger::build(&sources).unwrap()
+}
+
+#[test]
+fn business_income_is_counted_by_attribution_month_with_halves_cut_at_the_filing() {
+    // 전년 12월 귀속·1월 지급, 5월 귀속·6월 지급, 6월 귀속·6월 지급, 11월 귀속·12월 지급, 12월 귀속·다음 해 1월 지급:
+    // 상반기 신고(지급 1~6월)는 귀속 12~6월, 하반기 신고(지급 7~12월)는 귀속 7~11월이다.
+    let mut l = with_business(deferred_business());
+    // 표의 값은 귀속월 기준이다(0행은 전년도 이전 귀속분).
+    let amount = |m: usize| l.v[m][18];
+    assert_eq!(
+        (amount(0), amount(1), amount(5), amount(6), amount(11), amount(12)),
+        (Some(1_000_000), Some(0), Some(2_000_000), Some(500_000), Some(700_000), Some(800_000))
+    );
     assert!(l.notes.iter().any(|n| n.contains("귀속년월이 2025년인 다음 해 1월 지급분 1건은")), "{:?}", l.notes);
-    assert!(l.attributed[1].is_none(), "기타소득은 귀속과 지급이 같다");
+    assert!(l.paid_later[1].is_none(), "기타소득은 귀속과 지급이 같다");
 
     let bytes = payroll::workbook_bytes(&l).unwrap();
     let c = cells(&bytes, SHEET);
-    // 일용직(M~P)은 급여와 같은 1~6월 배치라 월 열이 없고, 사업소득 앞(Q)에 귀속월, 기타소득 앞(V)에 지급월 이름
+    // 사업소득 앞(Q)에 월 열: 4행 전년도, 1~6, 계, 7~11, 계, 12, 총계. 기타소득 앞(V)은 양식 배치.
     assert_eq!(value(&c, "M5"), "일용직");
     let q: Vec<String> = (4..=21).filter(|&r| r != 6).map(|r| value(&c, &format!("Q{r}"))).collect();
-    let want = ["12", "월", "1", "2", "3", "4", "5", "계", "6", "7", "8", "9", "10", "11", "계", "12", "총계"];
+    let want = ["12", "월", "1", "2", "3", "4", "5", "6", "계", "7", "8", "9", "10", "11", "계", "12", "총계"];
     assert_eq!(q, want);
-    assert_eq!(value(&c, "R5"), "사업소득");
     let v: Vec<String> = (7..=21).map(|r| value(&c, &format!("V{r}"))).collect();
     let want = ["1", "2", "3", "4", "5", "6", "계", "7", "8", "9", "10", "11", "12", "계", "총계"];
     assert_eq!(v, want);
-    assert_eq!(value(&c, "W5"), "기타소득");
-    // 4행 전년도 귀속분(계·총계 제외), 11행 5월, 13행 6월, 18행 11월
-    assert_eq!((value(&c, "R4"), value(&c, "S4"), value(&c, "T4")), ("1".into(), "1000000".into(), "30000".into()));
-    assert_eq!(value(&c, "S11"), "2000000");
-    assert_eq!(value(&c, "S13"), "500000");
-    assert_eq!(value(&c, "S18"), "700000");
-    assert_eq!(c["S12"].0, "IF(COUNT(S7:S11)=5,SUM(S7:S11),\"\")");
-    assert_eq!(value(&c, "S12"), "2000000");
-    assert_eq!(value(&c, "S19"), "1200000");
-    assert_eq!(value(&c, "S20"), "800000");
-    assert_eq!(c["S21"].0, "IF(COUNT(S12,S19,S20)=3,SUM(S12,S19,S20),\"\")");
+    assert_eq!(value(&c, "A4"), "12", "4행 이름은 A열이 맡는다");
+    // 4행 전년도 귀속분(계·총계 제외), 상반기 계(13행)는 1~6월, 하반기 계(19행)는 7~11월, 20행 12월
+    assert_eq!((value(&c, "R4"), value(&c, "S4")), ("1".into(), "1000000".into()));
+    assert_eq!(
+        (value(&c, "S11"), value(&c, "S12"), value(&c, "S18")),
+        ("2000000".into(), "500000".into(), "700000".into())
+    );
+    assert_eq!(c["S13"].0, "IF(COUNT(S7:S12)=6,SUM(S7:S12),\"\")");
+    assert_eq!(value(&c, "S13"), "2500000");
+    assert_eq!(c["S19"].0, "IF(COUNT(S14:S18)=5,SUM(S14:S18),\"\")");
+    assert_eq!((value(&c, "S19"), value(&c, "S20")), ("700000".into(), "800000".into()));
+    assert_eq!(c["S21"].0, "IF(COUNT(S13,S19,S20)=3,SUM(S13,S19,S20),\"\")");
     assert_eq!(value(&c, "S21"), "4000000");
-    // 기타소득은 지급월 배치(13행 계)
     assert_eq!(c["X13"].0, "IF(COUNT(X7:X12)=6,SUM(X7:X12),\"\")");
     let sheet = part(&bytes, SHEET);
     assert!(sheet.contains(r#"<mergeCell ref="Q5:Q6" />"#));
     assert!(sheet.contains(r#"<mergeCell ref="V5:V6" />"#));
-    assert!(sheet.contains(r#"<dimension ref="A1:Z27" />"#));
-    // 두 번째 쪽 첫 묶음(일용직)은 급여와 같은 배치라 A열을 되풀이한다.
     assert!(part(&bytes, "xl/workbook.xml").contains("Print_Titles"));
     let guide = payroll::guide_lines(&l);
+    let line = |key: &str, text: &str| guide.iter().any(|(k, v)| k == key && v.contains(text));
+    assert!(line("사업소득 귀속월", "4건"), "{guide:?}");
+    assert!(line("사업소득 귀속월", "R~U열"), "{guide:?}");
+    assert!(line("사업소득 귀속월", "상반기 신고는 4행과 13행, 하반기 신고는 19행"), "{guide:?}");
+    assert!(line("사업소득 귀속월", "다음 해 1월 지급분 1건"), "{guide:?}");
+    assert!(!guide.iter().any(|(k, v)| k == payroll::CHECK_KEY && v.contains("반기가 다릅니다")), "{guide:?}");
+    assert!(line("월 열", "Q열은 사업소득(4행 전년도, 1~6, 계, 7~11, 계, 12, 총계)"), "{guide:?}");
+
+    // 6월 귀속분을 7월에 줬으면 상반기 신고는 귀속 12~5월: 1~5, 계, 6~11, 계, 12
+    let mut later = deferred_business();
+    let date = later.need(1, "지급년월일").unwrap();
+    set_cell(&mut later, 4, date, "2024-07-10");
+    let c = cells(&payroll::workbook_bytes(&with_business(later)).unwrap(), SHEET);
+    assert_eq!((value(&c, "Q12"), value(&c, "Q13")), ("계".into(), "6".into()));
+    assert_eq!(
+        (value(&c, "S12"), value(&c, "S13"), value(&c, "S19")),
+        ("2000000".into(), "500000".into(), "1200000".into())
+    );
+
+    // 한 귀속월(6월)을 두 신고에 나눠 줬으면 더 많이 준 쪽으로 끊고(같으면 익월지급 쪽: 1~5월),
+    // 놓인 계와 지급 반기가 다른 건을 알린다.
+    let mut split = deferred_business();
+    let attributed = split.need(1, "귀속년월").unwrap();
+    set_cell(&mut split, 5, attributed, "2024-06");
+    set_cell(&mut split, 5, date, "2024-07-10");
+    let split = with_business(split);
+    assert_eq!(split.paid_later[0].as_ref().unwrap().halves, payroll::Halves::NEXT_MONTH);
+    let guide = payroll::guide_lines(&split);
+    let crossing: Vec<&String> = guide
+        .iter()
+        .filter(|(k, v)| k == payroll::CHECK_KEY && v.contains("반기가 다릅니다"))
+        .map(|(_, v)| v)
+        .collect();
+    assert_eq!(crossing.len(), 1, "{guide:?}");
+    assert!(crossing[0].contains("2024-06 귀속·2024-06-30 지급(500,000원)"), "{crossing:?}");
+
+    // 월별 신고는 무조건 귀속월 1~12(7~18행, 19행 총계). 전년도 이전 귀속분은 넣지 않고 알린다.
+    l.semiannual = false;
+    let bytes = payroll::workbook_bytes(&l).unwrap();
+    let c = cells(&bytes, SHEET);
+    assert_eq!(value(&c, "Q5"), "사업소득");
+    assert!(!c.contains_key("R4") && !c.contains_key("A4"), "월별 표에는 4행이 없다");
+    assert_eq!((value(&c, "R7"), value(&c, "R11"), value(&c, "R12")), ("0".into(), "2000000".into(), "500000".into()));
+    assert_eq!(
+        (value(&c, "R17"), value(&c, "R18"), value(&c, "R19")),
+        ("700000".into(), "800000".into(), "4000000".into())
+    );
+    let guide = payroll::guide_lines(&l);
     assert!(
-        guide.iter().any(|(k, v)| k == "사업소득 귀속월"
-            && v.contains("4건")
-            && v.contains("R~U열")
-            && v.contains("다음 해 1월 지급분 1건")),
+        guide
+            .iter()
+            .any(|(k, v)| k == payroll::CHECK_KEY && v.contains("사업소득의 전년도 이전 귀속분(1명, 1,000,000원)")),
         "{guide:?}"
     );
-    assert!(guide.iter().any(|(k, v)| k == "확인 사항" && v.contains("2024-06 귀속·2024-06-30 지급")), "{guide:?}");
-    assert!(guide.iter().any(|(k, v)| k == "기타소득" && v.starts_with("W열 인원")), "{guide:?}");
+    assert!(!guide.iter().any(|(k, _)| k == "사업소득 귀속월"), "{guide:?}");
 
-    // 다음 해 2월 지급분은 받지 않는다.
+    // 다음 해 2월 이후 지급분은 받지 않는다.
     let mut late = deferred_business();
     late.rows.insert(
         10,
@@ -598,48 +647,14 @@ fn business_income_paid_later_is_laid_out_by_attribution_month() {
             (7, "100".into()),
         ],
     );
-    let mut bad = sources.clone();
-    *bad.last_mut().unwrap() = late;
-    let err = payroll::Ledger::build(&bad).unwrap_err();
+    let mut sources: Vec<_> = inputs(&fixtures().join("full"))
+        .iter()
+        .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with("사업소득"))
+        .map(|p| payroll::Sheet::read(p).unwrap())
+        .collect();
+    sources.push(late);
+    let err = payroll::Ledger::build(&sources).unwrap_err();
     assert!(err.contains("지급연도가 섞여 있습니다"), "{err}");
-
-    // 월별 신고도 표는 귀속월 기준이다(원천징수이행상황신고서만 지급월 기준): 4행 전년도 귀속분,
-    // 7~18행 귀속 1~12월, 19행 총계. 모든 묶음의 행이 1~12월이라 월 열은 없다.
-    l.semiannual = false;
-    let c = cells(&payroll::workbook_bytes(&l).unwrap(), SHEET);
-    assert_eq!(value(&c, "Q5"), "사업소득");
-    assert_eq!(value(&c, "A4"), "12");
-    assert_eq!((value(&c, "Q4"), value(&c, "R4")), ("1".into(), "1000000".into()));
-    assert_eq!(value(&c, "R7"), "0");
-    assert_eq!(value(&c, "R11"), "2000000");
-    assert_eq!(value(&c, "R12"), "500000");
-    assert_eq!(value(&c, "R17"), "700000");
-    assert_eq!(value(&c, "R18"), "800000");
-    assert_eq!(c["R19"].0, "IF(COUNT(R7:R18)=12,SUM(R7:R18),\"\")");
-    assert_eq!(value(&c, "R19"), "4000000");
-    let guide = payroll::guide_lines(&l);
-    assert!(
-        guide.iter().any(|(k, v)| k == "사업소득 귀속월"
-            && v.contains("Q~T열")
-            && v.contains("7~18행 1~12월")
-            && v.contains("18행")),
-        "{guide:?}"
-    );
-    // 원천징수이행상황신고서(지급월 기준)에 옮길 값: 지급월 값이 표의 그 달(귀속월)과 다른 달만 적는다.
-    let report = |m: u32| {
-        let head = format!("{m}월 원천징수이행상황신고서");
-        guide.iter().find(|(k, v)| k == payroll::CHECK_KEY && v.starts_with(&head)).map(|(_, v)| v.clone())
-    };
-    let june = report(6).expect("6월은 지급 2,500,000 · 귀속 500,000");
-    assert!(june.contains("사업소득 2명, 지급액 2,500,000원, 소득세 75,000원, 지방소득세 7,500원"), "{june}");
-    assert!(june.contains("12행"), "{june}");
-    assert!(report(5).expect("5월은 지급 없음 · 귀속 2,000,000").contains("지급액 0원"));
-    for m in [1, 11, 12] {
-        assert!(report(m).is_some(), "{m}월: {guide:?}");
-    }
-    for m in [2, 3, 4, 7] {
-        assert!(report(m).is_none(), "{m}월은 지급월과 귀속월 값이 같다: {guide:?}");
-    }
 }
 
 /// 표의 한 칸을 바꾼다(가짜 자료 변형용).

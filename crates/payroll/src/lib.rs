@@ -12,7 +12,7 @@ pub mod review;
 pub mod source;
 pub mod xml;
 
-pub use ledger::{Exit, LABELS, Ledger};
+pub use ledger::{Exit, Halves, LABELS, Ledger, Moved, PaidLater};
 pub use output::{CHECK_KEY, REVIEW_KEY, guide_lines, prior_december_missing, save, workbook_bytes};
 pub use review::{Employee, EmployeeMonth, Flag};
 pub use source::{BUSINESS, DAILY, EXITS, MONTHLY, OTHER, RETIREMENT, Sheet, TYPES, num, num_opt};

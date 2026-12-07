@@ -59,28 +59,46 @@ pub struct Exit {
     pub retirement: Option<[i64; 3]>,
 }
 
-/// 사업소득·기타소득을 귀속월로 다시 모은 값. 귀속년월과 지급월이 다른 건이 있을 때만 만든다.
-/// 결과 표에서 그 소득을 귀속월 기준 행에 놓는 데 쓴다(원천징수이행상황신고서만 지급월 기준).
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Attributed {
-    /// [행][인원·지급액·소득세·지방세]. 0행은 전년도 이전 귀속분(결과의 맨 위 줄), 1~12행은 그해 귀속월.
-    pub v: [[Option<i64>; 4]; 13],
-    /// 귀속년월과 지급월이 다른 건. 원천징수이행상황신고서(지급월 기준)와 대조할 때 옮겨 볼 건이다.
-    pub moved: Vec<Moved>,
-    /// 반기 신고에서 지급 반기와 놓인 행의 반기가 다른 건(귀속과 지급이 같은 6월분도 6~11월 묶음에 놓여 들어간다)
-    pub crossing: Vec<Moved>,
+/// 반기 신고 표에서 한 소득의 계 경계(각 계의 마지막 귀속월). 원천징수이행상황신고는 반기마다 지급 1~6월분과
+/// 지급 7~12월분을 내므로, 귀속월로 놓은 표에서 상반기 계는 1~5월(익월지급) 또는 1~6월(당월지급)이고 하반기 계는
+/// 그 다음 달부터 11월 또는 12월까지다. 11월에서 끝나면 12월(다음 해 1월 지급)은 계 뒤에 따로 둔다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Halves {
+    pub first: usize,
+    pub second: usize,
 }
 
-/// 귀속 행의 반기: 0행·1~5월은 상반기 지급(1), 6~11월은 하반기 지급(2), 12월은 다음 해 지급(3)
-fn attributed_half(row: usize) -> u8 {
-    match row {
-        0..=5 => 1,
-        6..=11 => 2,
-        _ => 3,
+impl Halves {
+    /// 귀속월 = 지급월: 1~6, 계, 7~12, 계
+    pub const SAME_MONTH: Halves = Halves { first: 6, second: 12 };
+    /// 다음 달 지급: 1~5, 계, 6~11, 계, 12
+    pub const NEXT_MONTH: Halves = Halves { first: 5, second: 11 };
+
+    /// 귀속월(0은 전년도 이전 귀속분)이 들어가는 신고: 1 상반기, 2 하반기, 3 다음 해 상반기
+    pub fn half(self, month: usize) -> u8 {
+        if month <= self.first {
+            1
+        } else if month <= self.second {
+            2
+        } else {
+            3
+        }
     }
 }
 
-/// 귀속월 배치에서 따로 알리는 한 건(귀속년월, 지급일, 지급액)
+/// 귀속년월과 지급월이 다른 건이 있는 사업·기타소득(표는 늘 귀속월 기준이고, 반기 계의 경계를 지급일로 정한다)
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaidLater {
+    pub halves: Halves,
+    /// 귀속년월과 지급월이 다른 건수
+    pub differing: usize,
+    /// 12월 귀속분을 다음 해 1월에 지급한 건수(자료를 1월~다음 해 1월 지급분으로 내려받았을 때)
+    pub next_january: usize,
+    /// 지급 반기와 놓인 계가 다른 건(한 귀속월이 두 반기로 나뉘어 지급된 경우 등)
+    pub crossing: Vec<Moved>,
+}
+
+/// 사업·기타소득 한 건(귀속년월, 지급일, 지급액)
 #[derive(Debug, Clone, PartialEq)]
 pub struct Moved {
     /// 귀속년월
@@ -91,6 +109,17 @@ pub struct Moved {
     pub amount: i64,
 }
 
+/// 반기 계의 경계를 지급일로 정한다. 경계 달(6월·12월) 귀속분을 그 반기 안에 준 건이 다음 신고로 넘겨 준 건보다
+/// 많으면 그 달까지(1~6월·7~12월), 아니면 그 전 달까지(1~5월·6~11월)다. 같거나 없으면 익월지급으로 본다(이 소득엔
+/// 귀속과 지급이 다른 건이 있다). 한 귀속월을 두 신고에 나눠 줬으면 적은 쪽이 확인할 건(`crossing`)이 된다.
+fn halves_of(items: &[(usize, u8, Moved)]) -> Halves {
+    let end = |month: usize, here: u8| {
+        let count = |half: u8| items.iter().filter(|(ar, h, _)| *ar == month && *h == half).count();
+        if count(here) > count(here + 1) { month } else { month - 1 }
+    };
+    Halves { first: end(6, 1), second: end(12, 2) }
+}
+
 /// 같은 사원코드인지(앞의 0은 보지 않는다)
 fn same_code(a: &str, b: &str) -> bool {
     a == b || (!a.is_empty() && a.trim_start_matches('0') == b.trim_start_matches('0'))
@@ -98,7 +127,8 @@ fn same_code(a: &str, b: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ledger {
-    /// [월][열]. 0열은 쓰지 않는다. 0행은 전년도 12월(귀속) 급여대장(익월지급용, 넣었을 때만).
+    /// [월][열]. 0열은 쓰지 않는다. 0행은 전년도 12월(귀속) 급여대장(익월지급용, 넣었을 때만)과 사업·기타소득의
+    /// 전년도 이전 귀속분(있을 때만). 사업·기타소득도 귀속월 기준이다.
     pub v: Grid,
     /// `EXTRA_KEYS` 순서의 단일 칸 값
     pub extra: Vec<(&'static str, Option<i64>)>,
@@ -125,8 +155,8 @@ pub struct Ledger {
     pub has_daily: bool,
     pub has_business: bool,
     pub has_other: bool,
-    /// 사업소득(0)·기타소득(1)의 귀속월 기준 값. 귀속과 지급이 다른 건이 있을 때만 있다.
-    pub attributed: [Option<Attributed>; 2],
+    /// 사업소득(0)·기타소득(1)에 귀속년월과 지급월이 다른 건이 있을 때 그 반기 계 경계와 확인할 건
+    pub paid_later: [Option<PaidLater>; 2],
     /// [월][소득세·지방세] 급여대장의 월 세목 합계(퇴사분 포함)
     pub net: [[Option<i64>; 2]; 13],
     /// 급여대장에 나온 사원(처음 나온 순서)
@@ -215,7 +245,7 @@ impl Ledger {
             has_daily: false,
             has_business: false,
             has_other: false,
-            attributed: [None, None],
+            paid_later: [None, None],
             net: [[None; 2]; 13],
             employees: Vec::new(),
         }
@@ -696,8 +726,6 @@ impl Ledger {
         let local = s.need(1, "지방소득세")?;
         let attribution = s.header(1, "귀속년월");
         let dest = if other { 21 } else { 17 };
-        let mut attributed = Attributed::default();
-        let mut attributed_people: HashSet<String> = HashSet::new();
         for m in 1..=12 {
             for c in dest..dest + 4 {
                 self.v[m][c] = Some(0);
@@ -705,9 +733,11 @@ impl Ledger {
         }
         let mut people: HashSet<String> = HashSet::new();
         let mut total_row = 0u32;
-        // 다음 해 1월 지급분의 [지급액, 소득세, 지방세]. 지급월 기준 값에는 넣지 않지만 연간소득계에는 들어 있다.
-        let mut later = [0i64; 3];
+        // 모든 행의 [지급액, 소득세, 지방세](연간소득계 검산용)
+        let mut all = [0i64; 3];
         let mut skipped = 0i64;
+        // 이 해 귀속분: (귀속월(0은 전년도 이전), 지급 반기(1 상반기, 2 하반기, 3 다음 해 1월), 건)
+        let mut items: Vec<(usize, u8, Moved)> = Vec::new();
         for row in s.rows_after(1) {
             let category = s.at(row, id);
             if s.at(row, name).is_empty() && ["연간소득계", "소액징수계", "소액제외계"].contains(&category)
@@ -723,24 +753,13 @@ impl Ledger {
             if day.year() != self.year && !next_january {
                 return Err(s.err(row, "지급연도가 섞여 있습니다. 한 연도씩 내보내세요."));
             }
-            let m = day.month() as usize;
             let key = self.person_key(s, row, id, name)?;
             let g = s.money(row, gross, true)?;
             let t = s.money(row, tax, false)?;
             let l = s.money(row, local, false)?;
-            if next_january {
-                for (sum, x) in later.iter_mut().zip([g, t, l]) {
-                    *sum = sum.checked_add(x).ok_or("금액 합계가 너무 큽니다.")?;
-                }
-            } else {
-                if people.insert(format!("{m}/{key}")) {
-                    self.add(m, dest, 1)?;
-                }
-                self.add(m, dest + 1, g)?;
-                self.add(m, dest + 2, t)?;
-                self.add(m, dest + 3, l)?;
+            for (sum, x) in all.iter_mut().zip([g, t, l]) {
+                *sum = sum.checked_add(x).ok_or("금액 합계가 너무 큽니다.")?;
             }
-            // 귀속월 기준 값도 함께 모은다(귀속과 지급이 다른 건이 있을 때 결과 표에 쓴다).
             let raw = if attribution > 0 { s.at(row, attribution) } else { "" };
             let (ay, am) = match parse_year_month(raw, s.date1904) {
                 Some(ym) => ym,
@@ -765,47 +784,43 @@ impl Ledger {
                 skipped += 1;
                 continue;
             }
+            // 표는 귀속월 기준이다. 0행은 전년도 이전 귀속분(반기 신고 표의 맨 위 줄).
             let ar = if ay == self.year { am as usize } else { 0 };
-            let item = Moved { year: ay, month: am, paid: day, amount: g };
-            let paid_half = if next_january {
+            if people.insert(format!("{ar}/{key}")) {
+                self.add(ar, dest, 1)?;
+            }
+            self.add(ar, dest + 1, g)?;
+            self.add(ar, dest + 2, t)?;
+            self.add(ar, dest + 3, l)?;
+            let half = if next_january {
                 3
-            } else if m <= 6 {
+            } else if day.month() <= 6 {
                 1
             } else {
                 2
             };
-            if attributed_half(ar) != paid_half {
-                attributed.crossing.push(item.clone());
-            }
-            if (ay, am) != (day.year(), day.month()) {
-                attributed.moved.push(item);
-            }
-            if attributed_people.insert(format!("{ar}/{key}")) {
-                attributed.v[ar][0] = Some(attributed.v[ar][0].unwrap_or(0) + 1);
-            }
-            for (i, x) in [g, t, l].into_iter().enumerate() {
-                let cur = attributed.v[ar][i + 1].unwrap_or(0);
-                attributed.v[ar][i + 1] = Some(cur.checked_add(x).ok_or("금액 합계가 너무 큽니다.")?);
-            }
+            items.push((ar, half, Moved { year: ay, month: am, paid: day, amount: g }));
         }
         if total_row != 0
-            && (self.annual(dest + 1) + later[0] != s.money(total_row, gross, false)?
-                || self.annual(dest + 2) + later[1] != s.money(total_row, tax, false)?
-                || self.annual(dest + 3) + later[2] != s.money(total_row, local, false)?)
+            && (all[0] != s.money(total_row, gross, false)?
+                || all[1] != s.money(total_row, tax, false)?
+                || all[2] != s.money(total_row, local, false)?)
         {
             return Err(s.err(total_row, "지급 상세와 연간소득계의 금액 또는 세액이 다릅니다."));
         }
-        if !attributed.moved.is_empty() {
-            for cell in attributed.v.iter_mut().flatten() {
-                cell.get_or_insert(0);
-            }
+        let differing = items.iter().filter(|(_, _, x)| (x.year, x.month) != (x.paid.year(), x.paid.month())).count();
+        if differing > 0 {
+            let halves = halves_of(&items);
+            let crossing =
+                items.iter().filter(|(ar, half, _)| halves.half(*ar) != *half).map(|(_, _, x)| x.clone()).collect();
             self.notes.push(format!(
                 "{}에 귀속년월과 지급월이 다른 건이 {}건 있습니다. 결과 표에서는 {}을 귀속월 기준으로 놓습니다(원천징수이행상황신고서는 지급월 기준).",
                 s.kind,
-                attributed.moved.len(),
+                differing,
                 if other { "기타소득" } else { "사업소득" }
             ));
-            self.attributed[usize::from(other)] = Some(attributed);
+            let next_january = items.iter().filter(|(_, half, _)| *half == 3).count();
+            self.paid_later[usize::from(other)] = Some(PaidLater { halves, differing, next_january, crossing });
         }
         if skipped > 0 {
             self.notes.push(format!(

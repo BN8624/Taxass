@@ -354,7 +354,7 @@ impl PayrollTab {
                     ui.radio_value(&mut self.deferred, false, "당월지급");
                     ui.add_enabled_ui(self.semiannual, |ui| {
                         ui.radio_value(&mut self.deferred, true, "익월지급")
-                            .on_disabled_hover_text("익월지급은 반기 신고에서만 집계합니다.");
+                            .on_disabled_hover_text("월별 신고는 지급 시기와 상관없이 급여대장의 귀속월로 집계합니다.");
                     });
                     ui.add_space(8.0);
                     let hint = if self.deferred {
