@@ -2,6 +2,8 @@
 //!
 //! - 반기 신고: 반기별 시트. 월별 내역(7~12, 14~19행), 반기 소계(13·20행), 총계(21행), 연말 조정(22~27행)
 //! - 월별 신고: 월별 시트. 반기 소계 없이 1~12월(7~18행), 총계(19행), 연말 조정(20~25행)
+//! - 표는 귀속월 기준이다(귀속과 지급이 다른 사업·기타소득과 익월지급 급여는 귀속월 행, 4행 전년도 귀속분).
+//!   원천징수이행상황신고서만 지급월 기준이라 대조할 건을 작성 안내에 적는다.
 //! - 표 아래 두 행을 비우고 중도퇴사자 목록(퇴사월·성명, 퇴직금·세액, 월계·반기 계)
 //! - 작성 안내 시트: 집계 기준과 확인 사항
 
@@ -10,6 +12,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::LazyLock;
 
+use chrono::Datelike;
 use regex::Regex;
 
 use crate::ledger::{Exit, Ledger};
@@ -63,8 +66,9 @@ struct Layout {
     /// 13~18행 6~11월, 19행 계, 20행 12월, 21행 총계. 일용직·사업·기타소득은 양식 그대로(지급월 1~6월·7~12월)
     /// 두고 그 앞에 월 열을 하나 넣는다(M열, 원래 M~X열은 N~Y열로 밀린다).
     deferred: bool,
-    /// 사업소득(Q~T열)을 귀속월 기준(급여 익월지급과 같은 행)으로 놓는지. 반기 신고에서 귀속년월과 지급월이
-    /// 다른 건이 있을 때다. 같으면 일용직처럼 1~6월·7~12월(지급월 = 귀속월) 그대로다.
+    /// 사업소득(Q~T열)을 귀속월 기준으로 놓는지. 귀속년월과 지급월이 다른 건이 있을 때다(같으면 지급월 =
+    /// 귀속월이라 일용직과 같은 배치). 반기 신고는 급여 익월지급과 같은 행, 월별 신고는 7~18행 1~12월이고
+    /// 둘 다 4행에 전년도 이전 귀속분을 둔다. 원천징수이행상황신고서만 지급월 기준이다.
     business: bool,
     /// 기타소득(U~X열)을 귀속월 기준으로 놓는지(사업소득과 따로 판단)
     other: bool,
@@ -80,12 +84,12 @@ impl Layout {
         Layout {
             semiannual: s,
             deferred: s && ledger.deferred,
-            business: s && ledger.attributed[0].is_some(),
-            other: s && ledger.attributed[1].is_some(),
+            business: ledger.attributed[0].is_some(),
+            other: ledger.attributed[1].is_some(),
         }
     }
 
-    /// 열(c)이 귀속월 기준 행 배치(4행 전년도, 1~5월, 계, 6~11월, 계, 12월, 총계)인지
+    /// 열(c)이 귀속월 기준 배치(4행 전년도, 반기 신고면 1~5월, 계, 6~11월, 계, 12월, 총계)인지
     fn by_attribution(self, c: usize) -> bool {
         match c {
             ..=SALARY_LAST_COL => self.deferred,
@@ -125,9 +129,10 @@ impl Layout {
         }
     }
 
-    /// 열(c)에 따라 월의 행. 귀속월 배치인 열(익월지급의 급여, 귀속과 지급이 다른 사업·기타소득)은 귀속월의 행이다.
+    /// 열(c)에 따라 월의 행. 반기 신고에서 귀속월 배치인 열(익월지급의 급여, 귀속과 지급이 다른 사업·기타소득)은
+    /// 1~5월, 계, 6~11월, 계, 12월의 행이다. 월별 신고는 어느 열이든 7~18행 1~12월이다.
     fn month_row_in(self, m: usize, c: usize) -> usize {
-        if self.by_attribution(c) { Self::deferred_month_row(m) } else { self.month_row(m) }
+        if self.semiannual && self.by_attribution(c) { Self::deferred_month_row(m) } else { self.month_row(m) }
     }
 
     /// 양식(반기별)의 행 번호를 이 시트의 행 번호로
@@ -380,6 +385,11 @@ impl Writer {
                 copy_style(&mut grid, c, 7, PRIOR_DECEMBER_ROW);
             }
         }
+        // 월별 신고는 월 열이 없어 A열이 4행의 이름을 맡는다(반기 신고는 월 열이나 익월지급 급여 열이 적는다).
+        if !layout.semiannual && (layout.business || layout.other) {
+            self.put(&mut grid, &format!("A{PRIOR_DECEMBER_ROW}"), Some(12), None);
+            copy_style(&mut grid, 1, 7, PRIOR_DECEMBER_ROW);
+        }
         for (key, value) in &ledger.extra {
             // 반기 신고서 금액(D13·D20)은 반기 신고에만 있다.
             let half_row: usize = key.trim_start_matches(|ch: char| ch.is_alphabetic()).parse().expect("셀 주소");
@@ -401,7 +411,7 @@ impl Writer {
         let total = r(21);
         for c in 2..=24 {
             let a = col(c);
-            if layout.by_attribution(c) {
+            if layout.semiannual && layout.by_attribution(c) {
                 self.deferred_sums(&mut grid, ledger, c, total);
             } else if layout.semiannual {
                 for end in [13usize, 20] {
@@ -880,24 +890,57 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
         };
         let name = GROUP_NAMES[g];
         let cols = format!("{}~{}", final_col(first, &month_columns), final_col(first + 3, &month_columns));
+        let rows = if layout.semiannual {
+            "4행 전년도 귀속분, 7~11행 1~5월, 12행 계(1~5월), 13~18행 6~11월, 19행 계(6~11월), 20행 12월, 21행 총계(귀속 1~12월). 4행은 계·총계에 넣지 않으며 인원은 귀속월별로 셉니다. 원천징수이행상황신고(지급 기준)는 상반기 4행과 12행, 하반기 19행을 더해 봅니다."
+        } else {
+            "4행 전년도 귀속분, 7~18행 1~12월, 19행 총계(귀속 1~12월). 4행은 총계에 넣지 않으며 인원은 귀속월별로 셉니다. 원천징수이행상황신고서(지급월 기준)에 옮길 값이 표와 다른 달은 확인 사항에 적었습니다."
+        };
+        let december = layout.month_row_in(12, first);
+        let next_january = a.moved.iter().filter(|x| x.paid.year() > ledger.year).count();
         line(
             &format!("{name} 귀속월"),
             format!(
-                "귀속년월과 지급월이 다른 건이 {}건 있어 {name}({cols}열)은 귀속월 기준입니다: 4행 전년도 귀속분, 7~11행 1~5월, 12행 계(1~5월), 13~18행 6~11월, 19행 계(6~11월), 20행 12월, 21행 총계(귀속 1~12월). 4행은 계·총계에 넣지 않으며 인원은 귀속월별로 셉니다. 원천징수이행상황신고(지급 기준)는 상반기 4행과 12행, 하반기 19행을 더해 봅니다. {}",
-                a.differing,
-                if a.next_january > 0 {
-                    format!("다음 해 1월 지급분 {}건은 귀속월 행(12월 귀속이면 20행)에 넣었습니다.", a.next_january)
+                "귀속년월과 지급월이 다른 건이 {}건 있어 {name}({cols}열)은 귀속월 기준입니다: {rows} {}",
+                a.moved.len(),
+                if next_january > 0 {
+                    format!("다음 해 1월 지급분 {next_january}건은 귀속월 행(12월 귀속이면 {december}행)에 넣었습니다.")
                 } else {
-                    "자료에 다음 해 1월 지급분이 없습니다. 12월 귀속분을 다음 해 1월에 지급했다면 1월~다음 해 1월 지급분으로 내려받아야 20행(12월)에 들어갑니다.".to_string()
+                    format!(
+                        "자료에 다음 해 1월 지급분이 없습니다. 12월 귀속분을 다음 해 1월에 지급했다면 1월~다음 해 1월 지급분으로 내려받아야 {december}행(12월)에 들어갑니다."
+                    )
                 }
             ),
         );
-        for (attributed, paid, amount) in &a.crossing {
+        if layout.semiannual {
+            for x in &a.crossing {
+                line(
+                    CHECK_KEY,
+                    format!(
+                        "{name} {}-{:02} 귀속·{} 지급({}원)은 지급 반기와 놓인 행(귀속월)의 반기가 다릅니다. 반기 신고서와 대조할 때 옮겨서 보세요.",
+                        x.year,
+                        x.month,
+                        x.paid,
+                        num(x.amount)
+                    ),
+                );
+            }
+            continue;
+        }
+        // 월별 신고: 표의 그 달(귀속월)과 지급월 값이 다른 달은 신고서에 옮길 지급월 값을 적는다.
+        for m in 1..=12 {
+            let paid: Vec<i64> = (first..first + 4).map(|c| ledger.v[m][c].unwrap_or(0)).collect();
+            if paid.iter().zip(&a.v[m]).all(|(p, x)| *p == x.unwrap_or(0)) {
+                continue;
+            }
             line(
                 CHECK_KEY,
                 format!(
-                    "{name} {attributed} 귀속·{paid} 지급({}원)은 지급 반기와 놓인 행(귀속월)의 반기가 다릅니다. 반기 신고서와 대조할 때 옮겨서 보세요.",
-                    num(*amount)
+                    "{m}월 원천징수이행상황신고서(지급월 기준)는 {name} {}명, 지급액 {}원, 소득세 {}원, 지방소득세 {}원입니다. 표의 {}행은 귀속 {m}월분입니다.",
+                    paid[0],
+                    num(paid[1]),
+                    num(paid[2]),
+                    num(paid[3]),
+                    layout.month_row(m)
                 ),
             );
         }

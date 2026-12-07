@@ -60,17 +60,15 @@ pub struct Exit {
 }
 
 /// 사업소득·기타소득을 귀속월로 다시 모은 값. 귀속년월과 지급월이 다른 건이 있을 때만 만든다.
-/// 반기 신고 결과에서 그 소득을 급여 익월지급과 같은 행 배치(귀속월 기준)로 놓는 데 쓴다.
+/// 결과 표에서 그 소득을 귀속월 기준 행에 놓는 데 쓴다(원천징수이행상황신고서만 지급월 기준).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Attributed {
     /// [행][인원·지급액·소득세·지방세]. 0행은 전년도 이전 귀속분(결과의 맨 위 줄), 1~12행은 그해 귀속월.
     pub v: [[Option<i64>; 4]; 13],
-    /// 귀속년월과 지급월이 다른 건수
-    pub differing: i64,
-    /// 지급 반기와 놓인 행의 반기가 다른 건(귀속년월, 지급일, 지급액)
-    pub crossing: Vec<(String, String, i64)>,
-    /// 다음 해 1월에 지급한 건수(자료를 1월~다음 해 1월 지급분으로 내려받았을 때)
-    pub next_january: i64,
+    /// 귀속년월과 지급월이 다른 건. 원천징수이행상황신고서(지급월 기준)와 대조할 때 옮겨 볼 건이다.
+    pub moved: Vec<Moved>,
+    /// 반기 신고에서 지급 반기와 놓인 행의 반기가 다른 건(귀속과 지급이 같은 6월분도 6~11월 묶음에 놓여 들어간다)
+    pub crossing: Vec<Moved>,
 }
 
 /// 귀속 행의 반기: 0행·1~5월은 상반기 지급(1), 6~11월은 하반기 지급(2), 12월은 다음 해 지급(3)
@@ -80,6 +78,17 @@ fn attributed_half(row: usize) -> u8 {
         6..=11 => 2,
         _ => 3,
     }
+}
+
+/// 귀속월 배치에서 따로 알리는 한 건(귀속년월, 지급일, 지급액)
+#[derive(Debug, Clone, PartialEq)]
+pub struct Moved {
+    /// 귀속년월
+    pub year: i32,
+    pub month: u32,
+    pub paid: NaiveDate,
+    /// 지급액
+    pub amount: i64,
 }
 
 /// 같은 사원코드인지(앞의 0은 보지 않는다)
@@ -731,7 +740,7 @@ impl Ledger {
                 self.add(m, dest + 2, t)?;
                 self.add(m, dest + 3, l)?;
             }
-            // 귀속월 기준 값도 함께 모은다(반기 신고에서 귀속과 지급이 다른 건이 있을 때 쓴다).
+            // 귀속월 기준 값도 함께 모은다(귀속과 지급이 다른 건이 있을 때 결과 표에 쓴다).
             let raw = if attribution > 0 { s.at(row, attribution) } else { "" };
             let (ay, am) = match parse_year_month(raw, s.date1904) {
                 Some(ym) => ym,
@@ -746,9 +755,6 @@ impl Ledger {
             if (ay, am) > (day.year(), day.month()) {
                 return Err(s.err(row, "귀속년월이 지급일보다 늦습니다."));
             }
-            if (ay, am) != (day.year(), day.month()) {
-                attributed.differing += 1;
-            }
             if other {
                 self.other_records += 1;
             } else {
@@ -759,17 +765,8 @@ impl Ledger {
                 skipped += 1;
                 continue;
             }
-            if next_january {
-                attributed.next_january += 1;
-            }
             let ar = if ay == self.year { am as usize } else { 0 };
-            if attributed_people.insert(format!("{ar}/{key}")) {
-                attributed.v[ar][0] = Some(attributed.v[ar][0].unwrap_or(0) + 1);
-            }
-            for (i, x) in [g, t, l].into_iter().enumerate() {
-                let cur = attributed.v[ar][i + 1].unwrap_or(0);
-                attributed.v[ar][i + 1] = Some(cur.checked_add(x).ok_or("금액 합계가 너무 큽니다.")?);
-            }
+            let item = Moved { year: ay, month: am, paid: day, amount: g };
             let paid_half = if next_january {
                 3
             } else if m <= 6 {
@@ -778,7 +775,17 @@ impl Ledger {
                 2
             };
             if attributed_half(ar) != paid_half {
-                attributed.crossing.push((format!("{ay}-{am:02}"), day.to_string(), g));
+                attributed.crossing.push(item.clone());
+            }
+            if (ay, am) != (day.year(), day.month()) {
+                attributed.moved.push(item);
+            }
+            if attributed_people.insert(format!("{ar}/{key}")) {
+                attributed.v[ar][0] = Some(attributed.v[ar][0].unwrap_or(0) + 1);
+            }
+            for (i, x) in [g, t, l].into_iter().enumerate() {
+                let cur = attributed.v[ar][i + 1].unwrap_or(0);
+                attributed.v[ar][i + 1] = Some(cur.checked_add(x).ok_or("금액 합계가 너무 큽니다.")?);
             }
         }
         if total_row != 0
@@ -788,14 +795,14 @@ impl Ledger {
         {
             return Err(s.err(total_row, "지급 상세와 연간소득계의 금액 또는 세액이 다릅니다."));
         }
-        if attributed.differing > 0 {
+        if !attributed.moved.is_empty() {
             for cell in attributed.v.iter_mut().flatten() {
                 cell.get_or_insert(0);
             }
             self.notes.push(format!(
-                "{}에 귀속년월과 지급월이 다른 건이 {}건 있습니다. 반기 신고 결과에서는 {}을 귀속월 기준(급여 익월지급과 같은 배치)으로 놓습니다.",
+                "{}에 귀속년월과 지급월이 다른 건이 {}건 있습니다. 결과 표에서는 {}을 귀속월 기준으로 놓습니다(원천징수이행상황신고서는 지급월 기준).",
                 s.kind,
-                attributed.differing,
+                attributed.moved.len(),
                 if other { "기타소득" } else { "사업소득" }
             ));
             self.attributed[usize::from(other)] = Some(attributed);
