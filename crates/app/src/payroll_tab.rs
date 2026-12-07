@@ -245,11 +245,11 @@ impl PayrollTab {
             ledger.employer = employer.to_string();
         }
         let ledger = &ledger;
-        let year = if ledger.year == 0 { "급여소득".to_string() } else { ledger.year.to_string() };
+        let year = ledger.year;
         let name = if ledger.employer.is_empty() {
             format!("최종결과물_{year}.xlsx")
         } else {
-            format!("{}_최종결과물_{year}.xlsx", ledger.employer)
+            format!("{}_최종결과물_{year}.xlsx", paths::file_name_part(&ledger.employer))
         };
         let mut dialog = rfd::FileDialog::new()
             .set_title("결과 엑셀 저장")

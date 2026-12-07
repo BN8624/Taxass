@@ -70,6 +70,11 @@ pub fn same_file(target: &Path, source: &Path) -> bool {
     }
 }
 
+/// 저장 창에 미리 넣을 파일 이름의 한 부분(업체명 등). Windows 파일 이름에 쓸 수 없는 글자는 `_`로 바꾼다.
+pub fn file_name_part(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() || r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect()
+}
+
 fn migrate_from_exe_folder(target: &Path) {
     if target.exists() {
         return;
@@ -100,5 +105,12 @@ mod tests {
         assert!(same_file(&dir.join("sub").join("..").join("원천.xlsx"), &source));
         assert!(!same_file(&dir.join("결과.xlsx"), &source));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn file_name_part_replaces_characters_windows_refuses() {
+        assert_eq!(file_name_part("(주)가나/다라:1"), "(주)가나_다라_1");
+        assert_eq!(file_name_part(r#"a\b*c?d"e<f>g|h"#), "a_b_c_d_e_f_g_h");
+        assert_eq!(file_name_part("가나 상사"), "가나 상사");
     }
 }
