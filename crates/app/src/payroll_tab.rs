@@ -14,6 +14,9 @@ use payroll::{LABELS, Ledger, Sheet, num_opt};
 use crate::employer_names::EmployerNames;
 use crate::{paths, style};
 
+/// 결과 엑셀 작성 안내의 (구분, 내용) 줄
+type GuideLines = Vec<(String, String)>;
+
 /// 미리보기에 보이는 급여 열(결과 양식의 열 번호). 사람이 판단할 부분은 급여뿐이고,
 /// 일용직·사업소득·기타소득은 원천 자료 그대로 결과 엑셀에 들어가므로 화면에 표로 띄우지 않는다.
 const PREVIEW_COLS: [usize; 10] = [2, 3, 5, 6, 7, 8, 9, 10, 11, 12];
@@ -38,8 +41,8 @@ pub struct PayrollTab {
     /// 업체명을 채운 급여대장 파일명의 사업장명(다른 업체 자료가 들어오면 다시 채운다)
     employer_source: Option<String>,
     employers: EmployerNames,
-    /// 요약 화면의 확인 사항(결과 엑셀 작성 안내와 같은 줄). 신고 주기·지급 시기를 바꾸면 다시 만든다.
-    checks: Option<((bool, bool), Vec<String>)>,
+    /// 요약 화면에 보일 결과 엑셀 작성 안내의 줄(확인 사항·확인할 사원). 신고 주기·지급 시기를 바꾸면 다시 만든다.
+    guide: Option<((bool, bool), GuideLines)>,
 }
 
 impl Default for PayrollTab {
@@ -55,7 +58,7 @@ impl Default for PayrollTab {
             employer: String::new(),
             employer_source: None,
             employers: EmployerNames::new(paths::payroll_employers_file()),
-            checks: None,
+            guide: None,
         }
     }
 }
@@ -154,7 +157,7 @@ impl PayrollTab {
 
     /// 상태 줄: 넣은 파일과 집계 결과에서 만든다(파일을 넣거나 뺄 때마다).
     fn update_status(&mut self) {
-        self.checks = None;
+        self.guide = None;
         let Some(l) = &self.ledger else {
             self.status = format!("{}개 선택됨. 남은 월별 급여대장을 추가하세요.", self.files.len());
             return;
@@ -455,12 +458,12 @@ impl PayrollTab {
     fn summary_ui(&mut self, ui: &mut egui::Ui) {
         let Some(ledger) = &self.ledger else { return };
         let key = (self.semiannual, self.deferred);
-        if self.checks.as_ref().is_none_or(|(k, _)| *k != key) {
-            let lines = payroll::guide_lines(&self.configured(ledger));
-            let checks = lines.into_iter().filter(|(k, _)| k == payroll::CHECK_KEY).map(|(_, v)| v).collect();
-            self.checks = Some((key, checks));
+        if self.guide.as_ref().is_none_or(|(k, _)| *k != key) {
+            self.guide = Some((key, payroll::guide_lines(&self.configured(ledger))));
         }
-        let checks = self.checks.as_ref().map(|(_, c)| c.as_slice()).unwrap_or_default();
+        let guide = self.guide.as_ref().map(|(_, g)| g.as_slice()).unwrap_or_default();
+        let lines = |key: &str| guide.iter().filter(move |(k, _)| k == key).map(|(_, v)| v).collect::<Vec<_>>();
+        let (checks, notes) = (lines(payroll::CHECK_KEY), lines(payroll::REVIEW_KEY));
         egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             egui::Grid::new("payroll-summary").striped(true).min_col_width(64.0).spacing([14.0, 6.0]).show(ui, |ui| {
                 ui.label(RichText::new("월").strong());
@@ -510,7 +513,6 @@ impl PayrollTab {
             }
 
             // 급여대장 실물과 대조할 사원(결과 엑셀 '작성 안내'에도 같은 내용이 들어간다)
-            let notes = ledger.review_notes();
             ui.add_space(12.0);
             if notes.is_empty() {
                 ui.label(RichText::new("급여대장만으로 판단하기 어려운 사원이 없습니다.").color(style::OK));

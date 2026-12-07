@@ -1026,7 +1026,7 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
         );
     }
     // 원본에 없는 줄: 급여대장 실물과 대조할 사원(맨 끝에 붙여 원본 줄의 위치는 그대로 둔다)
-    for note in ledger.review_notes() {
+    for note in ledger.review_notes([r22, r23]) {
         line(REVIEW_KEY, note);
     }
     lines

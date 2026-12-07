@@ -155,14 +155,10 @@ impl SettingsStore {
             return Ok(BTreeMap::new());
         }
         let text = std::fs::read_to_string(&self.path).map_err(|e| format!("업체 설정을 읽을 수 없습니다: {e}"))?;
-        let raw: Value = serde_json::from_str(&text).map_err(|e| format!("업체 설정 파일이 올바르지 않습니다: {e}"))?;
-        let mut out = BTreeMap::new();
-        if let Value::Object(m) = raw {
-            for (name, value) in m {
-                out.insert(name, CompanySettings::from_json(&value)?);
-            }
-        }
-        Ok(out)
+        // 최상위가 업체명 → 설정 객체가 아니면 오류다(빈 목록으로 보면 다음 저장 때 덮어쓴다).
+        let raw: Map<String, Value> =
+            serde_json::from_str(&text).map_err(|e| format!("업체 설정 파일이 올바르지 않습니다: {e}"))?;
+        raw.into_iter().map(|(name, value)| Ok((name, CompanySettings::from_json(&value)?))).collect()
     }
 
     pub fn save(&self, settings: &CompanySettings) -> Result<(), String> {
@@ -278,6 +274,19 @@ mod tests {
         let (added, skipped) = store.import(dir.join("b.json")).unwrap();
         assert_eq!((added, skipped), (vec!["라".to_string()], vec!["다".to_string()]));
         assert_eq!(store.get("다").unwrap().industry, "제조");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn file_that_is_not_an_object_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("vat-settings-shape-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("companies.json");
+        std::fs::write(&path, "[]").unwrap();
+        let store = SettingsStore::new(&path);
+        assert!(store.load_all().is_err());
+        assert!(store.save(&CompanySettings::basic("가", "기본").unwrap()).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[]");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

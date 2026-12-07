@@ -343,7 +343,7 @@ fn exit_list_with_month_and_half_totals_and_retirement_pay() {
     assert!(text.contains(r#"<c r="E33" s="4" />"#), "{}", &text[text.find(r#"r="E33""#).unwrap() - 5..][..60]);
 
     // 다르면 알린다: 목록에만 있는 사원, 급여대장에 없는 사원, 목록에 없는 퇴직소득
-    let notes = l.review_notes().join("\n");
+    let notes = l.review_notes([22, 23]).join("\n");
     assert!(notes.contains("101 가상일 · 중도퇴사자 목록에 있지만 급여대장으로는 퇴사로 보지 않아"), "{notes}");
     assert!(notes.contains("999 없는사람 · 중도퇴사자 목록에 있지만 급여대장에서 찾지 못했습니다"), "{notes}");
     assert!(notes.contains("888 모르는사람 · 퇴직소득 자료에 있지만 중도퇴사자 목록에 없어"), "{notes}");
@@ -365,7 +365,7 @@ fn exit_list_with_month_and_half_totals_and_retirement_pay() {
 fn inferred_exit_missing_from_list_is_reported() {
     // 104(12월 환급 퇴사)를 목록에서 빼면 알린다. 퇴직소득 자료가 없으면 금액은 빈칸이다.
     let l = full_with(vec![exit_list(&[&["102", "가상이", "완료/마감"], &["103", "가상삼", "완료/마감"]])]);
-    let notes = l.review_notes().join("\n");
+    let notes = l.review_notes([22, 23]).join("\n");
     assert!(
         notes.contains(
             "104 가상사 · 급여대장으로는 12월 퇴사로 보아 중도퇴사(G~J열)에 넣었지만 중도퇴사자 목록에 없습니다."
@@ -382,7 +382,7 @@ fn inferred_exit_missing_from_list_is_reported() {
 
 #[test]
 fn no_exit_list_means_no_exit_notes() {
-    let notes = ledger("full").review_notes().join("\n");
+    let notes = ledger("full").review_notes([22, 23]).join("\n");
     assert!(!notes.contains("중도퇴사자 목록"), "{notes}");
 }
 
@@ -648,4 +648,16 @@ fn same_month_note_appears_once_for_several_employees() {
     let l = payroll::Ledger::build(&sources).unwrap();
     let notes = l.notes.iter().filter(|n| n.starts_with("2월 환급 후 이후 대장")).count();
     assert_eq!(notes, 1, "{:?}", l.notes);
+}
+
+#[test]
+fn employee_notes_point_at_year_end_rows_of_the_chosen_sheet() {
+    let mut l = ledger("full");
+    let note = |l: &payroll::Ledger| {
+        payroll::guide_lines(l).into_iter().find(|(k, v)| k == payroll::REVIEW_KEY && v.starts_with("104 ")).unwrap().1
+    };
+    assert!(note(&l).contains("H22·H23"), "{}", note(&l));
+    // 월별 시트는 반기 소계 두 줄이 없어 연말 대조가 20·21행이다.
+    l.semiannual = false;
+    assert!(note(&l).contains("H20·H21"), "{}", note(&l));
 }

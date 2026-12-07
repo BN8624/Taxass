@@ -5,10 +5,14 @@ use eframe::egui::{
     text::{CCursor, CCursorRange},
 };
 
-/// 숫자만 남기고 세 자리마다 쉼표를 넣는다. 빈 값은 빈 값으로 둔다.
+/// 금액 칸이 받는 최대 자릿수(999조 원). 이보다 길면 정수로 읽을 수 없거나 합계가 넘칠 수 있다.
+const MAX_DIGITS: usize = 15;
+
+/// 숫자만 남기고(앞 15자리까지) 세 자리마다 쉼표를 넣는다. 빈 값은 빈 값으로 둔다.
 pub fn format_amount(raw: &str) -> String {
     let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
     let digits = digits.trim_start_matches('0');
+    let digits = &digits[..digits.len().min(MAX_DIGITS)];
     if digits.is_empty() {
         return if raw.chars().any(|c| c == '0') { "0".into() } else { String::new() };
     }
@@ -65,5 +69,13 @@ mod tests {
         assert_eq!(format_amount("0012"), "12");
         assert_eq!(amount_value("12,000,000"), 12_000_000);
         assert_eq!(amount_value(""), 0);
+    }
+
+    #[test]
+    fn amounts_stop_at_fifteen_digits() {
+        // 더 긴 숫자를 붙여 넣어도 15자리(999조)까지만 받아, 값이 0이 되거나 합계가 넘치지 않게 한다.
+        let long = "1234567890123456789";
+        assert_eq!(format_amount(long), "123,456,789,012,345");
+        assert_eq!(amount_value(&format_amount(long)), 123_456_789_012_345);
     }
 }

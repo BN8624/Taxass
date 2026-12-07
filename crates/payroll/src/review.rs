@@ -55,13 +55,17 @@ fn month_list(ms: &[u32]) -> String {
 }
 
 impl Flag {
-    /// 무엇이 보였고, 앱이 어떻게 집계했고, 결과 엑셀의 어디를 보면 되는지
-    pub fn describe(&self) -> String {
+    /// 무엇이 보였고, 앱이 어떻게 집계했고, 결과 엑셀의 어디를 보면 되는지.
+    /// `year_end`는 결과 시트의 계속제비·연말 행(반기별 22·23, 월별 20·21).
+    pub fn describe(&self, year_end: [usize; 2]) -> String {
         match self {
             Flag::LeftWithoutRefund(m) => {
                 format!("{m}월 이후 환급 없이 대장에서 빠짐 → {m}월 퇴사로 집계(휴직이면 {m}월 G·H열 확인)")
             }
-            Flag::DecemberRefund => "12월 환급 → 12월 퇴사로 집계(연말정산 환급이면 12월 G~J열과 H22·H23 확인)".into(),
+            Flag::DecemberRefund => format!(
+                "12월 환급 → 12월 퇴사로 집계(연말정산 환급이면 12월 G~J열과 H{}·H{} 확인)",
+                year_end[0], year_end[1]
+            ),
             Flag::Gap { from, to } => {
                 format!("{from}월과 {to}월 사이 빈 달 → 퇴사로 보지 않음(재입사면 {from}월 G·H열 확인)")
             }
@@ -112,7 +116,8 @@ impl Employee {
 
 impl Ledger {
     /// 실물과 대조할 사원 안내(급여대장에 처음 나온 순서). 예: `103 홍길동 · 8월 이후 …`
-    pub fn review_notes(&self) -> Vec<String> {
+    /// `year_end`는 결과 시트의 계속제비·연말 행이다(`Flag::describe`).
+    pub fn review_notes(&self, year_end: [usize; 2]) -> Vec<String> {
         self.employees
             .iter()
             .filter_map(|e| {
@@ -120,7 +125,7 @@ impl Ledger {
                 if flags.is_empty() {
                     return None;
                 }
-                let reasons = flags.iter().map(Flag::describe).collect::<Vec<_>>().join(" / ");
+                let reasons = flags.iter().map(|f| f.describe(year_end)).collect::<Vec<_>>().join(" / ");
                 Some(format!("{} {} · {reasons}", e.code, e.name))
             })
             .chain(self.exit_mismatches())

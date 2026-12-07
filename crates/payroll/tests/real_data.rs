@@ -23,7 +23,7 @@ fn real_sets_match_original() {
         let sources: Vec<_> = inputs.iter().map(|p| payroll::Sheet::read(p).unwrap()).collect();
         let ledger = payroll::Ledger::build(&sources).unwrap();
         let actual = payroll::workbook_bytes(&ledger).unwrap();
-        println!("{}: 확인할 사원 {}명", dir.display(), ledger.review_notes().len());
+        println!("{}: 확인할 사원 {}명", dir.display(), ledger.review_notes([22, 23]).len());
         let diffs = support::compare(&expected, &actual);
         println!("{}: 차이 {}개", dir.display(), diffs.len());
         for d in diffs.iter().take(20) {
