@@ -22,30 +22,36 @@ enum Tab {
     Month,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum TermMode {
+    #[default]
     Off,
     Split,
     Whole,
 }
 
+/// 한 기의 금액 입력. 원본처럼 예정·확정과 일괄 값을 따로 두어, 방식을 바꿔도 다른 방식의 값이 넘어가지 않는다.
 #[derive(Default)]
 struct TermFields {
-    mode: Option<TermMode>,
-    a: String,
-    b: String,
+    mode: TermMode,
+    preliminary: String,
+    final_: String,
+    whole: String,
 }
 
 impl TermFields {
-    fn mode(&self) -> TermMode {
-        self.mode.unwrap_or(TermMode::Off)
+    /// 원본 버튼: 두 방식은 서로 배타적이며, 켜진 방식을 다시 누르면 꺼진다.
+    fn toggle(&mut self, mode: TermMode) {
+        self.mode = if self.mode == mode { TermMode::Off } else { mode };
     }
 
     fn input(&self) -> TermInput {
-        match self.mode() {
+        match self.mode {
             TermMode::Off => TermInput::Off,
-            TermMode::Split => TermInput::Split { preliminary: amount_value(&self.a), final_: amount_value(&self.b) },
-            TermMode::Whole => TermInput::Whole(amount_value(&self.a)),
+            TermMode::Split => {
+                TermInput::Split { preliminary: amount_value(&self.preliminary), final_: amount_value(&self.final_) }
+            }
+            TermMode::Whole => TermInput::Whole(amount_value(&self.whole)),
         }
     }
 }
@@ -643,24 +649,23 @@ fn term_ui(ui: &mut egui::Ui, label: &str, term: &mut TermFields) {
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("■ {label}")).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // 원본처럼 두 버튼은 서로 배타적이며, 다시 누르면 꺼진다.
-                let whole = term.mode() == TermMode::Whole;
+                let whole = term.mode == TermMode::Whole;
                 if ui.add(egui::Button::selectable(whole, "일괄").frame_when_inactive(true)).clicked() {
-                    term.mode = Some(if whole { TermMode::Off } else { TermMode::Whole });
+                    term.toggle(TermMode::Whole);
                 }
-                let split = term.mode() == TermMode::Split;
+                let split = term.mode == TermMode::Split;
                 if ui.add(egui::Button::selectable(split, "예정/확정").frame_when_inactive(true)).clicked() {
-                    term.mode = Some(if split { TermMode::Off } else { TermMode::Split });
+                    term.toggle(TermMode::Split);
                 }
             });
         });
-        match term.mode() {
+        match term.mode {
             TermMode::Off => {}
             TermMode::Split => {
-                amount_row(ui, "예정", &mut term.a);
-                amount_row(ui, "확정", &mut term.b);
+                amount_row(ui, "예정", &mut term.preliminary);
+                amount_row(ui, "확정", &mut term.final_);
             }
-            TermMode::Whole => amount_row(ui, "일괄", &mut term.a),
+            TermMode::Whole => amount_row(ui, "일괄", &mut term.whole),
         }
     });
 }
@@ -670,4 +675,27 @@ fn amount_row(ui: &mut egui::Ui, label: &str, text: &mut String) {
         ui.add_sized([44.0, 24.0], egui::Label::new(RichText::new(label).small().color(style::MUTED)));
         amount_edit(ui, text, "0", ui.available_width());
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_term_mode_keeps_its_own_amounts_like_the_original() {
+        // 원본은 예정·확정과 일괄 값을 따로 둔다. 예정에 적은 금액이 일괄로 넘어가면 안 된다.
+        let mut term = TermFields::default();
+        term.toggle(TermMode::Split);
+        term.preliminary = "1,000,000".into();
+        term.final_ = "2,000,000".into();
+        term.toggle(TermMode::Whole);
+        assert!(matches!(term.input(), TermInput::Whole(0)));
+        term.whole = "5,000,000".into();
+        term.toggle(TermMode::Split);
+        assert!(matches!(term.input(), TermInput::Split { preliminary: 1_000_000, final_: 2_000_000 }));
+        term.toggle(TermMode::Split);
+        assert!(matches!(term.input(), TermInput::Off));
+        term.toggle(TermMode::Whole);
+        assert!(matches!(term.input(), TermInput::Whole(5_000_000)));
+    }
 }
