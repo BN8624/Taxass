@@ -127,27 +127,31 @@ impl PayrollTab {
         self.files = next;
         self.ledger = result;
         self.fill_employer();
-        match &self.ledger {
-            None => {
-                self.status = format!("{}개 선택됨. 남은 월별 급여대장을 추가하세요.", self.files.len());
-            }
-            Some(l) => {
-                let prior = if l.has_prior_december() { " + 전년도 12월" } else { "" };
-                self.status = format!(
-                    "급여대장 12개월{prior} · 일용직 {} · 사업소득 {} · 기타소득 {} · 중도퇴사자 {} · 퇴직소득 {}   |   결과 엑셀을 저장할 수 있습니다.",
-                    records(l.has_daily, l.day_records),
-                    records(l.has_business, l.biz_records),
-                    records(l.has_other, l.other_records),
-                    if l.exits_given { format!("{}명", l.exits.len()) } else { "미입력".to_string() },
-                    if self.files.contains_key(payroll::RETIREMENT) {
-                        format!("{}명", l.exits.iter().filter(|x| x.retirement.is_some()).count())
-                    } else {
-                        "미입력".to_string()
-                    }
-                );
-                self.view = View::Summary;
-            }
+        self.update_status();
+        if self.ledger.is_some() {
+            self.view = View::Summary;
         }
+    }
+
+    /// 상태 줄: 넣은 파일과 집계 결과에서 만든다(파일을 넣거나 뺄 때마다).
+    fn update_status(&mut self) {
+        let Some(l) = &self.ledger else {
+            self.status = format!("{}개 선택됨. 남은 월별 급여대장을 추가하세요.", self.files.len());
+            return;
+        };
+        let prior = if l.has_prior_december() { " + 전년도 12월" } else { "" };
+        self.status = format!(
+            "급여대장 12개월{prior} · 일용직 {} · 사업소득 {} · 기타소득 {} · 중도퇴사자 {} · 퇴직소득 {}   |   결과 엑셀을 저장할 수 있습니다.",
+            records(l.has_daily, l.day_records),
+            records(l.has_business, l.biz_records),
+            records(l.has_other, l.other_records),
+            if l.exits_given { format!("{}명", l.exits.len()) } else { "미입력".to_string() },
+            if self.files.contains_key(payroll::RETIREMENT) {
+                format!("{}명", l.exits.iter().filter(|x| x.retirement.is_some()).count())
+            } else {
+                "미입력".to_string()
+            }
+        );
     }
 
     /// 다른 업체(파일명의 사업장명)의 급여대장이 들어오면 업체명 칸을 그 업체의 이름으로 채운다.
@@ -176,6 +180,7 @@ impl PayrollTab {
             None
         };
         self.files = next;
+        self.update_status();
     }
 
     fn pick(&mut self, expected: Option<&str>) {
@@ -201,9 +206,12 @@ impl PayrollTab {
             return alert(&payroll::prior_december_missing(&ledger));
         }
         let employer = self.employer.trim();
-        if !ledger.employer.is_empty() && !employer.is_empty() {
-            let _ = self.employers.save(&ledger.employer, employer);
-        }
+        // 업체명을 기억하지 못해도 결과 저장은 계속한다(저장 뒤 상태 줄에 알린다).
+        let remembered = if !ledger.employer.is_empty() && !employer.is_empty() {
+            self.employers.save(&ledger.employer, employer).err()
+        } else {
+            None
+        };
         if !employer.is_empty() {
             ledger.employer = employer.to_string();
         }
@@ -228,7 +236,10 @@ impl PayrollTab {
         let sources: Vec<Sheet> = self.files.values().cloned().collect();
         match payroll::save(&path, ledger, &sources, true) {
             Ok(()) => {
-                self.status = format!("저장 완료 · {}", file_name(&path));
+                self.status = match remembered {
+                    None => format!("저장 완료 · {}", file_name(&path)),
+                    Some(e) => format!("저장 완료 · {} · 업체명은 기억하지 못했습니다: {e}", file_name(&path)),
+                };
                 rfd::MessageDialog::new()
                     .set_title("급여·소득 집계")
                     .set_description(format!(

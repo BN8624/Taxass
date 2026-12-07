@@ -12,8 +12,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::ledger::{Exit, LABELS, Ledger, MANUAL_COLS};
-use crate::source::{Sheet, col_index, col_name, num, num_opt};
+use crate::ledger::{Exit, Ledger};
+use crate::source::{Sheet, col_index, col_name, num};
 use crate::xml::{self, Element, Node};
 
 /// 작성 안내에서 실물과 대조할 사원 줄의 제목
@@ -317,12 +317,12 @@ impl Writer {
         for c in 1..=SALARY_LAST_COL {
             copy_style(grid, c, 7, row);
         }
-        for m in 1..=12 {
-            let r = Layout::deferred_month_row(m);
-            self.put(grid, &format!("A{r}"), Some(m as i64), None);
-        }
-        for r in [12, 19] {
-            set_text(grid, &format!("A{r}"), "계");
+        for r in std::iter::once(row).chain(7..=20) {
+            match month_label(r, true).as_deref().map(|t| (t, t.parse::<i64>())) {
+                Some((_, Ok(n))) => self.put(grid, &format!("A{r}"), Some(n), None),
+                Some((t, Err(_))) => set_text(grid, &format!("A{r}"), t),
+                None => {}
+            }
         }
     }
 
@@ -754,20 +754,7 @@ fn insert_month_column(ws: &mut Element, from: usize, attribution: bool) {
     let name = col_name(from);
     for r in first_row..=21usize {
         let address = format!("{name}{r}");
-        let label = match r {
-            5 => Some("월".to_string()),
-            6 => None,
-            21 => Some("총계".to_string()),
-            _ if attribution => Some(match r {
-                PRIOR_DECEMBER_ROW | 20 => "12".to_string(),
-                12 | 19 => "계".to_string(),
-                7..=11 => (r - 6).to_string(),
-                _ => (r - 7).to_string(),
-            }),
-            13 | 20 => Some("계".to_string()),
-            7..=12 => Some((r - 6).to_string()),
-            _ => Some((r - 7).to_string()),
-        };
+        let label = month_label(r, attribution);
         let c = cell(grid, &address);
         if let Some(Some(style)) = labels.get(&r) {
             c.set_attr("s", style);
@@ -832,6 +819,22 @@ fn copy_style(grid: &mut Element, c: usize, from_row: usize, to_row: usize) {
     if let Some(style) = style {
         cell(grid, &format!("{}{to_row}", col(c))).set_attr("s", style);
     }
+}
+
+/// 월 열(A열 또는 넣은 월 열)의 행 이름(반기 신고). 5행 "월", 21행 "총계".
+/// 귀속월 배치: 4행 12(전년도), 7~11행 1~5, 12행 계, 13~18행 6~11, 19행 계, 20행 12.
+/// 지급월 배치(양식): 7~12행 1~6, 13행 계, 14~19행 7~12, 20행 계.
+fn month_label(row: usize, attribution: bool) -> Option<String> {
+    let label = match (row, attribution) {
+        (5, _) => "월".to_string(),
+        (21, _) => "총계".to_string(),
+        (PRIOR_DECEMBER_ROW | 20, true) => "12".to_string(),
+        (12 | 19, true) | (13 | 20, false) => "계".to_string(),
+        (7..=11, true) | (7..=12, false) => (row - 6).to_string(),
+        (13..=18, true) | (14..=19, false) => (row - 7).to_string(),
+        _ => return None,
+    };
+    Some(label)
 }
 
 /// 셀에 글자를 넣는다(서식은 그대로).
@@ -988,22 +991,6 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
     );
     for note in &ledger.notes {
         line("확인 사항", note.clone());
-    }
-    let shown = |v: Option<i64>| if v.is_some() { num_opt(v) } else { "빈칸".to_string() };
-    for &c in &MANUAL_COLS {
-        for m in 1..=12 {
-            if ledger.v[m][c] != ledger.source_values[m][c] {
-                line(
-                    "사용자 보완",
-                    format!(
-                        "{m}월 {}  ·  원천 집계 {}  →  확인값 {}",
-                        LABELS[c - 1],
-                        shown(ledger.source_values[m][c]),
-                        shown(ledger.v[m][c])
-                    ),
-                );
-            }
-        }
     }
     if !ledger.exits.is_empty() {
         let totals = if layout.semiannual {

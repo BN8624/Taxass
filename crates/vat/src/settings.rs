@@ -217,7 +217,13 @@ impl SettingsStore {
             payload.insert(name.clone(), c.to_json());
         }
         let text = serde_json::to_string_pretty(&Value::Object(payload)).expect("JSON");
-        std::fs::write(&self.path, text).map_err(|e| format!("업체 설정을 저장할 수 없습니다: {e}"))
+        // 임시 파일에 다 쓴 뒤 바꿔 넣는다. 쓰는 도중에 멈춰도 원래 설정 파일이 남는다.
+        let tmp = self.path.with_extension(format!("json.{}.tmp", std::process::id()));
+        let result = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &self.path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result.map_err(|e| format!("업체 설정을 저장할 수 없습니다: {e}"))
     }
 
     pub fn get(&self, name: &str) -> Result<CompanySettings, String> {

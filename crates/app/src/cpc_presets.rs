@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
 
+use crate::paths;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preset {
     pub item: String,
@@ -58,30 +60,27 @@ impl PresetStore {
         Self { path }
     }
 
-    fn load(&self) -> BTreeMap<String, Value> {
-        std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Map<String, Value>>(&t).ok())
-            .map(|m| m.into_iter().collect())
-            .unwrap_or_default()
+    /// 기억한 기본값들. 파일이 없으면 비어 있고, 읽을 수 없거나 형식이 틀리면 오류다.
+    fn load(&self) -> Result<BTreeMap<String, Value>, String> {
+        let Some(text) = paths::read_settings(&self.path)? else { return Ok(BTreeMap::new()) };
+        let all: Map<String, Value> = serde_json::from_str(&text)
+            .map_err(|e| format!("건별산출 기본값 파일 형식이 올바르지 않습니다({}): {e}", self.path.display()))?;
+        Ok(all.into_iter().collect())
     }
 
     pub fn get(&self, company: &str, taxable: bool) -> Option<Preset> {
-        self.load().get(company)?.get(mode(taxable)).and_then(Preset::from_json)
+        self.load().ok()?.get(company)?.get(mode(taxable)).and_then(Preset::from_json)
     }
 
     pub fn save(&self, company: &str, taxable: bool, preset: &Preset) -> Result<(), String> {
-        let mut all = self.load();
+        let mut all = self.load()?;
         let entry = all.entry(company.to_string()).or_insert_with(|| Value::Object(Map::new()));
         if !entry.is_object() {
             *entry = Value::Object(Map::new());
         }
         entry.as_object_mut().expect("object").insert(mode(taxable).into(), preset.to_json());
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("설정 폴더를 만들 수 없습니다: {e}"))?;
-        }
         let text = serde_json::to_string_pretty(&Value::Object(all.into_iter().collect())).expect("JSON");
-        std::fs::write(&self.path, text).map_err(|e| format!("건별산출 기본값을 저장할 수 없습니다: {e}"))
+        paths::write_settings(&self.path, &text)
     }
 }
 
@@ -109,6 +108,27 @@ mod tests {
         assert_eq!(store.get("가상", true), Some(p));
         assert_eq!(store.get("가상", false), Some(q));
         assert_eq!(store.get("다른", true), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn unreadable_file_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("cpc-presets-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cpc_presets.json");
+        std::fs::write(&path, "{\"가상\": {").unwrap();
+        let store = PresetStore::new(path.clone());
+        let p = Preset {
+            item: "타일".into(),
+            tax_code: "14".into(),
+            base_account: "401".into(),
+            other_account: "108".into(),
+            unit: 100,
+            min_amount: "".into(),
+            max_amount: "".into(),
+        };
+        assert!(store.save("다른", true, &p).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"가상\": {");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

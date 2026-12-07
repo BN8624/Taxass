@@ -41,28 +41,9 @@ pub const LABELS: [&str; 24] = [
     "기타 지방세",
 ];
 
-/// 사용자가 보완할 수 있는 월별 열
-pub const MANUAL_COLS: [usize; 11] = [2, 5, 6, 7, 8, 9, 10, 21, 22, 23, 24];
-/// 사람 수라서 음수를 받지 않는 열
-pub const PERSON_COLS: [usize; 3] = [2, 7, 21];
-
+/// 결과 시트에 넣는 단일 칸(연말정산 세액, 연말 대조 등)
 pub const EXTRA_KEYS: [&str; 13] =
     ["D13", "D20", "D1", "E1", "F1", "E2", "F2", "H22", "H23", "I23", "J23", "H24", "H25"];
-pub const EXTRA_LABELS: [&str; 13] = [
-    "상반기 신고서 급여",
-    "하반기 신고서 급여",
-    "연말 상단 금액",
-    "연말 상단 소득세 1행",
-    "연말 상단 지방세 1행",
-    "연말 상단 소득세 2행",
-    "연말 상단 지방세 2행",
-    "계속제비",
-    "연말 급여",
-    "연말 소득세",
-    "연말 지방세",
-    "인정상여 조정액",
-    "전근무 조정액",
-];
 
 pub type Grid = [[Option<i64>; 25]; 13];
 
@@ -110,9 +91,7 @@ fn same_code(a: &str, b: &str) -> bool {
 pub struct Ledger {
     /// [월][열]. 0열은 쓰지 않는다. 0행은 전년도 12월(귀속) 급여대장(익월지급용, 넣었을 때만).
     pub v: Grid,
-    /// 원천에서 집계한 값(보완 전)
-    pub source_values: Grid,
-    /// `EXTRA_KEYS` 순서의 보완 칸 값
+    /// `EXTRA_KEYS` 순서의 단일 칸 값
     pub extra: Vec<(&'static str, Option<i64>)>,
     pub notes: Vec<String>,
     /// 급여대장 파일명의 사업장명(`사업장명-YYYYMM.xlsx`)
@@ -210,7 +189,6 @@ impl Ledger {
     fn empty() -> Self {
         Self {
             v: [[None; 25]; 13],
-            source_values: [[None; 25]; 13],
             extra: EXTRA_KEYS.iter().map(|k| (*k, None)).collect(),
             notes: Vec::new(),
             employer: String::new(),
@@ -316,7 +294,6 @@ impl Ledger {
         if let Some(retirement) = sources.iter().find(|s| s.kind == RETIREMENT) {
             data.read_retirement(retirement)?;
         }
-        data.source_values = data.v;
         Ok(data)
     }
 

@@ -39,6 +39,29 @@ pub fn payroll_employers_file() -> PathBuf {
     app_data_dir().join("payroll_employers.json")
 }
 
+/// 설정 파일을 읽는다. 파일이 없으면 None. 읽을 수 없으면 오류로 돌려 저장할 때 덮어쓰지 않게 한다.
+pub fn read_settings(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("설정 파일을 읽을 수 없습니다({}): {e}", path.display())),
+    }
+}
+
+/// 설정 파일을 쓴다. 임시 파일에 다 쓴 뒤 바꿔 넣으므로 쓰는 도중에 멈춰도 원래 파일이 남는다.
+pub fn write_settings(path: &Path, text: &str) -> Result<(), String> {
+    let fail = |e: std::io::Error| format!("설정 파일을 저장할 수 없습니다({}): {e}", path.display());
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(fail)?;
+    let tmp =
+        dir.join(format!(".{}.{}.tmp", path.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
+    let result = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.map_err(fail)
+}
+
 fn migrate_from_exe_folder(target: &Path) {
     if target.exists() {
         return;
