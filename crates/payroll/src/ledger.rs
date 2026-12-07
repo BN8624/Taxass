@@ -222,6 +222,13 @@ impl Ledger {
         }
     }
 
+    /// 확인 사항을 더한다. 같은 문구는 한 번만 넣는다.
+    fn note(&mut self, message: String) {
+        if !self.notes.contains(&message) {
+            self.notes.push(message);
+        }
+    }
+
     fn add_extra(&mut self, key: &str, value: i64) {
         let cur = self.extra(key).unwrap_or(0);
         self.set_extra(key, Some(cur + value));
@@ -432,11 +439,6 @@ impl Ledger {
             self.v[0][9 + t] = Some(exit[t]);
             self.v[0][5 + t] = Some(combined[t] - exit[t]);
         }
-        if leavers > 0 {
-            self.notes.push(format!(
-                "{label}에서 올해 대장에 다시 나오지 않고 환급이 있는 {leavers}명을 4행 중도퇴사(G·I·J열)로 보았습니다. 누적 지급액(H4)은 전년도 자료가 없어 비워 두었습니다."
-            ));
-        }
         Ok(())
     }
 
@@ -536,7 +538,7 @@ impl Ledger {
                     }
                 }
                 if refund && !last_row {
-                    self.notes.push(format!(
+                    self.note(format!(
                         "{m}월 환급 후 이후 대장에도 등재된 사례가 있어 해당 세액은 일반 급여에 포함했습니다."
                     ));
                 }
@@ -662,9 +664,7 @@ impl Ledger {
                 "{}에 식별번호가 없는 행은 성명으로 구분했습니다. 동명이인이면 해당 월의 인원을 확인하세요.",
                 s.kind
             );
-            if !self.notes.contains(&message) {
-                self.notes.push(message);
-            }
+            self.note(message);
             return Ok(format!("/{b}"));
         }
         if a.contains('*') || a.contains('●') {
@@ -672,9 +672,7 @@ impl Ledger {
                 "{}의 가린 식별번호는 성명과 함께 구분했습니다. 동명이인이면 해당 월의 인원을 확인하세요.",
                 s.kind
             );
-            if !self.notes.contains(&message) {
-                self.notes.push(message);
-            }
+            self.note(message);
             return Ok(format!("{a}/{b}"));
         }
         Ok(a)
@@ -712,12 +710,9 @@ impl Ledger {
             }
             let day = parse_pay_date(s.at(row, date), s.date1904).ok_or_else(|| s.err(row, "지급일을 확인하세요."))?;
             // 귀속과 지급이 다르면 자료를 1월~다음 해 1월 지급분으로 내려받는다(12월 귀속분을 다음 해 1월에 지급).
-            let next_january = self.year != 0 && day.year() == self.year + 1 && day.month() == 1;
-            if self.year != 0 && day.year() != self.year && !next_january {
+            let next_january = day.year() == self.year + 1 && day.month() == 1;
+            if day.year() != self.year && !next_january {
                 return Err(s.err(row, "지급연도가 섞여 있습니다. 한 연도씩 내보내세요."));
-            }
-            if self.year == 0 {
-                self.year = day.year();
             }
             let m = day.month() as usize;
             let key = self.person_key(s, row, id, name)?;
@@ -743,9 +738,7 @@ impl Ledger {
                 None => {
                     if !raw.is_empty() {
                         let message = format!("{}의 귀속년월을 읽지 못한 행은 지급월을 귀속월로 보았습니다.", s.kind);
-                        if !self.notes.contains(&message) {
-                            self.notes.push(message);
-                        }
+                        self.note(message);
                     }
                     (day.year(), day.month())
                 }

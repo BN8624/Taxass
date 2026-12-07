@@ -186,10 +186,10 @@ impl PayrollTab {
         }
     }
 
-    /// 선택 사항인 유형(일용직·사업소득·기타소득)을 뺀다.
-    fn remove(&mut self, kind: &str) {
+    /// 선택 사항인 자료(일용직·사업소득 등 유형, 또는 전년도 12월 급여대장의 자리)를 뺀다.
+    fn remove(&mut self, slot: &str) {
         let mut next = self.files.clone();
-        next.remove(kind);
+        next.remove(slot);
         self.ledger = if Self::monthly_count(&next) == 12 {
             let sources: Vec<Sheet> = next.values().cloned().collect();
             match Ledger::build(&sources) {
@@ -392,7 +392,10 @@ impl PayrollTab {
                 }
                 ui.label(RichText::new("파일을 한꺼번에 끌어 놓거나 유형별로 나누어 선택하세요.").small().color(style::MUTED));
                 ui.add_space(8.0);
-                let mut action: Option<(bool, &'static str)> = None; // (선택이면 true, 유형)
+                let mut pick: Option<&'static str> = None;
+                let mut remove: Option<String> = None;
+                let prior_slot =
+                    self.files.values().find(|s| Self::is_prior_december(self.files.values(), s)).map(Sheet::slot);
                 egui::Grid::new("payroll-sources").num_columns(3).spacing([16.0, 10.0]).show(ui, |ui| {
                     for kind in payroll::TYPES {
                         ui.label(RichText::new(kind).strong());
@@ -420,19 +423,25 @@ impl PayrollTab {
                         );
                         ui.horizontal(|ui| {
                             if ui.button("선택").clicked() {
-                                action = Some((true, kind));
+                                pick = Some(kind);
                             }
                             if kind != payroll::MONTHLY && has && ui.button("빼기").clicked() {
-                                action = Some((false, kind));
+                                remove = Some(kind.to_string());
+                            }
+                            if kind == payroll::MONTHLY
+                                && let Some(slot) = &prior_slot
+                                && ui.button("전년도 12월 빼기").clicked()
+                            {
+                                remove = Some(slot.clone());
                             }
                         });
                         ui.end_row();
                     }
                 });
-                match action {
-                    Some((true, kind)) => self.pick(Some(kind)),
-                    Some((false, kind)) => self.remove(kind),
-                    None => {}
+                if let Some(kind) = pick {
+                    self.pick(Some(kind));
+                } else if let Some(slot) = remove {
+                    self.remove(&slot);
                 }
                 ui.add_space(8.0);
                 ui.label(

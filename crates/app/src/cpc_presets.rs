@@ -68,8 +68,9 @@ impl PresetStore {
         Ok(all.into_iter().collect())
     }
 
-    pub fn get(&self, company: &str, taxable: bool) -> Option<Preset> {
-        self.load().ok()?.get(company)?.get(mode(taxable)).and_then(Preset::from_json)
+    /// 기억한 기본값. 파일을 읽지 못하면 오류(기억한 값이 없는 것과 구분한다).
+    pub fn get(&self, company: &str, taxable: bool) -> Result<Option<Preset>, String> {
+        Ok(self.load()?.get(company).and_then(|c| c.get(mode(taxable))).and_then(Preset::from_json))
     }
 
     pub fn save(&self, company: &str, taxable: bool, preset: &Preset) -> Result<(), String> {
@@ -92,7 +93,7 @@ mod tests {
     fn saves_per_company_and_mode() {
         let dir = std::env::temp_dir().join(format!("cpc-presets-{}", std::process::id()));
         let store = PresetStore::new(dir.join("cpc_presets.json"));
-        assert_eq!(store.get("가상", true), None);
+        assert_eq!(store.get("가상", true), Ok(None));
         let p = Preset {
             item: "타일".into(),
             tax_code: "14".into(),
@@ -105,9 +106,9 @@ mod tests {
         store.save("가상", true, &p).unwrap();
         let q = Preset { item: "본인부담액".into(), tax_code: "20".into(), ..p.clone() };
         store.save("가상", false, &q).unwrap();
-        assert_eq!(store.get("가상", true), Some(p));
-        assert_eq!(store.get("가상", false), Some(q));
-        assert_eq!(store.get("다른", true), None);
+        assert_eq!(store.get("가상", true), Ok(Some(p)));
+        assert_eq!(store.get("가상", false), Ok(Some(q)));
+        assert_eq!(store.get("다른", true), Ok(None));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -127,6 +128,8 @@ mod tests {
             min_amount: "".into(),
             max_amount: "".into(),
         };
+        // 읽지 못한 것을 '기억한 값 없음'으로 보지 않는다.
+        assert!(store.get("가상", true).is_err());
         assert!(store.save("다른", true, &p).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"가상\": {");
         std::fs::remove_dir_all(&dir).ok();

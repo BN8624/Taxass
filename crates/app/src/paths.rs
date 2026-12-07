@@ -62,6 +62,14 @@ pub fn write_settings(path: &Path, text: &str) -> Result<(), String> {
     result.map_err(fail)
 }
 
+/// 저장하려는 결과 파일이 원천 파일과 같은 파일인지(대소문자·상대 경로가 달라도 같은 파일이면 true)
+pub fn same_file(target: &Path, source: &Path) -> bool {
+    match (std::fs::canonicalize(target), std::fs::canonicalize(source)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 fn migrate_from_exe_folder(target: &Path) {
     if target.exists() {
         return;
@@ -76,5 +84,21 @@ fn migrate_from_exe_folder(target: &Path) {
         && std::fs::create_dir_all(dir).is_ok()
     {
         let _ = std::fs::copy(&old, target);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_file_sees_through_relative_paths() {
+        let dir = std::env::temp_dir().join(format!("same-file-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let source = dir.join("원천.xlsx");
+        std::fs::write(&source, "x").unwrap();
+        assert!(same_file(&dir.join("sub").join("..").join("원천.xlsx"), &source));
+        assert!(!same_file(&dir.join("결과.xlsx"), &source));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -994,6 +994,16 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
     for note in &ledger.notes {
         line(CHECK_KEY, note.clone());
     }
+    // 전년도 12월 줄(4행)은 익월지급 결과에만 있다.
+    let prior_leavers = ledger.v[0][7].unwrap_or(0);
+    if layout.deferred && prior_leavers > 0 {
+        line(
+            CHECK_KEY,
+            format!(
+                "전년도 12월 급여대장에서 올해 대장에 다시 나오지 않고 환급이 있는 {prior_leavers}명을 4행 중도퇴사(G·I·J열)로 보았습니다. 누적 지급액(H4)은 전년도 자료가 없어 비워 두었습니다."
+            ),
+        );
+    }
     if !ledger.exits.is_empty() {
         let totals = if layout.semiannual {
             "같은 달 퇴사자가 둘 이상이면 월계, 퇴사자가 있는 반기마다 계를 붙이고 D열에 인원을 적습니다."

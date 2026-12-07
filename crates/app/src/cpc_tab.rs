@@ -86,6 +86,8 @@ pub struct CpcTab {
     company: String,
     /// 지금 칸의 값이 어디서 왔는지 업체 줄에 보여 줄 안내
     preset_note: String,
+    /// 업체 설정 파일을 읽지 못한 오류(읽으면 지운다)
+    companies_error: Option<String>,
 }
 
 impl Default for CpcTab {
@@ -121,6 +123,7 @@ impl CpcTab {
             companies: Vec::new(),
             company: String::new(),
             preset_note: String::new(),
+            companies_error: None,
         }
     }
 }
@@ -171,7 +174,14 @@ impl CpcTab {
 
     pub fn refresh_companies(&mut self) {
         let store = vat::SettingsStore::new(crate::paths::companies_file());
-        self.companies = store.load_all().map(|m| m.into_keys().collect()).unwrap_or_default();
+        match store.load_all() {
+            Ok(all) => {
+                self.companies = all.into_keys().collect();
+                self.companies_error = None;
+            }
+            // 읽지 못하면 목록을 그대로 두고 알린다.
+            Err(e) => self.companies_error = Some(format!("⚠️ 업체 목록을 읽지 못했습니다. {e}")),
+        }
         if !self.company.is_empty() && !self.companies.contains(&self.company) {
             self.company.clear();
             self.preset_note.clear();
@@ -194,13 +204,15 @@ impl CpcTab {
     fn load_preset(&mut self) {
         let mode = if self.taxable { "과세" } else { "면세" };
         let preset = match self.presets.get(&self.company, self.taxable) {
-            Some(p) => {
+            Ok(Some(p)) => {
                 self.preset_note = format!("이 업체의 {mode} 매출에 마지막으로 쓴 값을 불러왔습니다.");
                 p
             }
-            None => {
-                self.preset_note =
-                    format!("기억한 {mode} 값이 없어 기본값을 넣었습니다. 실행에 성공하면 이 값을 기억합니다.");
+            found => {
+                self.preset_note = match found {
+                    Err(e) => format!("⚠️ 기본값을 넣었습니다. {e}"),
+                    _ => format!("기억한 {mode} 값이 없어 기본값을 넣었습니다. 실행에 성공하면 이 값을 기억합니다."),
+                };
                 let mut p = CpcTab::blank().current_preset();
                 p.tax_code = if self.taxable { "14" } else { "20" }.into();
                 p.item = if self.taxable { "건축자재" } else { "본인부담액" }.into();
@@ -343,10 +355,19 @@ impl CpcTab {
         if let Some(dir) = source.parent() {
             dialog = dialog.set_directory(dir);
         }
-        let Some(target) = dialog.save_file() else {
+        let Some(mut target) = dialog.save_file() else {
             self.log("저장을 취소했습니다. 다시 실행하면 같은 결과가 나옵니다.");
             return;
         };
+        if target.extension().is_none() {
+            target.set_extension("xlsx");
+        }
+        if crate::paths::same_file(&target, source) {
+            let msg = "원본 엑셀과 다른 이름으로 저장하세요. 다시 실행하면 같은 결과가 나옵니다.";
+            self.log(format!("❌ 오류: {msg}"));
+            alert("건별산출", msg, rfd::MessageLevel::Warning);
+            return;
+        }
         match cpc::write_output(&target, out) {
             Ok(()) => {
                 self.log("🎉 작업 성공!");
@@ -436,7 +457,9 @@ impl CpcTab {
                     }
                 }
             });
-            let note = if self.company.is_empty() {
+            let note = if let Some(e) = &self.companies_error {
+                e.as_str()
+            } else if self.company.is_empty() {
                 if self.companies.is_empty() {
                     "업체는 부가세 집계의 업체 설정에서 추가합니다. 업체를 고르면 품명·계정·유형·단위·금액을 기억합니다."
                 } else {

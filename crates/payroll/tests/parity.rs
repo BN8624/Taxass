@@ -609,3 +609,43 @@ fn business_income_paid_later_is_laid_out_by_attribution_month() {
     assert_eq!(value(&c, "R7"), "1000000");
     assert_eq!(value(&c, "Q5"), "사업소득");
 }
+
+/// 표의 한 칸을 바꾼다(가짜 자료 변형용).
+fn set_cell(s: &mut payroll::Sheet, row: u32, col: u32, value: &str) {
+    let cells = s.rows.get_mut(&row).unwrap();
+    match cells.iter_mut().find(|(c, _)| *c == col) {
+        Some((_, v)) => *v = value.into(),
+        None => cells.push((col, value.into())),
+    }
+}
+
+#[test]
+fn prior_december_leavers_are_noted_only_for_deferred_pay() {
+    // 2024년 12월 대장의 환급자 104를 올해 대장에 없는 사원(199)으로 바꿔 전년 12월 퇴사자로 만든다.
+    let mut prior = prior_december();
+    let code = prior.need(1, "사원코드").unwrap();
+    set_cell(&mut prior, 4, code, "199");
+    let mut l = full_with(vec![prior]);
+    assert_eq!(l.v[0][7], Some(1));
+    let noted = |l: &payroll::Ledger| {
+        payroll::guide_lines(l).iter().any(|(k, v)| k == payroll::CHECK_KEY && v.contains("4행 중도퇴사"))
+    };
+    // 당월지급 결과에는 4행이 없으니 알리지 않는다.
+    assert!(!noted(&l));
+    l.deferred = true;
+    assert!(noted(&l));
+}
+
+#[test]
+fn same_month_note_appears_once_for_several_employees() {
+    // 2월에 106에 더해 105도 환급 후 계속 다니게 한다(합계 행도 맞춘다).
+    let mut sources: Vec<_> =
+        inputs(&fixtures().join("full")).iter().map(|p| payroll::Sheet::read(p).unwrap()).collect();
+    let feb = sources.iter_mut().find(|s| s.kind == payroll::MONTHLY && s.month == 2).unwrap();
+    let tax = feb.need(2, "소득세").unwrap();
+    set_cell(feb, 6, tax, "-45000");
+    set_cell(feb, 8, tax, "95,000");
+    let l = payroll::Ledger::build(&sources).unwrap();
+    let notes = l.notes.iter().filter(|n| n.starts_with("2월 환급 후 이후 대장")).count();
+    assert_eq!(notes, 1, "{:?}", l.notes);
+}

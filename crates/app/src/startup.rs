@@ -66,7 +66,12 @@ fn write_report(text: &str) -> Option<PathBuf> {
 
 fn show_error(text: &str) {
     let report = write_report(text);
-    let mut msg = format!("TaxLoom을 시작하지 못했습니다.\n\n{text}");
+    let heading = if STARTED.load(Ordering::SeqCst) {
+        "TaxLoom에 오류가 생겨 종료합니다. 저장하지 않은 결과는 다시 만들어야 합니다."
+    } else {
+        "TaxLoom을 시작하지 못했습니다."
+    };
+    let mut msg = format!("{heading}\n\n{text}");
     if let Some(p) = report {
         msg.push_str(&format!("\n\n자세한 내용을 다음 파일에 저장했습니다:\n{}", p.display()));
     }

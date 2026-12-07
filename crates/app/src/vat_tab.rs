@@ -402,6 +402,10 @@ impl VatTab {
         if path.extension().is_none() {
             path.set_extension("xlsx");
         }
+        if crate::paths::same_file(&path, &p.file) {
+            alert("저장 실패", "매입매출장 원본과 다른 이름으로 저장하세요.", rfd::MessageLevel::Warning);
+            return;
+        }
         match vat::export_workbook(&p.result, &path) {
             Ok(()) => {
                 alert("저장 완료", &format!("결과 엑셀을 저장했습니다.\n{}", path.display()), rfd::MessageLevel::Info)
