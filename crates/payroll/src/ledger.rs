@@ -127,7 +127,7 @@ fn same_code(a: &str, b: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ledger {
-    /// [월][열]. 0열은 쓰지 않는다. 0행은 전년도 12월(귀속) 급여대장(익월지급용, 넣었을 때만)과 사업·기타소득의
+    /// `[월][열]`. 0열은 쓰지 않는다. 0행은 전년도 12월(귀속) 급여대장(익월지급용, 넣었을 때만)과 사업·기타소득의
     /// 전년도 이전 귀속분(있을 때만). 사업·기타소득도 귀속월 기준이다.
     pub v: Grid,
     /// `EXTRA_KEYS` 순서의 단일 칸 값
@@ -157,7 +157,7 @@ pub struct Ledger {
     pub has_other: bool,
     /// 사업소득(0)·기타소득(1)에 귀속년월과 지급월이 다른 건이 있을 때 그 반기 계 경계와 확인할 건
     pub paid_later: [Option<PaidLater>; 2],
-    /// [월][소득세·지방세] 급여대장의 월 세목 합계(퇴사분 포함)
+    /// `[월][소득세·지방세]`: 급여대장의 월 세목 합계(퇴사분 포함)
     pub net: [[Option<i64>; 2]; 13],
     /// 급여대장에 나온 사원(처음 나온 순서)
     pub employees: Vec<Employee>,

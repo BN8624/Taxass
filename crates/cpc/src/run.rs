@@ -63,7 +63,7 @@ pub struct Request {
     /// 과세 매출이면 true, 면세 매출이면 false
     pub taxable: bool,
     pub periods: Vec<Period>,
-    /// [면세] 1000원 시작 + 250원 단위 모드(월별·면세에서만 켤 수 있다)
+    /// 면세: 1000원 시작 + 250원 단위 모드(월별·면세에서만 켤 수 있다)
     pub unit_250: bool,
     pub unit: i64,
     /// 0이면 미입력(자동)

@@ -586,6 +586,9 @@ fn business_income_is_counted_by_attribution_month_with_halves_cut_at_the_filing
     assert!(line("사업소득 귀속월", "다음 해 1월 지급분 1건"), "{guide:?}");
     assert!(!guide.iter().any(|(k, v)| k == payroll::CHECK_KEY && v.contains("반기가 다릅니다")), "{guide:?}");
     assert!(line("월 열", "Q열은 사업소득(4행 전년도, 1~6, 계, 7~11, 계, 12, 총계)"), "{guide:?}");
+    // 인원도 귀속월별로 센다(귀속과 지급이 같은 자료는 원본 문구 그대로).
+    assert!(line("일용직·사업소득", "귀속월별로 소득자를"), "{guide:?}");
+    assert!(line("연인원", "각 귀속월에 포함"), "{guide:?}");
 
     // 6월 귀속분을 7월에 줬으면 상반기 신고는 귀속 12~5월: 1~5, 계, 6~11, 계, 12
     let mut later = deferred_business();

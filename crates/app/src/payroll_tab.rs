@@ -18,7 +18,9 @@ use crate::{paths, style};
 type GuideLines = Vec<(String, String)>;
 
 /// 미리보기에 보이는 급여 열(결과 양식의 열 번호). 사람이 판단할 부분은 급여뿐이고,
-/// 일용직·사업소득·기타소득은 원천 자료 그대로 결과 엑셀에 들어가므로 화면에 표로 띄우지 않는다.
+/// 일용직·사업소득·기타소득은 결과 엑셀에만 넣고 화면에 표로 띄우지 않는다.
+/// 월별 신고에서 급여 지급 시기 안내(익월지급은 반기 신고에서만 고른다)
+const MONTHLY_PAY_HINT: &str = "월별 신고는 지급 시기와 상관없이 급여대장의 귀속월로 집계합니다.";
 const PREVIEW_COLS: [usize; 10] = [2, 3, 5, 6, 7, 8, 9, 10, 11, 12];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -354,10 +356,12 @@ impl PayrollTab {
                     ui.radio_value(&mut self.deferred, false, "당월지급");
                     ui.add_enabled_ui(self.semiannual, |ui| {
                         ui.radio_value(&mut self.deferred, true, "익월지급")
-                            .on_disabled_hover_text("월별 신고는 지급 시기와 상관없이 급여대장의 귀속월로 집계합니다.");
+                            .on_disabled_hover_text(MONTHLY_PAY_HINT);
                     });
                     ui.add_space(8.0);
-                    let hint = if self.deferred {
+                    let hint = if !self.semiannual {
+                        MONTHLY_PAY_HINT
+                    } else if self.deferred {
                         "귀속월 다음 달 지급. 전년도 12월 급여대장도 함께 넣습니다. 급여는 귀속월 기준(전년12월 / 1~5월 / 계 / 6~11월 / 계 / 12월 / 총계)."
                     } else {
                         "1월분 급여를 1월에 지급하는 경우(귀속월 = 지급월)."
@@ -484,7 +488,7 @@ impl PayrollTab {
             ui.add_space(8.0);
             ui.label(
                 RichText::new(format!(
-                    "일용직 {} · 사업소득 {} · 기타소득 {}은(는) 원천 자료 그대로 결과 엑셀에 들어갑니다.",
+                    "일용직 {} · 사업소득 {} · 기타소득 {}은(는) 결과 엑셀에 귀속월로 모아 넣습니다.",
                     records(ledger.has_daily, ledger.day_records),
                     records(ledger.has_business, ledger.biz_records),
                     records(ledger.has_other, ledger.other_records)

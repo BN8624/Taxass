@@ -29,7 +29,7 @@ impl EmployeeMonth {
 pub struct Employee {
     pub code: String,
     pub name: String,
-    /// [월] 1~12
+    /// 월(1~12)
     pub months: [Option<EmployeeMonth>; 13],
     /// 원본 규칙으로 추정한 퇴사월
     pub inferred_exit: Option<u32>,

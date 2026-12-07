@@ -911,6 +911,8 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
     let count = |has: bool, n: i64| if has { format!("{n}건") } else { "미입력".to_string() };
     let layout = Layout::of(ledger);
     let sheet = sheet_name(ledger);
+    // 표는 귀속월 기준이다. 귀속과 지급이 늘 같은 자료는 원본 문구(지급월) 그대로 둔다.
+    let month_kind = if ledger.paid_later.iter().any(Option::is_some) { "귀속월" } else { "지급월" };
     line("집계 기준", format!("{sheet} 시트의 월별 내역과 합계는 선택한 원천 자료로 작성했습니다."));
     if layout.deferred {
         line(
@@ -1009,7 +1011,10 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
     line("연말정산", "급여대장의 별도 연말정산 세액은 E1:F2에 양수·음수로 나누며 E3:F3에 합산합니다.".into());
     line(
         "일용직·사업소득",
-        "지급월별로 소득자를 한 번씩 셉니다. 일용직은 과세 지급액, 사업소득은 원천의 지급액을 사용합니다.".into(),
+        format!(
+            "{}별로 소득자를 한 번씩 셉니다. 일용직은 과세 지급액, 사업소득은 원천의 지급액을 사용합니다.",
+            month_kind
+        ),
     );
     let other: Vec<String> = (21..=24).map(|c| final_col(c, &month_columns)).collect();
     line(
@@ -1050,7 +1055,9 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
     );
     line(
         "연인원",
-        "반기·연간 인원은 월별 인원의 합입니다. 같은 소득자가 여러 달에 걸쳐 지급받으면 각 지급월에 포함됩니다.".into(),
+        format!(
+            "반기·연간 인원은 월별 인원의 합입니다. 같은 소득자가 여러 달에 걸쳐 지급받으면 각 {month_kind}에 포함됩니다."
+        ),
     );
     for note in &ledger.notes {
         line(CHECK_KEY, note.clone());
