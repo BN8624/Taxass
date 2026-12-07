@@ -362,6 +362,37 @@ fn exit_list_with_month_and_half_totals_and_retirement_pay() {
 }
 
 #[test]
+fn deferred_pay_exit_list_halves_follow_the_salary_table() {
+    // 익월지급이면 급여 표처럼 1~5월 계, 6~11월 계, 12월은 계 없이 따로(다음 해 상반기 신고분)
+    let exits = exit_list(&[
+        &["104", "가상사", "완료/마감"],
+        &["101", "가상일", "완료/마감"],
+        &["103", "가상삼", "완료/마감"],
+        &["102", "가상이", "완료/마감"],
+    ]);
+    let mut l = full_with(vec![prior_december(), exits]);
+    l.deferred = true;
+    let c = cells(&payroll::workbook_bytes(&l).unwrap(), SHEET);
+    let lines: Vec<[String; 3]> = (31..=38).map(|r| ["B", "C", "D"].map(|a| value(&c, &format!("{a}{r}")))).collect();
+    let want = [
+        ["5", "가상이", ""],
+        ["", "계", "1"],
+        ["8", "가상삼", ""],
+        ["", "계", "1"],
+        ["12", "가상사", ""],
+        ["", "가상일", ""],
+        ["", "월계", "2"],
+        ["", "", ""],
+    ];
+    assert_eq!(lines, want.map(|r| r.map(String::from)));
+    let guide = payroll::guide_lines(&l);
+    assert!(
+        guide.iter().any(|(k, v)| k == "중도퇴사자" && v.contains("반기 계는 급여 표처럼 1~5월·6~11월로 묶고 12월")),
+        "{guide:?}"
+    );
+}
+
+#[test]
 fn inferred_exit_missing_from_list_is_reported() {
     // 104(12월 환급 퇴사)를 목록에서 빼면 알린다. 퇴직소득 자료가 없으면 금액은 빈칸이다.
     let l = full_with(vec![exit_list(&[&["102", "가상이", "완료/마감"], &["103", "가상삼", "완료/마감"]])]);

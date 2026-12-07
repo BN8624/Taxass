@@ -554,7 +554,8 @@ impl Writer {
 
     /// 표 아래 중도퇴사자 목록. 머리글(B열 "퇴직소득") 다음 줄부터 퇴사월(B, 그 달 첫 줄에만)·성명(C)과
     /// 퇴직금(E)·퇴직소득세(F)·퇴직지방소득세(G)를 적는다. 같은 달에 두 명 이상이면 월계,
-    /// 반기 신고면 퇴사자가 있는 반기마다 계를 붙인다(C열에 이름표, D열에 인원).
+    /// 반기 신고면 급여 표의 두 반기 계(익월지급이면 1~5월·6~11월, 12월은 계 없이)마다 퇴사자가 있으면
+    /// 계를 붙인다(C열에 이름표, D열에 인원).
     /// 마지막으로 쓴 행 번호를 돌려준다(목록이 없으면 0).
     fn exit_rows(&mut self, grid: &mut Element, ledger: &Ledger, layout: Layout) -> usize {
         if ledger.exits.is_empty() {
@@ -603,8 +604,18 @@ impl Writer {
         let header = layout.row(27) + EXITS_GAP;
         text(grid, "B", header, "퇴직소득");
         let mut row = header + 1;
-        let halves: &[(u32, u32)] = if layout.semiannual { &[(1, 6), (7, 12)] } else { &[(1, 12)] };
-        for &(first, last) in halves {
+        // (첫 달, 끝 달, 계를 붙이는지)
+        let spans: Vec<(u32, u32, bool)> = if layout.semiannual {
+            let salary = layout.groups[0];
+            let mut spans: Vec<_> = salary.sums().map(|(_, ms)| (*ms.start() as u32, *ms.end() as u32, true)).into();
+            if salary.tail().is_some() {
+                spans.push((12, 12, false));
+            }
+            spans
+        } else {
+            vec![(1, 12, false)]
+        };
+        for (first, last, half_total) in spans {
             let mut half_people = Vec::new();
             for m in first..=last {
                 let mut month_people = Vec::new();
@@ -619,7 +630,7 @@ impl Writer {
                 }
                 half_people.extend(month_people);
             }
-            if layout.semiannual && !half_people.is_empty() {
+            if half_total && !half_people.is_empty() {
                 subtotal(self, grid, row, "계", &half_people);
                 row += 1;
             }
@@ -1069,7 +1080,9 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
         );
     }
     if !ledger.exits.is_empty() {
-        let totals = if layout.semiannual {
+        let totals = if layout.deferred {
+            "같은 달 퇴사자가 둘 이상이면 월계, 퇴사자가 있는 반기마다 계를 붙이고 D열에 인원을 적습니다. 반기 계는 급여 표처럼 1~5월·6~11월로 묶고 12월은 계 없이 따로 둡니다."
+        } else if layout.semiannual {
             "같은 달 퇴사자가 둘 이상이면 월계, 퇴사자가 있는 반기마다 계를 붙이고 D열에 인원을 적습니다."
         } else {
             "같은 달 퇴사자가 둘 이상이면 월계를 붙이고 D열에 인원을 적습니다."
