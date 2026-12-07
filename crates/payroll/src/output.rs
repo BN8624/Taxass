@@ -234,7 +234,7 @@ fn group_visible(ledger: &Ledger, g: usize) -> bool {
     match g {
         0 => ledger.has_daily,
         1 => ledger.has_business,
-        _ => ledger.has_other || (1..=12).any(|m| (21..=24).any(|c| ledger.v[m][c].is_some())),
+        _ => ledger.has_other,
     }
 }
 
@@ -534,11 +534,7 @@ impl Writer {
             if c == 1 && !ledger.employer.is_empty() {
                 width = width.max(text_width(&ledger.employer).min(EMPLOYER_MAX_WIDTH));
             }
-            let unused_other = c >= 21 && !ledger.has_other && !(1..=12).any(|m| ledger.v[m][c].is_some());
-            if ((13..=16).contains(&c) && !ledger.has_daily)
-                || ((17..=20).contains(&c) && !ledger.has_business)
-                || unused_other
-            {
+            if c >= GROUP_FIRST_COLS[0] && !group_visible(ledger, (c - GROUP_FIRST_COLS[0]) / 4) {
                 col_el.set_attr("hidden", "1");
             }
             for (key, value) in numbers {

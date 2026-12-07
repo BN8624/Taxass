@@ -17,10 +17,10 @@ use crate::{paths, style};
 /// 결과 엑셀 작성 안내의 (구분, 내용) 줄
 type GuideLines = Vec<(String, String)>;
 
-/// 미리보기에 보이는 급여 열(결과 양식의 열 번호). 사람이 판단할 부분은 급여뿐이고,
-/// 일용직·사업소득·기타소득은 결과 엑셀에만 넣고 화면에 표로 띄우지 않는다.
 /// 월별 신고에서 급여 지급 시기 안내(익월지급은 반기 신고에서만 고른다)
 const MONTHLY_PAY_HINT: &str = "월별 신고는 지급 시기와 상관없이 급여대장의 귀속월로 집계합니다.";
+/// 미리보기에 보이는 급여 열(결과 양식의 열 번호). 사람이 판단할 부분은 급여뿐이고,
+/// 일용직·사업소득·기타소득은 결과 엑셀에만 넣고 화면에 표로 띄우지 않는다.
 const PREVIEW_COLS: [usize; 10] = [2, 3, 5, 6, 7, 8, 9, 10, 11, 12];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,7 +36,8 @@ pub struct PayrollTab {
     status: String,
     /// 신고 주기: 반기면 true(반기별 집계), 월별이면 false(월별 집계)
     semiannual: bool,
-    /// 급여 지급 시기: 익월지급(귀속월 다음 달 지급)이면 true. 반기 신고에서만 고를 수 있다.
+    /// 반기 신고의 급여 지급 시기: 익월지급(귀속월 다음 달 지급)이면 true. 월별 신고에서는 쓰지 않고
+    /// (`Self::deferred_pay`), 반기로 돌아오면 고른 값 그대로다.
     deferred: bool,
     /// 결과 엑셀 A1과 파일 이름에 쓸 업체명. 처음엔 기억한 이름 또는 파일명의 사업장명.
     employer: String,
@@ -222,11 +223,16 @@ impl PayrollTab {
         self.import(paths, expected);
     }
 
+    /// 결과에 쓸 지급 시기: 익월지급은 반기 신고에서만 집계한다.
+    fn deferred_pay(&self) -> bool {
+        self.semiannual && self.deferred
+    }
+
     /// 고른 신고 주기·지급 시기를 넣은 장부
     fn configured(&self, ledger: &Ledger) -> Ledger {
         let mut ledger = ledger.clone();
         ledger.semiannual = self.semiannual;
-        ledger.deferred = self.semiannual && self.deferred;
+        ledger.deferred = self.deferred_pay();
         ledger
     }
 
@@ -346,18 +352,19 @@ impl PayrollTab {
                     };
                     ui.label(RichText::new(hint).small().color(style::MUTED));
                 });
-                if !self.semiannual {
-                    self.deferred = false;
-                }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("급여 지급").strong());
                     ui.add_space(8.0);
-                    ui.radio_value(&mut self.deferred, false, "당월지급");
+                    // 월별에서는 당월지급으로 보이되, 반기에서 고른 값은 바꾸지 않는다.
+                    let mut deferred = self.deferred_pay();
+                    ui.radio_value(&mut deferred, false, "당월지급");
                     ui.add_enabled_ui(self.semiannual, |ui| {
-                        ui.radio_value(&mut self.deferred, true, "익월지급")
-                            .on_disabled_hover_text(MONTHLY_PAY_HINT);
+                        ui.radio_value(&mut deferred, true, "익월지급").on_disabled_hover_text(MONTHLY_PAY_HINT);
                     });
+                    if self.semiannual {
+                        self.deferred = deferred;
+                    }
                     ui.add_space(8.0);
                     let hint = if !self.semiannual {
                         MONTHLY_PAY_HINT
@@ -368,7 +375,7 @@ impl PayrollTab {
                     };
                     ui.label(RichText::new(hint).small().color(style::MUTED));
                 });
-                if self.deferred
+                if self.deferred_pay()
                     && let Some(l) = &self.ledger
                     && !l.has_prior_december()
                 {
@@ -461,7 +468,7 @@ impl PayrollTab {
 
     fn summary_ui(&mut self, ui: &mut egui::Ui) {
         let Some(ledger) = &self.ledger else { return };
-        let key = (self.semiannual, self.deferred);
+        let key = (self.semiannual, self.deferred_pay());
         if self.guide.as_ref().is_none_or(|(k, _)| *k != key) {
             self.guide = Some((key, payroll::guide_lines(&self.configured(ledger))));
         }
