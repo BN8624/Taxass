@@ -1,0 +1,26 @@
+[package]
+name = "cardsales"
+description = "카드매출(cardsales.or.kr) 매입내역을 받아 '신용카드 매출' 양식 엑셀로 바꾸기"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow = "1"
+base64 = "0.23"
+calamine = "0.39"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+regex = "1"
+rust_xlsxwriter = "0.105"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "sync", "net", "io-std"] }
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Registry"] }
+
+[dev-dependencies]
+sha2 = "0.11"

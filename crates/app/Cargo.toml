@@ -1,6 +1,6 @@
 [package]
 name = "taxass"
-description = "급여·부가세·건별산출·거래처 원장 대조 통합 앱"
+description = "급여·부가세·건별산출·카드매출·제로페이·거래처 원장 대조 통합 앱"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,6 +16,8 @@ cpc = { path = "../cpc" }
 payroll = { path = "../payroll" }
 vat = { path = "../vat" }
 ledger = { path = "../ledger" }
+cardsales = { path = "../cardsales" }
+tokio = { version = "1", features = ["rt-multi-thread"] }
 rust_decimal = "1"
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

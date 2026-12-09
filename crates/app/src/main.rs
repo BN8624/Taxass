@@ -1,7 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Taxass: 급여·소득 집계, 부가세 집계, 건별산출, 거래처 원장 대조를 한 창에서 쓰는 Windows 앱.
+//! Taxass: 급여·소득 집계, 부가세 집계, 건별산출, 카드매출, 제로페이, 거래처 원장 대조를 한 창에서 쓰는 Windows 앱.
 
+mod card_tab;
 mod cpc_presets;
 mod cpc_tab;
 mod employer_names;
@@ -27,6 +28,7 @@ struct Taxass {
     vat: vat_tab::VatTab,
     cpc: cpc_tab::CpcTab,
     ledger: ledger_tab::LedgerTab,
+    card: card_tab::CardTab,
     /// 첫 화면에서 창을 모니터 위쪽 가운데로 옮겼는지.
     placed: bool,
 }
@@ -41,6 +43,7 @@ impl Taxass {
             vat: vat_tab::VatTab::default(),
             cpc: cpc_tab::CpcTab::default(),
             ledger: ledger_tab::LedgerTab::default(),
+            card: card_tab::CardTab::default(),
             placed: false,
         };
         // 실행 파일에 엑셀을 끌어 놓거나 "연결 프로그램"으로 열면 그 파일을 바로 연다.
@@ -136,7 +139,8 @@ impl eframe::App for Taxass {
                     Tool::Vat => self.vat.ui(ui),
                     Tool::Cpc => self.cpc.ui(ui),
                     Tool::Ledger => self.ledger.ui(ui),
-                    Tool::Card | Tool::Zeropay => shell::pending_ui(ui, tool),
+                    Tool::Card => self.card.ui(ui),
+                    Tool::Zeropay => shell::pending_ui(ui, tool),
                 }
             });
         if let Some(screen) = next {
@@ -146,6 +150,11 @@ impl eframe::App for Taxass {
 }
 
 fn main() {
+    // 크롬·엣지가 카드매출 확장 프로그램의 연결 도우미로 띄운 경우에는 화면 없이 메시지만 옮긴다.
+    if cardsales::native_host::launched_by_browser() {
+        cardsales::native_host::run();
+        return;
+    }
     startup::install_panic_hook();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

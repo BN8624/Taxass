@@ -4,13 +4,14 @@
 
 ## 1. 무엇을 했나
 
-세 도구를 Rust 데스크톱 앱 하나(`Taxass.exe`, egui)로 합쳤습니다. 2026-12-09부터 저장소를 `BN8624/Taxass`로 옮겨(taxloom `main` 기록을 그대로 이어받음) 거래처 원장 대조(BN8624/ledger)와 카드매출·제로페이를 더하는 중입니다. 앱 이름은 사용자 결정으로 TaxLoom에서 Taxass로 바꿨습니다.
+세 도구를 Rust 데스크톱 앱 하나(`Taxass.exe`, egui)로 합쳤습니다. 2026-12-09부터 저장소를 `BN8624/Taxass`로 옮겨(taxloom `main` 기록을 그대로 이어받음) 거래처 원장 대조(BN8624/ledger)와 카드매출을 더했고 제로페이를 더하는 중입니다. 앱 이름은 사용자 결정으로 TaxLoom에서 Taxass로 바꿨습니다.
 
 | 탭 | 원본 | 원본 형태 | 이식 기준 |
 |---|---|---|---|
 | 급여·소득 집계 | BN8624/Payroll `f3dadd1` | C# WinForms | 결과 엑셀이 원본과 셀 단위로 같음(가짜 자료 + 실제 자료 2개 업체) |
 | 부가세 집계 | BN8624/tally `93509b1`(정본 v3.4) | Python/tkinter | 결과 엑셀이 원본과 셀 단위로 같음(가짜 사례 39개) |
 | 건별산출 | BN8624/cpc `건별_v5.0.html` | 단일 HTML(React) | 결과 행·로그·오류 문구가 원본과 같음(골든 14 + 사례 13) |
+| 카드매출 | PC의 card_sales `43fa3ea`(원격 저장소 없음) | Rust, egui + 크롬·엣지 확장 프로그램 | 받기·변환 코드(`fetch`·`site`·`sheet`·`period`·`bridge`·`ego`·`native_host`·`credentials`·`settings`)와 테스트를 그대로 옮김. 화면은 원본 egui 화면을 Taxass 안으로 |
 | 거래처 원장 대조 | BN8624/ledger `4d5dcea`(v0.1.10) | Rust, WebView2 창 + axum + web/ | 계산·엑셀·인쇄 코드(`import`·`review`·`output`·`model`)와 테스트를 그대로 옮김. 화면만 egui로 다시 그림 |
 
 이식이 끝난 뒤 사용자 요청으로 기능을 더하고 결과 엑셀 모양을 바꿨습니다(아래 3장). 원본과 같음을 보는 비교 테스트는 **원본에 없는 추가분을 빼고** 비교합니다(5장).
@@ -29,7 +30,7 @@
 ## 3. 원본과 달라진 점(사용자 요청)
 
 ### 공통
-- 화면 틀(확정 시안 1-B, `crates/app/src/shell.rs`): 켜면 런처 홈(위 로고 줄, 짙은 청록 띠에 `무엇을 할까요?`와 글자 타일 한 줄 4개: 급여·부가세·건별·원장 / 카드·제로는 `확인 전`). 타일을 누르면 도구 화면: 왼쪽 짙은 청록 메뉴(홈 / 원천세: 급여·소득 집계 / 부가세: 부가세 집계·건별산출·카드매출·제로페이 / 장부 검토: 거래처 원장 대조, 맨 아래 버전). 부가세 묶음은 위쪽 탭으로도 오간다. 업체 선택은 화면 틀에 두지 않고 도구마다 지금처럼 따로 기억한다. 건별산출이 처리 중이면 다른 화면으로 옮기지 못한다(전과 같음). 홈에 파일을 끌어 놓으면 실행 파일에 끌어 놓을 때와 같이 연다.
+- 화면 틀(확정 시안 1-B, `crates/app/src/shell.rs`): 켜면 런처 홈(위 로고 줄, 짙은 청록 띠에 `무엇을 할까요?`와 글자 타일 한 줄 4개: 급여·부가세·건별·원장 / 카드·제로). 타일을 누르면 도구 화면: 왼쪽 짙은 청록 메뉴(홈 / 원천세: 급여·소득 집계 / 부가세: 부가세 집계·건별산출·카드매출·제로페이 / 장부 검토: 거래처 원장 대조, 맨 아래 버전). 부가세 묶음은 위쪽 탭으로도 오간다. 업체 선택은 화면 틀에 두지 않고 도구마다 지금처럼 따로 기억한다. 건별산출이 처리 중이면 다른 화면으로 옮기지 못한다(전과 같음). 홈에 파일을 끌어 놓으면 실행 파일에 끌어 놓을 때와 같이 연다.
 - 설정 위치를 `%APPDATA%\Taxass`로 옮김(`companies.json`, `cpc_presets.json`, `payroll_employers.json`). 새 위치에 파일이 없으면 예전 `%APPDATA%\TaxLoom`의 같은 파일을, 그다음 실행 파일 옆 `data\companies.json`을 처음 한 번 가져옴. (`crates/app/src/paths.rs`)
 - 창 제목과 오른쪽 위에 버전 `0.1.0 (커밋 7자리)`. (`crates/app/build.rs`가 `TAXASS_BUILD` 설정)
 - 켜면 창을 모니터 위쪽 가운데에 둠. 화면이 낮으면 작업 표시줄에 가리지 않게 높이를 줄임(최소 600). (`main.rs` `place_window`)
@@ -96,6 +97,14 @@
 - 인쇄: 원본은 WebView2 창에서 바로 인쇄. 이제는 A4 세로 HTML(원본 `print.css` 그대로)을 `%TEMP%\Taxass\print`에 써서 기본 브라우저로 열고, 그 페이지의 `인쇄` 단추가 브라우저 인쇄 창을 띄움. 한 시간 지난 인쇄 파일은 다음 인쇄 때 지움.
 - 엑셀 저장은 저장 창(넣은 원장 폴더에서 시작, 원본 파일 이름 제안), 넣은 원장 파일 위에는 저장하지 못함. 저장·오류 안내는 화면 아래 알림(원장 창 위에도 보임).
 
+### 카드매출 (`crates/cardsales`, `crates/app/src/card_tab.rs`)
+- 흐름은 원본과 같음: 브라우저(크롬·엣지 확장 프로그램 또는 에고라이트)에 사용자가 미리 로그인 → 기간(월) → 저장 폴더 → 받기. 달마다 조회하고 하루별 건수를 1만 건 이하로 묶어 엑셀을 받은 뒤 `신용카드 매출` 양식 xlsx 한 파일로 저장(`카드매입내역_{상호}_{기간}.xlsx`).
+- 설정·상호 목록은 원본 위치 그대로(`%LOCALAPPDATA%\card_sales`의 `settings.json`, DPAPI로 잠근 `companies.dat`)라 예전 앱에서 쓰던 저장 폴더·상호 이름이 이어짐.
+- 크롬·엣지 연결: 처음 카드매출 화면을 열 때 파이프(`card_sales_bridge_{사용자}`)를 열고, `Taxass.exe` 복사본(`%LOCALAPPDATA%\card_sales\Taxass_host.exe`)을 연결 도우미 `com.card_sales.bridge`로 HKCU에 등록. 브라우저가 `chrome-extension://…` 인자로 띄우면 `main`이 화면 없이 메시지만 옮김. 도우미 이름·확장 프로그램 key(ID)는 원본과 같아 이미 설치한 확장 프로그램을 그대로 씀.
+- 확장 프로그램 파일은 실행 파일에 담아 두고 `%LOCALAPPDATA%\card_sales\extension`에 풀어 설치 안내에 그 폴더를 보임(원본은 zip의 `extension` 폴더).
+- 예전 카드매출 앱이 켜져 있으면 파이프를 먼저 잡은 쪽이 확장 프로그램과 이어짐. 원본의 시험용 환경 변수(`CARD_SALES_STORE`·`CARD_SALES_SITE_URL`)와 화면 확대(1.1배)는 뺌.
+- 시험 자료의 승인번호·카드번호·카드사·가맹점그룹 코드·금액은 가짜 값으로 바꿈.
+
 ### 검토했지만 하지 않기로 한 것
 - 끌어 놓은 파일을 탭에 자동 배정(매입매출장 파일명에 업체명이 없음)
 - 급여 I23/J23 자동 채우기
@@ -114,6 +123,7 @@ crates/payroll  급여 집계. 결과 엑셀은 assets/template.xlsx의 XML을 �
   src/output.rs   결과 엑셀(Layout: 반기/월별 행 매핑, exit_rows, print_setup, guide_lines, workbook_bytes)
 crates/vat      부가세 집계(정본 v3.4 규칙), settings.rs가 업체 설정 저장소
 crates/ledger   거래처 원장 대조(원본 ledger의 계산·엑셀·인쇄 코드)
+crates/cardsales 카드매출 받기·변환(원본 card_sales의 화면 밖 코드, extension/ 확장 프로그램)
 crates/app      egui 화면. shell.rs(런처 홈·왼쪽 메뉴·부가세 탭), paths.rs, cpc_presets.rs, employer_names.rs, *_tab.rs
 tools/*-parity  원본을 실제로 돌려 기대값을 만드는 스크립트
 ```

@@ -1,0 +1,86 @@
+// 자료를 받을 브라우저(에고라이트 / 크롬·엣지 확장 프로그램)를 고르고, 두 방식이 함께 쓰는 요청·결과 형식을 정의하는 모듈
+use std::path::Path;
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+
+use crate::bridge::Extension;
+use crate::ego::Ego;
+use crate::site::MerchantGroup;
+
+/// 사용자가 미리 로그인해 두는 브라우저. 처음 켜는 사람은 대부분 크롬·엣지를 쓰므로 그것이 기본.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserKind {
+    Ego,
+    /// 크롬·엣지에 설치한 확장 프로그램.
+    #[default]
+    Extension,
+}
+
+impl BrowserKind {
+    pub const ALL: [BrowserKind; 2] = [BrowserKind::Extension, BrowserKind::Ego];
+
+    /// 따로 설치할 것(확장 프로그램)이 있는지.
+    pub fn needs_install_guide(self) -> bool {
+        self == BrowserKind::Extension
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BrowserKind::Ego => "에고라이트",
+            BrowserKind::Extension => "크롬·엣지 (확장 프로그램)",
+        }
+    }
+}
+
+/// 고른 방식의 브라우저.
+pub enum Browser {
+    Ego(Ego),
+    Extension(Extension),
+}
+
+impl Browser {
+    pub fn new(kind: BrowserKind, base: &str) -> Self {
+        match kind {
+            BrowserKind::Ego => Browser::Ego(Ego::new(None, base)),
+            BrowserKind::Extension => Browser::Extension(Extension::new(base)),
+        }
+    }
+
+    /// 로그인된 계정을 확인한 뒤 요청들을 차례로 실행한다. finish는 에고라이트 작업공간을 정리할지.
+    pub async fn run(&self, requests: &[FetchRequest], finish: bool) -> Result<JobOutput> {
+        match self {
+            Browser::Ego(e) => e.run(requests, finish).await,
+            Browser::Extension(x) => x.run(requests).await,
+        }
+    }
+}
+
+/// 페이지 안에서 보낼 요청 하나. 응답 본문은 save_as 파일로 저장된다.
+#[derive(Debug, Clone, Serialize)]
+pub struct FetchRequest {
+    pub url: String,
+    pub headers: serde_json::Map<String, serde_json::Value>,
+    #[serde(rename = "saveAs")]
+    pub save_as: String,
+}
+
+impl FetchRequest {
+    pub fn new(url: String, save_as: &Path) -> Self {
+        Self { url, headers: Default::default(), save_as: save_as.to_string_lossy().replace('\\', "/") }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchResult {
+    pub status: u16,
+    pub content_type: String,
+}
+
+/// 브라우저 작업 한 번의 결과.
+pub struct JobOutput {
+    pub member_id: Option<String>,
+    pub groups: Vec<MerchantGroup>,
+    pub results: Vec<FetchResult>,
+}

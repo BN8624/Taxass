@@ -94,7 +94,7 @@ impl Tool {
 
     /// 자료를 아직 확인하지 못한 도구('확인 전' 표시)
     pub fn pending(self) -> bool {
-        matches!(self, Tool::Card | Tool::Zeropay)
+        matches!(self, Tool::Zeropay)
     }
 
     /// 왼쪽 메뉴에 보이는 순서대로 그 묶음의 도구

@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Taxass 카드매출 도우미",
+  "version": "0.1.0",
+  "description": "Taxass 카드매출이, 사용자가 로그인해 둔 cardsales.or.kr 탭에서 조회·엑셀을 받도록 돕습니다.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoDLipkqb2ILHTkyIz6UzZpXmJ5vUdzX8nuheRio7q/qgdZiZhqYcg4tKSZa/P12Y2N9ssHn1ppNhtOViUnK+HJ9ChQZ+4bu2QTKrYKqB4ju+lkSGSTvGjiLDq9bA1U/+MIo5rEIOShpgTzDakxuQTxdA9k5i5YEl3qI3QBVpGeS42iF17JGhIh9tf2abJnJJrZ2PwIwbiz6m7HjP2MfY6sUE8j2ENrIMYjreVfegOTPHJgs5r/ZoJNxiMtwuOiO/SYDOWw8aSYFn0xkEQesKSj6frA3Sy29NtDNu1IzbvqJan5WwOYymQPJw31bYxylaiRaygdY6AeOObuuN9Eu4SwIDAQAB",
+  "permissions": ["nativeMessaging", "scripting", "alarms"],
+  "host_permissions": ["https://www.cardsales.or.kr/*"],
+  "background": { "service_worker": "background.js" },
+  "minimum_chrome_version": "116"
+}

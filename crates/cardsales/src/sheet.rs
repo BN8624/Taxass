@@ -1,0 +1,308 @@
+// 사이트 상세 엑셀(.xls)을 읽어 '신용카드 매출' 양식의 .xlsx로 옮겨 쓰는 모듈
+use std::io::Cursor;
+use std::path::Path;
+
+use anyhow::{Context, Result, anyhow, bail};
+use calamine::{Data, Range, Reader, Xls};
+use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, IgnoreError, Workbook};
+
+/// 결과 양식 한 줄.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Record {
+    pub trade_date: String,
+    pub approval_no: String,
+    pub card_company: String,
+    pub card_no: String,
+    pub card_type: String,
+    pub sales_amount: f64,
+    pub fee: f64,
+    pub payout: f64,
+    pub pay_date: String,
+}
+
+/// 사이트 엑셀에서 읽을 열 (헤더 이름 기준으로 찾는다).
+const COL_TRADE_DATE: &str = "거래일자";
+const COL_APPROVAL: &str = "승인번호";
+const COL_CARD_CO: &str = "카드사";
+const COL_CARD_NO: &str = "카드번호";
+const COL_CARD_TYPE: &str = "카드종류";
+const COL_AMOUNT: &str = "매입금액";
+const COL_FEE: &str = "수수료합계(B)";
+const COL_PAYOUT: &str = "지급금액(A-B-C)";
+const COL_PAY_DATE: &str = "지급예정일";
+
+/// 사이트 .xls 파일 내용을 Record 목록으로 바꾼다.
+pub fn parse_site_xls(bytes: &[u8]) -> Result<Vec<Record>> {
+    let mut wb = Xls::new(Cursor::new(bytes)).context("사이트 엑셀을 열 수 없습니다")?;
+    let range = wb.worksheet_range_at(0).ok_or_else(|| anyhow!("사이트 엑셀에 시트가 없습니다"))??;
+    records_from_range(&range)
+}
+
+fn cell_text(d: &Data) -> String {
+    match d {
+        Data::Empty => String::new(),
+        Data::String(s) => s.trim().to_string(),
+        Data::Float(f) if f.fract() == 0.0 => format!("{f:.0}"),
+        other => other.to_string().trim().to_string(),
+    }
+}
+
+fn cell_number(d: &Data, what: &str) -> Result<f64> {
+    match d {
+        Data::Float(f) => Ok(*f),
+        Data::Int(i) => Ok(*i as f64),
+        Data::Empty => Ok(0.0),
+        Data::String(s) => {
+            let t: String = s.chars().filter(|c| !matches!(c, ',' | ' ')).collect();
+            if t.is_empty() || t == "-" {
+                Ok(0.0)
+            } else {
+                t.parse().map_err(|_| anyhow!("{what} 값을 숫자로 읽을 수 없습니다: {s}"))
+            }
+        }
+        other => bail!("{what} 값을 숫자로 읽을 수 없습니다: {other}"),
+    }
+}
+
+/// "20261103" 또는 "2026-11-03" → "2026-11-03".
+pub fn normalize_date(s: &str) -> String {
+    let t = s.trim();
+    let digits: String = t.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() == 8 && t.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '.' | '/')) {
+        format!("{}-{}-{}", &digits[..4], &digits[4..6], &digits[6..])
+    } else {
+        t.to_string()
+    }
+}
+
+pub fn records_from_range(range: &Range<Data>) -> Result<Vec<Record>> {
+    let rows: Vec<&[Data]> = range.rows().collect();
+    let header_idx = rows
+        .iter()
+        .position(|r| r.iter().any(|c| cell_text(c) == COL_APPROVAL) && r.iter().any(|c| cell_text(c) == COL_PAY_DATE))
+        .ok_or_else(|| anyhow!("사이트 엑셀에서 헤더 줄을 찾지 못했습니다"))?;
+    let header: Vec<String> = rows[header_idx].iter().map(cell_text).collect();
+    let col = |name: &str| -> Result<usize> {
+        header.iter().position(|h| h == name).ok_or_else(|| anyhow!("사이트 엑셀에 '{name}' 열이 없습니다"))
+    };
+    let (c_trade, c_appr, c_co, c_no, c_type) =
+        (col(COL_TRADE_DATE)?, col(COL_APPROVAL)?, col(COL_CARD_CO)?, col(COL_CARD_NO)?, col(COL_CARD_TYPE)?);
+    let (c_amt, c_fee, c_pay, c_pdate) = (col(COL_AMOUNT)?, col(COL_FEE)?, col(COL_PAYOUT)?, col(COL_PAY_DATE)?);
+
+    let empty = Data::Empty;
+    let mut out = Vec::new();
+    for row in &rows[header_idx + 1..] {
+        let get = |i: usize| row.get(i).unwrap_or(&empty);
+        if cell_text(get(c_appr)).is_empty() && cell_text(get(c_trade)).is_empty() {
+            continue;
+        }
+        out.push(Record {
+            trade_date: normalize_date(&cell_text(get(c_trade))),
+            approval_no: cell_text(get(c_appr)),
+            card_company: cell_text(get(c_co)),
+            card_no: cell_text(get(c_no)),
+            card_type: cell_text(get(c_type)),
+            sales_amount: cell_number(get(c_amt), COL_AMOUNT)?,
+            fee: cell_number(get(c_fee), COL_FEE)?,
+            payout: cell_number(get(c_pay), COL_PAYOUT)?,
+            pay_date: normalize_date(&cell_text(get(c_pdate))),
+        });
+    }
+    Ok(out)
+}
+
+pub const SHEET_NAME: &str = "신용카드 매출";
+const HEADERS: [&str; 9] =
+    ["거래일자", "승인번호", "카드사", "카드번호", "카드종류", "매출금액", "수수료", "지급금액", "지급예정일자"];
+/// 샘플 양식의 열 너비(문자 수).
+const WIDTHS: [f64; 9] = [15.71, 20.71, 20.71, 35.71, 20.71, 20.71, 20.71, 20.71, 15.71];
+
+/// Record 목록을 샘플 양식과 같은 모양의 .xlsx로 저장한다.
+pub fn write_xlsx(path: &Path, records: &[Record]) -> Result<()> {
+    let mut wb = Workbook::new();
+    let ws = wb.add_worksheet();
+    ws.set_name(SHEET_NAME)?;
+
+    let base = Format::new().set_font_name("돋움").set_font_size(11).set_border(FormatBorder::Thin);
+    let header = base
+        .clone()
+        .set_background_color(Color::RGB(0x99CCFF))
+        .set_align(FormatAlign::Center)
+        .set_align(FormatAlign::VerticalCenter);
+    let header_red = header.clone().set_font_color(Color::Red);
+    let text = base.clone().set_num_format("@").set_align(FormatAlign::VerticalCenter);
+    let center = text.clone().set_align(FormatAlign::Center);
+    let amount = base.clone().set_num_format("#,##0_ ").set_align(FormatAlign::VerticalCenter);
+    let signed = base.clone().set_num_format("#,##0_ ;[Red]\\-#,##0\\ ").set_align(FormatAlign::VerticalCenter);
+
+    for (c, (h, w)) in HEADERS.iter().zip(WIDTHS).enumerate() {
+        let c = c as u16;
+        ws.set_column_width(c, w)?;
+        let f = if matches!(*h, "거래일자" | "매출금액") { &header_red } else { &header };
+        ws.write_string_with_format(0, c, *h, f)?;
+    }
+    ws.set_row_height(0, 25.5)?;
+
+    for (i, r) in records.iter().enumerate() {
+        let row = (i + 1) as u32;
+        ws.write_string_with_format(row, 0, &r.trade_date, &center)?;
+        ws.write_string_with_format(row, 1, &r.approval_no, &text)?;
+        ws.write_string_with_format(row, 2, &r.card_company, &text)?;
+        ws.write_string_with_format(row, 3, &r.card_no, &text)?;
+        ws.write_string_with_format(row, 4, &r.card_type, &text)?;
+        ws.write_number_with_format(row, 5, r.sales_amount, &amount)?;
+        ws.write_number_with_format(row, 6, r.fee, &signed)?;
+        ws.write_number_with_format(row, 7, r.payout, &signed)?;
+        ws.write_string_with_format(row, 8, &r.pay_date, &center)?;
+        ws.set_row_height(row, 22.5)?;
+    }
+    if !records.is_empty() {
+        // 승인번호처럼 숫자로 된 글자 칸에 엑셀이 경고 표시를 띄우지 않게 한다.
+        ws.ignore_error_range(1, 0, records.len() as u32, 8, IgnoreError::NumberStoredAsText)?;
+    }
+    wb.save(path).with_context(|| format!("{} 저장 실패 (엑셀에서 열려 있으면 닫아 주세요)", path.display()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use calamine::{Xlsx, open_workbook};
+
+    fn site_range() -> Range<Data> {
+        let rows: Vec<Vec<Data>> = vec![
+            vec![Data::String("기간별 매입내역 조회 - 세부내역".into())],
+            vec![Data::String("건수".into()), Data::String("2".into())],
+            [
+                "No.",
+                "거래일자",
+                "매입일자",
+                "승인번호",
+                "카드사",
+                "제휴카드사",
+                "카드번호",
+                "카드종류",
+                "매입금액",
+                "가맹점수수료",
+                "수수료포인트",
+                "수수료포인트률",
+                "기타수수료",
+                "수수료합계(B)",
+                "부가세대리납부금액(C)",
+                "지급금액(A-B-C)",
+                "지급예정일",
+                "MPM QR결제여부",
+            ]
+            .iter()
+            .map(|s| Data::String(s.to_string()))
+            .collect(),
+            vec![
+                Data::String("1".into()),
+                Data::String("2026-10-31".into()),
+                Data::String("2026-11-01".into()),
+                Data::String("00000101".into()),
+                Data::String("가나카드".into()),
+                Data::String("".into()),
+                Data::String("1111-22*-*-*".into()),
+                Data::String("신용카드".into()),
+                Data::Float(15000.0),
+                Data::Float(150.0),
+                Data::Float(22.0),
+                Data::Float(0.0),
+                Data::Float(0.0),
+                Data::Float(172.0),
+                Data::Float(0.0),
+                Data::Float(14828.0),
+                Data::String("20261201".into()),
+                Data::String("-".into()),
+            ],
+            vec![
+                Data::String("2".into()),
+                Data::String("2026-11-02".into()),
+                Data::String("2026-11-03".into()),
+                Data::String("00000202".into()),
+                Data::String("다라카드".into()),
+                Data::Empty,
+                Data::String("3333-44*-*-*".into()),
+                Data::String("체크카드".into()),
+                Data::String("-12,200".into()),
+                Data::Float(-140.0),
+                Data::Float(0.0),
+                Data::Float(0.0),
+                Data::Float(0.0),
+                Data::Float(-140.0),
+                Data::Float(0.0),
+                Data::Float(-12060.0),
+                Data::String("20261104".into()),
+                Data::String("-".into()),
+            ],
+            vec![Data::Empty; 18],
+        ];
+        let mut range = Range::new((0, 0), (rows.len() as u32 - 1, 17));
+        for (r, row) in rows.into_iter().enumerate() {
+            for (c, v) in row.into_iter().enumerate() {
+                range.set_value((r as u32, c as u32), v);
+            }
+        }
+        range
+    }
+
+    #[test]
+    fn maps_site_columns_by_header_name() {
+        let recs = records_from_range(&site_range()).unwrap();
+        assert_eq!(recs.len(), 2);
+        assert_eq!(
+            recs[0],
+            Record {
+                trade_date: "2026-10-31".into(),
+                approval_no: "00000101".into(),
+                card_company: "가나카드".into(),
+                card_no: "1111-22*-*-*".into(),
+                card_type: "신용카드".into(),
+                sales_amount: 15000.0,
+                fee: 172.0,
+                payout: 14828.0,
+                pay_date: "2026-12-01".into(),
+            }
+        );
+        assert_eq!(recs[1].sales_amount, -12200.0);
+        assert_eq!(recs[1].pay_date, "2026-11-04");
+    }
+
+    #[test]
+    fn missing_column_is_an_error() {
+        let mut range = site_range();
+        range.set_value((2, 13), Data::String("수수료".into()));
+        assert!(records_from_range(&range).unwrap_err().to_string().contains("수수료합계(B)"));
+    }
+
+    #[test]
+    fn normalizes_dates() {
+        assert_eq!(normalize_date("20261103"), "2026-11-03");
+        assert_eq!(normalize_date("2026-11-03"), "2026-11-03");
+        assert_eq!(normalize_date(" 2026.11.03 "), "2026-11-03");
+        assert_eq!(normalize_date("-"), "-");
+        assert_eq!(normalize_date(""), "");
+    }
+
+    #[test]
+    fn writes_template_shaped_xlsx() {
+        let recs = records_from_range(&site_range()).unwrap();
+        let dir = std::env::temp_dir().join(format!("card_sales_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.xlsx");
+        write_xlsx(&path, &recs).unwrap();
+
+        let mut wb: Xlsx<_> = open_workbook(&path).unwrap();
+        assert_eq!(wb.sheet_names(), vec![SHEET_NAME.to_string()]);
+        let range = wb.worksheet_range(SHEET_NAME).unwrap();
+        let rows: Vec<Vec<String>> = range.rows().map(|r| r.iter().map(|c| c.to_string()).collect()).collect();
+        assert_eq!(rows[0], HEADERS.map(String::from).to_vec());
+        assert_eq!(
+            rows[1],
+            ["2026-10-31", "00000101", "가나카드", "1111-22*-*-*", "신용카드", "15000", "172", "14828", "2026-12-01"]
+        );
+        assert_eq!(rows.len(), 3);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
