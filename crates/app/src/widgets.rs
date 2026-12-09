@@ -1,4 +1,4 @@
-//! 금액·숫자 입력 칸.
+//! 여러 화면이 함께 쓰는 조각: 금액·숫자 입력 칸, 흰 카드 묶음.
 
 use eframe::egui::{
     self, Align2, TextEdit,
@@ -54,6 +54,22 @@ pub fn digits_edit(ui: &mut egui::Ui, text: &mut String, width: f32) -> egui::Re
         text.retain(|c| c.is_ascii_digit());
     }
     resp
+}
+
+/// 흰 카드 묶음(제목 + 내용). 카드매출·제로페이 화면.
+pub fn section<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(egui::Color32::WHITE)
+        .stroke(egui::Stroke::new(1.0, crate::style::LINE))
+        .corner_radius(10.0)
+        .inner_margin(16.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(egui::RichText::new(title).font(crate::style::bold(15.0)).color(crate::style::INK));
+            ui.add_space(4.0);
+            add(ui)
+        })
+        .inner
 }
 
 #[cfg(test)]

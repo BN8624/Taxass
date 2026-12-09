@@ -14,6 +14,7 @@ use zeropay::state::Status;
 use zeropay::{Action, Model, Update};
 
 use crate::style;
+use crate::widgets::section;
 
 const WAIT: Color32 = Color32::from_rgb(0x87, 0x55, 0x0C);
 const FIRST_YEAR: i32 = 2018;
@@ -399,7 +400,8 @@ impl ZeropayTab {
             );
             ui.add_space(8.0);
             ui.label(RichText::new("상호").small().strong().color(style::MUTED));
-            let edit = ui.add(egui::TextEdit::singleline(name).char_limit(80).desired_width(f32::INFINITY));
+            let edit =
+                crate::ime::hangul_edit(ui, egui::TextEdit::singleline(name).char_limit(80).desired_width(f32::INFINITY));
             if !edit.has_focus() && name.is_empty() {
                 edit.request_focus();
             }
@@ -538,22 +540,6 @@ fn month_picker(ui: &mut egui::Ui, id: &str, m: &mut Ym, years: &[i32]) -> bool 
         },
     );
     *m != before
-}
-
-/// 흰 카드 묶음(제목 + 내용)
-fn section<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::new()
-        .fill(Color32::WHITE)
-        .stroke(Stroke::new(1.0, style::LINE))
-        .corner_radius(10.0)
-        .inner_margin(16.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).font(style::bold(15.0)).color(style::INK));
-            ui.add_space(4.0);
-            add(ui)
-        })
-        .inner
 }
 
 /// 알림 줄(원본의 message 칸). 오류면 붉은 바탕.

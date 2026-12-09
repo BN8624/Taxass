@@ -533,7 +533,8 @@ impl LedgerTab {
                 }
                 // 필터: 검색, 계정, 잔액 유형
                 ui.horizontal_wrapped(|ui| {
-                    ui.add(
+                    crate::ime::hangul_edit(
+                        ui,
                         egui::TextEdit::singleline(&mut review.filter.search)
                             .hint_text("거래처명 또는 코드 검색")
                             .desired_width(240.0),
@@ -574,7 +575,8 @@ impl LedgerTab {
                 if review.filter != before {
                     review.selected.clear();
                 }
-                let visible: Vec<String> = review.visible().iter().map(|r| r.vendor.key()).collect();
+                // 표가 선택(`selected`)을 고치는 동안에도 줄을 빌려 쓰도록 필드를 따로 빌린다.
+                let visible: Vec<&ResultRow> = review.report.rows.iter().filter(|r| review.filter.shows(r)).collect();
                 // 선택 줄
                 egui::Frame::new()
                     .fill(Color32::from_rgb(0xE8, 0xF3, 0xF1))
@@ -609,7 +611,11 @@ impl LedgerTab {
                     ui.label(RichText::new(text).color(style::MUTED));
                     return;
                 }
-                if let Some(key) = vendor_table(ui, review, &visible) {
+                let truncation =
+                    review.filter.view == View::Anomaly && review.filter.anomaly == AnomalyView::Truncation;
+                let open = vendor_table(ui, &review.report, truncation, &visible, &mut review.selected);
+                drop(visible);
+                if let Some(key) = open {
                     review.open_vendor(&key);
                 }
             });
@@ -676,14 +682,16 @@ enum Action {
     Save(Vec<String>),
 }
 
-/// 거래처 표. 누른 거래처의 원장 키를 돌려준다.
-fn vendor_table(ui: &mut egui::Ui, review: &mut Review, visible: &[String]) -> Option<String> {
-    let truncation = review.filter.view == View::Anomaly && review.filter.anomaly == AnomalyView::Truncation;
-    let report = &review.report;
-    let rows: Vec<&ResultRow> =
-        visible.iter().filter_map(|k| report.rows.iter().find(|r| &r.vendor.key() == k)).collect();
+/// 거래처 표(목록에 보일 줄만 받는다). 누른 거래처의 원장 키를 돌려준다.
+fn vendor_table(
+    ui: &mut egui::Ui,
+    report: &Report,
+    truncation: bool,
+    rows: &[&ResultRow],
+    selected: &mut BTreeSet<String>,
+) -> Option<String> {
     let mut open = None;
-    let all = !review.selected.is_empty() && review.selected.len() == visible.len();
+    let all = !selected.is_empty() && selected.len() == rows.len();
     let mut toggle_all = None;
     let mut toggles = Vec::new();
     let headers: [&str; 3] = if truncation {
@@ -749,7 +757,7 @@ fn vendor_table(ui: &mut egui::Ui, review: &mut Review, visible: &[String]) -> O
                 let first = t.is_none_or(|t| t == 0);
                 table_row.col(|ui| {
                     if first {
-                        let mut checked = review.selected.contains(&key);
+                        let mut checked = selected.contains(&key);
                         if ui.checkbox(&mut checked, "").changed() {
                             toggles.push((key.clone(), checked));
                         }
@@ -797,15 +805,15 @@ fn vendor_table(ui: &mut egui::Ui, review: &mut Review, visible: &[String]) -> O
             });
         });
     match toggle_all {
-        Some(true) => review.selected = visible.iter().cloned().collect(),
-        Some(false) => review.selected.clear(),
+        Some(true) => *selected = rows.iter().map(|r| r.vendor.key()).collect(),
+        Some(false) => selected.clear(),
         None => {}
     }
     for (key, on) in toggles {
         if on {
-            review.selected.insert(key);
+            selected.insert(key);
         } else {
-            review.selected.remove(&key);
+            selected.remove(&key);
         }
     }
     open

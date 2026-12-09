@@ -14,9 +14,10 @@ use cardsales::native_host;
 use cardsales::period::Month;
 use cardsales::settings::{self, Settings};
 use chrono::Datelike;
-use eframe::egui::{self, Color32, RichText, Stroke};
+use eframe::egui::{self, Color32, RichText};
 
 use crate::style;
+use crate::widgets::section;
 
 const WARN: Color32 = Color32::from_rgb(180, 83, 9);
 
@@ -96,22 +97,6 @@ fn previous_month() -> Month {
     } else {
         Month { year: today.year(), month: today.month() - 1 }
     }
-}
-
-/// 흰 카드 묶음(제목 + 내용).
-fn section<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::new()
-        .fill(Color32::WHITE)
-        .stroke(Stroke::new(1.0, style::LINE))
-        .corner_radius(10.0)
-        .inner_margin(16.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).font(style::bold(15.0)).color(style::INK));
-            ui.add_space(4.0);
-            add(ui)
-        })
-        .inner
 }
 
 impl CardTab {
