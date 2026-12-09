@@ -1,10 +1,10 @@
 # TaxLoom 인수인계
 
-다음 작업 세션이 이어받기 위한 정리입니다. 개발 환경·빌드·테스트는 `README.md`, 이 문서는 **지금까지의 결정·원본과 달라진 점·작업 방식·주의점**을 적습니다. (최종 갱신: 2026-12-07)
+다음 작업 세션이 이어받기 위한 정리입니다. 개발 환경·빌드·테스트는 `README.md`, 이 문서는 **지금까지의 결정·원본과 달라진 점·작업 방식·주의점**을 적습니다. (최종 갱신: 2026-12-09)
 
 ## 1. 무엇을 했나
 
-세 도구를 Rust 데스크톱 앱 하나(`TaxLoom.exe`, egui)로 합쳤습니다.
+세 도구를 Rust 데스크톱 앱 하나(`TaxLoom.exe`, egui)로 합쳤습니다. 2026-12-09부터 저장소를 `BN8624/Taxass`로 옮겨(taxloom `main` 기록을 그대로 이어받음) 거래처 원장 대조(BN8624/ledger)와 카드매출·제로페이를 더하는 중입니다. 앱 이름은 사용자에게 묻기 전까지 TaxLoom으로 둡니다.
 
 | 탭 | 원본 | 원본 형태 | 이식 기준 |
 |---|---|---|---|
@@ -16,11 +16,11 @@
 
 ## 2. 작업 방식
 
-- 저장소: `BN8624/taxloom`(**공개**). 사용자 합의로 `main`에 바로 올립니다. PR은 요청이 있을 때만.
+- 저장소: `BN8624/Taxass`(**공개**). `BN8624/taxloom`·`BN8624/ledger`는 읽기만 하고 push하지 않습니다. 사용자 합의로 `main`에 바로 올립니다. PR은 요청이 있을 때만.
 - `main`에 올리면 GitHub Actions(`.github/workflows/ci.yml`)가 돕니다.
   - `test`: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, 부가세 셀 비교(`tools/vat-parity/check.py`)
   - `windows`: 테스트 후 `TaxLoom.exe` 빌드, 결과물 이름 `TaxLoom-windows`
-- 사용자에게는 Actions 실행 링크(`https://github.com/BN8624/taxloom/actions/runs/<id>`)와 앱에 보일 버전 `0.1.0 (커밋 7자리)`를 알려 줍니다. 사용자는 로그인한 상태에서 페이지 아래 `TaxLoom-windows`로 받습니다.
+- 사용자에게는 Actions 실행 링크(`https://github.com/BN8624/Taxass/actions/runs/<id>`)와 앱에 보일 버전 `0.1.0 (커밋 7자리)`를 알려 줍니다. 사용자는 로그인한 상태에서 페이지 아래 `TaxLoom-windows`로 받습니다.
 - CI의 clippy는 최신 stable이라 로컬보다 엄격할 수 있습니다(예: `single_range_in_vec_init`로 한 번 실패). 올린 뒤 CI 결과까지 확인합니다.
 - 작업 원칙 스킬: `.claude/skills/`(Claude Code)와 `.agents/skills/`(다른 에이전트)에 pstack 스킬 11개(원칙 7개, `tdd`, `blast-radius`, `why`, `bro`, `unslop`). ledger 저장소와 같은 복사본이며 출처·라이선스는 `LICENSE-pstack`. 두 폴더는 같게 유지합니다.
 - 사용자와는 한국어로, 결과 엑셀은 사용자가 직접 고친 파일을 올려 주면 셀 단위로 비교해서 그 모양에 맞추는 방식으로 진행해 왔습니다.
@@ -28,6 +28,7 @@
 ## 3. 원본과 달라진 점(사용자 요청)
 
 ### 공통
+- 화면 틀(확정 시안 1-B, `crates/app/src/shell.rs`): 켜면 런처 홈(위 로고 줄, 짙은 청록 띠에 `무엇을 할까요?`와 글자 타일 한 줄 4개: 급여·부가세·건별·원장 / 카드·제로는 `확인 전`). 타일을 누르면 도구 화면: 왼쪽 짙은 청록 메뉴(홈 / 원천세: 급여·소득 집계 / 부가세: 부가세 집계·건별산출·카드매출·제로페이 / 장부 검토: 거래처 원장 대조, 맨 아래 버전). 부가세 묶음은 위쪽 탭으로도 오간다. 업체 선택은 화면 틀에 두지 않고 도구마다 지금처럼 따로 기억한다. 건별산출이 처리 중이면 다른 화면으로 옮기지 못한다(전과 같음). 홈에 파일을 끌어 놓으면 실행 파일에 끌어 놓을 때와 같이 연다.
 - 설정 위치를 `%APPDATA%\TaxLoom`로 옮김(`companies.json`, `cpc_presets.json`, `payroll_employers.json`). 실행 파일 옆 `data\companies.json`이 있으면 처음 한 번 가져옴. (`crates/app/src/paths.rs`)
 - 창 제목과 오른쪽 위에 버전 `0.1.0 (커밋 7자리)`. (`crates/app/build.rs`가 `TAXLOOM_BUILD` 설정)
 - 켜면 창을 모니터 위쪽 가운데에 둠. 화면이 낮으면 작업 표시줄에 가리지 않게 높이를 줄임(최소 600). (`main.rs` `place_window`)

@@ -11,6 +11,19 @@ pub const ERROR: Color32 = Color32::from_rgb(190, 40, 60);
 pub const OK: Color32 = Color32::from_rgb(20, 120, 80);
 pub const MUTED: Color32 = Color32::from_rgb(100, 110, 115);
 
+/// 화면 틀(런처 띠·왼쪽 메뉴)의 짙은 청록과 그 위의 글자 색
+pub const SIDEBAR: Color32 = Color32::from_rgb(0x17, 0x34, 0x31);
+pub const SIDEBAR_ON: Color32 = TEAL;
+pub const SIDEBAR_HOVER: Color32 = Color32::from_rgb(0x21, 0x44, 0x3F);
+pub const SIDEBAR_TEXT: Color32 = Color32::from_rgb(0xDC, 0xE9, 0xE7);
+pub const SIDEBAR_MUTED: Color32 = Color32::from_rgb(0x9F, 0xC2, 0xBD);
+/// 왼쪽 메뉴 로고 선 색
+pub const LOGO_LIGHT: Color32 = Color32::from_rgb(0x7F, 0xD1, 0xC4);
+/// 도구 화면 바탕
+pub const APP_BG: Color32 = Color32::from_rgb(0xF4, 0xF8, 0xF8);
+/// 화면 틀의 구분선
+pub const LINE: Color32 = Color32::from_rgb(0xD5, 0xE1, 0xE2);
+
 /// 한글 글꼴 후보. 앞에서부터 처음 찾은 것을 쓴다.
 const KOREAN_FONTS: &[&str] = &[
     r"C:\Windows\Fonts\malgun.ttf",
@@ -20,7 +33,32 @@ const KOREAN_FONTS: &[&str] = &[
     "/System/Library/Fonts/AppleSDGothicNeo.ttc",
 ];
 
+/// 굵은 한글 글꼴 후보(런처 타일·제목). 없으면 보통 글꼴로 그린다.
+const KOREAN_BOLD_FONTS: &[&str] =
+    &[r"C:\Windows\Fonts\malgunbd.ttf", "/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf"];
+
+/// 굵은 글꼴을 넣었는지. 넣지 않은 이름의 글꼴 묶음을 쓰면 egui가 멈추므로 따로 기억한다.
+static HAS_BOLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// 굵은 글꼴. 굵은 한글 글꼴이 없으면 보통 글꼴.
+pub fn bold(size: f32) -> FontId {
+    if HAS_BOLD.get().copied().unwrap_or(false) {
+        FontId::new(size, FontFamily::Name("bold".into()))
+    } else {
+        FontId::proportional(size)
+    }
+}
+
 pub fn install(ctx: &egui::Context) {
+    let bold = KOREAN_BOLD_FONTS.iter().find_map(|p| std::fs::read(p).ok());
+    let _ = HAS_BOLD.set(bold.is_some());
+    if let Some(bytes) = bold {
+        ctx.add_font(FontInsert::new(
+            "korean-bold",
+            FontData::from_owned(bytes),
+            vec![InsertFontFamily { family: FontFamily::Name("bold".into()), priority: FontPriority::Highest }],
+        ));
+    }
     if let Some(bytes) = KOREAN_FONTS.iter().find_map(|p| std::fs::read(p).ok()) {
         ctx.add_font(FontInsert::new(
             "korean",

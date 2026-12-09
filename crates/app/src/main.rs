@@ -8,37 +8,20 @@ mod employer_names;
 mod ime;
 mod paths;
 mod payroll_tab;
+mod shell;
 mod startup;
 mod style;
 mod vat_tab;
 mod widgets;
 
 use eframe::egui;
+use shell::{Screen, Tool};
 
 /// 화면에 보이는 버전: `0.1.0 (커밋)`
 pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("TAXLOOM_BUILD"), ")");
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tool {
-    Payroll,
-    Vat,
-    Cpc,
-}
-
-impl Tool {
-    const ALL: [Tool; 3] = [Tool::Payroll, Tool::Vat, Tool::Cpc];
-
-    fn label(self) -> &'static str {
-        match self {
-            Tool::Payroll => "급여·소득 집계",
-            Tool::Vat => "부가세 집계",
-            Tool::Cpc => "건별산출",
-        }
-    }
-}
-
 struct TaxLoom {
-    tool: Tool,
+    screen: Screen,
     payroll: payroll_tab::PayrollTab,
     vat: vat_tab::VatTab,
     cpc: cpc_tab::CpcTab,
@@ -50,21 +33,40 @@ impl TaxLoom {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         startup::mark_started();
         style::install(&cc.egui_ctx);
-        let mut cpc = cpc_tab::CpcTab::default();
-        let mut tool = Tool::Payroll;
-        let mut payroll = payroll_tab::PayrollTab::default();
+        let mut app = Self {
+            screen: Screen::Home,
+            payroll: payroll_tab::PayrollTab::default(),
+            vat: vat_tab::VatTab::default(),
+            cpc: cpc_tab::CpcTab::default(),
+            placed: false,
+        };
         // 실행 파일에 엑셀을 끌어 놓거나 "연결 프로그램"으로 열면 그 파일을 바로 연다.
-        // 한 개면 건별산출 원본, 여러 개면 급여·소득 집계 원천 자료로 본다.
         let args: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
-        match args.len() {
+        app.open_files(args);
+        app
+    }
+
+    /// 도구를 고르기 전에 받은 파일: 한 개면 건별산출 원본, 여러 개면 급여·소득 집계 원천 자료로 본다.
+    fn open_files(&mut self, mut files: Vec<std::path::PathBuf>) {
+        match files.len() {
             0 => {}
             1 => {
-                cpc.choose_file(args[0].clone());
-                tool = Tool::Cpc;
+                self.cpc.choose_file(files.remove(0));
+                self.screen = Screen::Tool(Tool::Cpc);
             }
-            _ => payroll.import(args, None),
+            _ => {
+                self.payroll.import(files, None);
+                self.screen = Screen::Tool(Tool::Payroll);
+            }
         }
-        Self { tool, payroll, vat: vat_tab::VatTab::default(), cpc, placed: false }
+    }
+
+    fn go(&mut self, screen: Screen) {
+        if screen == Screen::Tool(Tool::Cpc) && self.screen != screen {
+            // 부가세 집계에서 업체를 추가·삭제했을 수 있다.
+            self.cpc.refresh_companies();
+        }
+        self.screen = screen;
     }
 }
 
@@ -95,38 +97,50 @@ impl eframe::App for TaxLoom {
         if !self.placed {
             self.place_window(ui.ctx());
         }
-        egui::Panel::top("tools").show(ui, |ui| {
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new("TaxLoom").size(22.0).strong().color(style::INK));
-                ui.add_space(18.0);
-                let busy = self.cpc.is_busy();
-                for tool in Tool::ALL {
-                    let selected = self.tool == tool;
-                    let text = egui::RichText::new(tool.label()).size(15.0);
-                    let resp = ui.add_enabled(!busy || selected, egui::Button::selectable(selected, text));
-                    if resp.clicked() {
-                        if tool == Tool::Cpc && self.tool != Tool::Cpc {
-                            // 부가세 집계에서 업체를 추가·삭제했을 수 있다.
-                            self.cpc.refresh_companies();
-                        }
-                        self.tool = tool;
-                    }
+        let version = format!("버전 {VERSION}");
+        let tool = match self.screen {
+            Screen::Home => {
+                let dropped: Vec<std::path::PathBuf> =
+                    ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+                self.open_files(dropped);
+                if let Some(tool) = shell::home(ui, &version) {
+                    self.go(Screen::Tool(tool));
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new(format!("버전 {VERSION}")).small().color(style::MUTED));
-                });
+                return;
+            }
+            Screen::Tool(tool) => tool,
+        };
+        // 건별산출이 처리 중이면 다른 화면으로 옮기지 못한다.
+        let locked = self.cpc.is_busy();
+        let mut next = shell::sidebar(ui, tool, locked, &version);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(style::APP_BG).inner_margin(egui::Margin {
+                left: 32,
+                right: 32,
+                top: 16,
+                bottom: 12,
+            }))
+            .show(ui, |ui| {
+                if tool.group() == shell::Group::Vat {
+                    if let Some(t) = shell::vat_tabs(ui, tool, locked) {
+                        next = Some(Screen::Tool(t));
+                    }
+                } else {
+                    shell::title(ui, tool);
+                }
+                match tool {
+                    Tool::Payroll => self.payroll.ui(ui),
+                    Tool::Vat => self.vat.ui(ui),
+                    Tool::Cpc => self.cpc.ui(ui),
+                    Tool::Ledger => {
+                        ui.label(egui::RichText::new("거래처 원장 대조를 옮겨 오는 중입니다.").color(style::MUTED));
+                    }
+                    Tool::Card | Tool::Zeropay => shell::pending_ui(ui, tool),
+                }
             });
-            ui.add_space(8.0);
-        });
-
-        egui::CentralPanel::default().show(ui, |ui| match self.tool {
-            Tool::Payroll => self.payroll.ui(ui),
-            Tool::Vat => self.vat.ui(ui),
-            Tool::Cpc => self.cpc.ui(ui),
-        });
+        if let Some(screen) = next {
+            self.go(screen);
+        }
     }
 }
 
