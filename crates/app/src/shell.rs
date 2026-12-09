@@ -153,7 +153,7 @@ pub fn home(ui: &mut egui::Ui, version: &str) -> Option<Tool> {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 logo(ui, style::TEAL);
-                ui.label(egui::RichText::new("TaxLoom").font(style::bold(18.0)).color(style::INK));
+                ui.label(egui::RichText::new("Taxass").font(style::bold(18.0)).color(style::INK));
             });
         });
     egui::Panel::bottom("home-foot")
@@ -268,7 +268,7 @@ pub fn sidebar(ui: &mut egui::Ui, current: Tool, locked: bool, version: &str) ->
                 ui.add_space(2.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(egui::RichText::new("TaxLoom").font(style::bold(18.0)).color(Color32::WHITE));
+                    ui.label(egui::RichText::new("Taxass").font(style::bold(18.0)).color(Color32::WHITE));
                     ui.label(egui::RichText::new("세무 실무 도구 모음").size(12.0).color(style::SIDEBAR_MUTED));
                 });
             });

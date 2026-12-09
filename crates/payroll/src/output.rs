@@ -1304,7 +1304,7 @@ pub fn save(path: &Path, ledger: &Ledger, sources: &[Sheet], overwrite: bool) ->
     }
     let bytes = workbook_bytes(ledger)?;
     let dir = full.parent().ok_or("저장할 폴더를 찾을 수 없습니다.")?;
-    let tmp = dir.join(format!(".taxloom-{}.tmp", std::process::id()));
+    let tmp = dir.join(format!(".taxass-{}.tmp", std::process::id()));
     let result = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &full));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);

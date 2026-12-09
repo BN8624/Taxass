@@ -130,7 +130,7 @@ impl Default for VatTab {
         tab.refresh_companies();
         // 개발용 빌드에서만: 화면 시험 때 매입매출장을 미리 고른다(배포 빌드에는 없다).
         #[cfg(debug_assertions)]
-        if let Some(p) = std::env::var_os("TAXLOOM_VAT_FILE") {
+        if let Some(p) = std::env::var_os("TAXASS_VAT_FILE") {
             tab.file = Some(PathBuf::from(p));
         }
         tab

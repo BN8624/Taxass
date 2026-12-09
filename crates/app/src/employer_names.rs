@@ -53,7 +53,7 @@ mod tests {
 
     #[test]
     fn remembers_full_name_per_file_name() {
-        let dir = std::env::temp_dir().join(format!("taxloom-employers-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("taxass-employers-{}", std::process::id()));
         let store = EmployerNames::new(dir.join("payroll_employers.json"));
         assert_eq!(store.get("가나"), "가나");
         store.save("가나", "주식회사 가나").unwrap();
@@ -66,7 +66,7 @@ mod tests {
 
     #[test]
     fn unreadable_file_is_not_overwritten() {
-        let dir = std::env::temp_dir().join(format!("taxloom-employers-bad-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("taxass-employers-bad-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("payroll_employers.json");
         std::fs::write(&path, "{\"가나\": \"주식회사 가나\",").unwrap();

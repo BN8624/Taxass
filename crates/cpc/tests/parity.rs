@@ -198,7 +198,7 @@ fn written_workbook_reads_back() {
     let table = read_first_sheet(&dir.join(&c.file)).unwrap();
     let out = run(&request(c), &table, &|| false).outcome.unwrap();
 
-    let path = std::env::temp_dir().join(format!("taxloom-cpc-{}.xlsx", std::process::id()));
+    let path = std::env::temp_dir().join(format!("taxass-cpc-{}.xlsx", std::process::id()));
     write_output(&path, &out).unwrap();
     let back = read_first_sheet(&path).unwrap();
     std::fs::remove_file(&path).ok();

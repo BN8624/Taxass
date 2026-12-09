@@ -1,10 +1,10 @@
-# TaxLoom 인수인계
+# Taxass 인수인계
 
 다음 작업 세션이 이어받기 위한 정리입니다. 개발 환경·빌드·테스트는 `README.md`, 이 문서는 **지금까지의 결정·원본과 달라진 점·작업 방식·주의점**을 적습니다. (최종 갱신: 2026-12-09)
 
 ## 1. 무엇을 했나
 
-세 도구를 Rust 데스크톱 앱 하나(`TaxLoom.exe`, egui)로 합쳤습니다. 2026-12-09부터 저장소를 `BN8624/Taxass`로 옮겨(taxloom `main` 기록을 그대로 이어받음) 거래처 원장 대조(BN8624/ledger)와 카드매출·제로페이를 더하는 중입니다. 앱 이름은 사용자에게 묻기 전까지 TaxLoom으로 둡니다.
+세 도구를 Rust 데스크톱 앱 하나(`Taxass.exe`, egui)로 합쳤습니다. 2026-12-09부터 저장소를 `BN8624/Taxass`로 옮겨(taxloom `main` 기록을 그대로 이어받음) 거래처 원장 대조(BN8624/ledger)와 카드매출·제로페이를 더하는 중입니다. 앱 이름은 사용자 결정으로 TaxLoom에서 Taxass로 바꿨습니다.
 
 | 탭 | 원본 | 원본 형태 | 이식 기준 |
 |---|---|---|---|
@@ -20,8 +20,8 @@
 - 저장소: `BN8624/Taxass`(**공개**). `BN8624/taxloom`·`BN8624/ledger`는 읽기만 하고 push하지 않습니다. 사용자 합의로 `main`에 바로 올립니다. PR은 요청이 있을 때만.
 - `main`에 올리면 GitHub Actions(`.github/workflows/ci.yml`)가 돕니다.
   - `test`: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, 부가세 셀 비교(`tools/vat-parity/check.py`)
-  - `windows`: 테스트 후 `TaxLoom.exe` 빌드, 결과물 이름 `TaxLoom-windows`
-- 사용자에게는 Actions 실행 링크(`https://github.com/BN8624/Taxass/actions/runs/<id>`)와 앱에 보일 버전 `0.1.0 (커밋 7자리)`를 알려 줍니다. 사용자는 로그인한 상태에서 페이지 아래 `TaxLoom-windows`로 받습니다.
+  - `windows`: 테스트 후 `Taxass.exe` 빌드, 결과물 이름 `Taxass-windows`
+- 사용자에게는 Actions 실행 링크(`https://github.com/BN8624/Taxass/actions/runs/<id>`)와 앱에 보일 버전 `0.1.0 (커밋 7자리)`를 알려 줍니다. 사용자는 로그인한 상태에서 페이지 아래 `Taxass-windows`로 받습니다.
 - CI의 clippy는 최신 stable이라 로컬보다 엄격할 수 있습니다(예: `single_range_in_vec_init`로 한 번 실패). 올린 뒤 CI 결과까지 확인합니다.
 - 작업 원칙 스킬: `.claude/skills/`(Claude Code)와 `.agents/skills/`(다른 에이전트)에 pstack 스킬 11개(원칙 7개, `tdd`, `blast-radius`, `why`, `bro`, `unslop`). ledger 저장소와 같은 복사본이며 출처·라이선스는 `LICENSE-pstack`. 두 폴더는 같게 유지합니다.
 - 사용자와는 한국어로, 결과 엑셀은 사용자가 직접 고친 파일을 올려 주면 셀 단위로 비교해서 그 모양에 맞추는 방식으로 진행해 왔습니다.
@@ -30,12 +30,12 @@
 
 ### 공통
 - 화면 틀(확정 시안 1-B, `crates/app/src/shell.rs`): 켜면 런처 홈(위 로고 줄, 짙은 청록 띠에 `무엇을 할까요?`와 글자 타일 한 줄 4개: 급여·부가세·건별·원장 / 카드·제로는 `확인 전`). 타일을 누르면 도구 화면: 왼쪽 짙은 청록 메뉴(홈 / 원천세: 급여·소득 집계 / 부가세: 부가세 집계·건별산출·카드매출·제로페이 / 장부 검토: 거래처 원장 대조, 맨 아래 버전). 부가세 묶음은 위쪽 탭으로도 오간다. 업체 선택은 화면 틀에 두지 않고 도구마다 지금처럼 따로 기억한다. 건별산출이 처리 중이면 다른 화면으로 옮기지 못한다(전과 같음). 홈에 파일을 끌어 놓으면 실행 파일에 끌어 놓을 때와 같이 연다.
-- 설정 위치를 `%APPDATA%\TaxLoom`로 옮김(`companies.json`, `cpc_presets.json`, `payroll_employers.json`). 실행 파일 옆 `data\companies.json`이 있으면 처음 한 번 가져옴. (`crates/app/src/paths.rs`)
-- 창 제목과 오른쪽 위에 버전 `0.1.0 (커밋 7자리)`. (`crates/app/build.rs`가 `TAXLOOM_BUILD` 설정)
+- 설정 위치를 `%APPDATA%\Taxass`로 옮김(`companies.json`, `cpc_presets.json`, `payroll_employers.json`). 새 위치에 파일이 없으면 예전 `%APPDATA%\TaxLoom`의 같은 파일을, 그다음 실행 파일 옆 `data\companies.json`을 처음 한 번 가져옴. (`crates/app/src/paths.rs`)
+- 창 제목과 오른쪽 위에 버전 `0.1.0 (커밋 7자리)`. (`crates/app/build.rs`가 `TAXASS_BUILD` 설정)
 - 켜면 창을 모니터 위쪽 가운데에 둠. 화면이 낮으면 작업 표시줄에 가리지 않게 높이를 줄임(최소 600). (`main.rs` `place_window`)
-- 그래픽 기본값 OpenGL(glow), 실패하면 wgpu로 다시 실행. 시작 오류는 `TaxLoom-오류.txt`와 메시지 상자. Windows 실행 파일은 VC++ 런타임 정적 링크.
+- 그래픽 기본값 OpenGL(glow), 실패하면 wgpu로 다시 실행. 시작 오류는 `Taxass-오류.txt`와 메시지 상자. Windows 실행 파일은 VC++ 런타임 정적 링크.
 - 결과를 원천 파일과 같은 파일로 저장하지 못함(세 탭 모두. 원본 Tally·cpc는 덮어쓸 수 있었음). 설정 파일을 읽지 못하면 빈 값으로 덮어쓰지 않고 오류를 보임.
-- 엑셀을 `TaxLoom.exe`에 끌어 놓으면 한 개는 건별산출, 여러 개는 급여·소득 집계로 엶.
+- 엑셀을 `Taxass.exe`에 끌어 놓으면 한 개는 건별산출, 여러 개는 급여·소득 집계로 엶.
 
 ### 급여·소득 집계 (`crates/payroll`, `crates/app/src/payroll_tab.rs`)
 원천 화면:
@@ -93,7 +93,7 @@
 - 원본의 `src/import.rs`·`review.rs`·`output.rs`·`model.rs`·`fixture.rs`와 그 테스트를 그대로 옮김. calamine 0.31→0.39, rust_xlsxwriter 0.92→0.105로 워크스페이스와 맞췄고 옮긴 테스트가 모두 통과. 원본 `main.rs`의 요청 처리(파일 두 개·64MB 확인, 선택, 저장 파일 이름)는 `ledger::review_files`·`review_paths`·`selected`·`ledger_xlsx`·`print_page` 함수로 두고 그 테스트도 옮김(웹 화면 제공·세션 교체 테스트 2개는 해당 없음).
 - 화면(app.js 동작과 같음): 파일 넣기(끌어 놓기·파일 선택, 순서 상관없이 두 개, 결과를 보다 넣으면 새로), 대조 결과(회사·기준일·잔액 0원 제외 건수, 넣은 파일 이름, 계정 누락 안내), 전체 원장 인쇄·엑셀(탭·선택 상관없이 유형별 거래 다음 이상거래), 파일 바꾸기. 탭 유형별 거래 / 이상거래(전체·절사 차액 확인) / 코드 없음(있을 때만). 필터 검색(거래처명·코드)·계정·잔액 유형(유형별 거래에서만), 조건이 바뀌면 선택을 비움. 선택 줄 일괄 인쇄·거래처원장만 엑셀로(선택이 없으면 지금 목록 전체). 거래처를 누르면 원장 창(같은 거래처 코드의 계정을 단추로 바꿔 봄, 월계·누계 회색 줄), 원장 인쇄·전달용 엑셀은 그 거래처의 계정 전체.
 - 대조는 별도 스레드에서 돌고 새 대조 전에 앞 결과를 놓음(원본과 같음). 다른 화면으로 옮겨도 끝나면 결과가 남음.
-- 인쇄: 원본은 WebView2 창에서 바로 인쇄. 이제는 A4 세로 HTML(원본 `print.css` 그대로)을 `%TEMP%\TaxLoom\print`에 써서 기본 브라우저로 열고, 그 페이지의 `인쇄` 단추가 브라우저 인쇄 창을 띄움. 한 시간 지난 인쇄 파일은 다음 인쇄 때 지움.
+- 인쇄: 원본은 WebView2 창에서 바로 인쇄. 이제는 A4 세로 HTML(원본 `print.css` 그대로)을 `%TEMP%\Taxass\print`에 써서 기본 브라우저로 열고, 그 페이지의 `인쇄` 단추가 브라우저 인쇄 창을 띄움. 한 시간 지난 인쇄 파일은 다음 인쇄 때 지움.
 - 엑셀 저장은 저장 창(넣은 원장 폴더에서 시작, 원본 파일 이름 제안), 넣은 원장 파일 위에는 저장하지 못함. 저장·오류 안내는 화면 아래 알림(원장 창 위에도 보임).
 
 ### 검토했지만 하지 않기로 한 것
@@ -125,7 +125,7 @@ tools/*-parity  원본을 실제로 돌려 기대값을 만드는 스크립트
 - `cargo test --workspace` (CI와 같음). 급여 비교 테스트(`crates/payroll/tests/support/mod.rs`)는 원본에 없는 추가분을 빼고 비교함: `확인할 사원` 줄, A1과 A열 너비, 인쇄 설정(sheetPr·colBreaks·printOptions), 월별 sheet2. 비교 대상은 sheet1과 작성 안내.
 - 새 동작은 `crates/payroll/tests/parity.rs`에 가짜 자료로 테스트를 둠(퇴사자 목록 배치, 0 서식, 업체명 너비, 인쇄 쪽수 등). 가짜 자료의 추정 퇴사: 사원 102→5월, 103→8월, 104→12월, 101은 12월까지 재직.
 - 실제 자료 비교: `PAYROLL_REAL_DIR=<폴더> cargo test -p payroll --test real_data -- --include-ignored`. 폴더 안에 업체별 하위 폴더(원천 엑셀 + 원본이 만든 `expected.xlsx`). **실제 자료는 저장소에 없고 세션 임시 폴더에만 있었으므로 새 세션에서는 사용자가 다시 올려야 함.**
-- 화면 확인: Xvfb + xdotool로 띄우고 스크린샷(egui 입력은 `xdotool windowfocus` 후 `type --window`). Windows에서는 띄운 TaxLoom 창만 PrintWindow로 찍고 그 창에 PostMessage로 클릭을 보내며, 파일 선택 창(#32770)은 파일 이름 칸에 WM_SETTEXT 후 열기. 인쇄 확인: `soffice --headless --convert-to pdf` + `pdftoppm`.
+- 화면 확인: Xvfb + xdotool로 띄우고 스크린샷(egui 입력은 `xdotool windowfocus` 후 `type --window`). Windows에서는 띄운 Taxass 창만 PrintWindow로 찍고 그 창에 PostMessage로 클릭을 보내며, 파일 선택 창(#32770)은 파일 이름 칸에 WM_SETTEXT 후 열기. 인쇄 확인: `soffice --headless --convert-to pdf` + `pdftoppm`.
 - 명령줄 생성: `cargo run -p payroll --example generate -- [--monthly] 원천.xlsx... 결과.xlsx`(결과 파일이 이미 있으면 거부).
 
 ## 6. 지켜야 할 것

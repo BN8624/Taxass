@@ -1,42 +1,63 @@
 //! 앱 설정 위치. 실행 파일을 어느 폴더에 받아도 설정이 따라오도록 사용자 폴더에 둔다.
 //!
-//! - Windows: `%APPDATA%\TaxLoom`
-//! - 그 밖: `$XDG_CONFIG_HOME/taxloom` 또는 `~/.config/taxloom`
+//! - Windows: `%APPDATA%\Taxass`
+//! - 그 밖: `$XDG_CONFIG_HOME/taxass` 또는 `~/.config/taxass`
 //!
 //! 예전처럼 실행 파일 옆 `data/companies.json`이 있고 새 위치에 아직 설정이 없으면 처음 한 번 가져온다.
+//! 앱 이름이 TaxLoom이던 때의 설정 폴더(`%APPDATA%\TaxLoom` 등)도 새 위치에 파일이 없으면 처음 한 번 가져온다.
 
 use std::path::{Path, PathBuf};
 
 pub fn app_data_dir() -> PathBuf {
+    data_dir("Taxass", "taxass")
+}
+
+/// 앱 이름이 바뀌기 전 설정 폴더
+fn old_data_dir() -> PathBuf {
+    data_dir("TaxLoom", "taxloom")
+}
+
+fn data_dir(windows: &str, unix: &str) -> PathBuf {
     if cfg!(windows)
         && let Some(appdata) = std::env::var_os("APPDATA")
     {
-        return PathBuf::from(appdata).join("TaxLoom");
+        return PathBuf::from(appdata).join(windows);
     }
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-        return PathBuf::from(xdg).join("taxloom");
+        return PathBuf::from(xdg).join(unix);
     }
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-        return PathBuf::from(home).join(".config").join("taxloom");
+        return PathBuf::from(home).join(".config").join(unix);
     }
     PathBuf::from("data")
 }
 
+/// 설정 파일 경로. 새 위치에 없고 예전 이름의 폴더에 있으면 처음 한 번 복사해 온다.
+fn settings_file(name: &str) -> PathBuf {
+    let path = app_data_dir().join(name);
+    copy_if_missing(&old_data_dir().join(name), &path);
+    path
+}
+
 /// 부가세 집계 업체 설정 파일
 pub fn companies_file() -> PathBuf {
-    let path = app_data_dir().join("companies.json");
-    migrate_from_exe_folder(&path);
+    let path = settings_file("companies.json");
+    if let Some(old) =
+        std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("data").join("companies.json")))
+    {
+        copy_if_missing(&old, &path);
+    }
     path
 }
 
 /// 건별산출 업체별 기본값 파일
 pub fn cpc_presets_file() -> PathBuf {
-    app_data_dir().join("cpc_presets.json")
+    settings_file("cpc_presets.json")
 }
 
 /// 급여·소득 집계 업체명(파일명의 사업장명 → 결과 엑셀 업체명) 파일
 pub fn payroll_employers_file() -> PathBuf {
-    app_data_dir().join("payroll_employers.json")
+    settings_file("payroll_employers.json")
 }
 
 /// 설정 파일을 읽는다. 파일이 없으면 None. 읽을 수 없으면 오류로 돌려 저장할 때 덮어쓰지 않게 한다.
@@ -75,20 +96,14 @@ pub fn file_name_part(text: &str) -> String {
     text.chars().map(|c| if c.is_control() || r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect()
 }
 
-fn migrate_from_exe_folder(target: &Path) {
-    if target.exists() {
-        return;
-    }
-    let Some(old) =
-        std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("data").join("companies.json")))
-    else {
-        return;
-    };
-    if old.exists()
+fn copy_if_missing(old: &Path, target: &Path) {
+    if !target.exists()
+        && old != target
+        && old.exists()
         && let Some(dir) = target.parent()
         && std::fs::create_dir_all(dir).is_ok()
     {
-        let _ = std::fs::copy(&old, target);
+        let _ = std::fs::copy(old, target);
     }
 }
 
@@ -104,6 +119,24 @@ mod tests {
         std::fs::write(&source, "x").unwrap();
         assert!(same_file(&dir.join("sub").join("..").join("원천.xlsx"), &source));
         assert!(!same_file(&dir.join("결과.xlsx"), &source));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn copy_if_missing_brings_the_old_file_once_and_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("copy-if-missing-{}", std::process::id()));
+        let old = dir.join("TaxLoom").join("companies.json");
+        let new = dir.join("Taxass").join("companies.json");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, "예전").unwrap();
+        copy_if_missing(&old, &new);
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "예전");
+        std::fs::write(&old, "다시 바뀐 예전").unwrap();
+        std::fs::write(&new, "새로 저장").unwrap();
+        copy_if_missing(&old, &new);
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "새로 저장");
+        copy_if_missing(&dir.join("없음.json"), &dir.join("Taxass").join("다른.json"));
+        assert!(!dir.join("Taxass").join("다른.json").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

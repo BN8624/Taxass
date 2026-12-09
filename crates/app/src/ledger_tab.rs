@@ -944,7 +944,7 @@ fn ledger_table(ui: &mut egui::Ui, vendor: &ledger::model::Vendor) {
 
 /// 인쇄 HTML을 임시 폴더에 쓰고 기본 브라우저로 연다. 한 시간 지난 인쇄 파일은 지운다.
 fn open_print_page(html: &str) -> Result<(), String> {
-    let dir = std::env::temp_dir().join("TaxLoom").join("print");
+    let dir = std::env::temp_dir().join("Taxass").join("print");
     std::fs::create_dir_all(&dir).map_err(|e| format!("인쇄 파일을 만들 수 없습니다: {e}"))?;
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
@@ -1013,7 +1013,7 @@ mod tests {
 
     #[test]
     fn take_files_appends_until_two_and_rejects_more_or_the_same_file() {
-        let dir = std::env::temp_dir().join(format!("taxloom-ledger-tab-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("taxass-ledger-tab-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let a = dir.join("a.xlsx");
         let b = dir.join("b.xlsx");

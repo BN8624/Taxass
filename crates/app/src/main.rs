@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! TaxLoom: 급여·소득 집계, 부가세 집계, 건별산출, 거래처 원장 대조를 한 창에서 쓰는 Windows 앱.
+//! Taxass: 급여·소득 집계, 부가세 집계, 건별산출, 거래처 원장 대조를 한 창에서 쓰는 Windows 앱.
 
 mod cpc_presets;
 mod cpc_tab;
@@ -19,9 +19,9 @@ use eframe::egui;
 use shell::{Screen, Tool};
 
 /// 화면에 보이는 버전: `0.1.0 (커밋)`
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("TAXLOOM_BUILD"), ")");
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("TAXASS_BUILD"), ")");
 
-struct TaxLoom {
+struct Taxass {
     screen: Screen,
     payroll: payroll_tab::PayrollTab,
     vat: vat_tab::VatTab,
@@ -31,7 +31,7 @@ struct TaxLoom {
     placed: bool,
 }
 
-impl TaxLoom {
+impl Taxass {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         startup::mark_started();
         style::install(&cc.egui_ctx);
@@ -73,7 +73,7 @@ impl TaxLoom {
     }
 }
 
-impl TaxLoom {
+impl Taxass {
     /// 켜자마자 창을 모니터 위쪽 가운데에 둔다. 화면이 낮으면 작업 표시줄에
     /// 가리지 않도록 높이를 줄인다. 모니터 크기를 아직 모르면 다음 화면에서 다시 본다.
     fn place_window(&mut self, ctx: &egui::Context) {
@@ -95,7 +95,7 @@ impl TaxLoom {
 const TASKBAR_ROOM: f32 = 56.0;
 const MIN_HEIGHT: f32 = 600.0;
 
-impl eframe::App for TaxLoom {
+impl eframe::App for Taxass {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if !self.placed {
             self.place_window(ui.ctx());
@@ -149,14 +149,14 @@ fn main() {
     startup::install_panic_hook();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!("TaxLoom {VERSION}"))
+            .with_title(format!("Taxass {VERSION}"))
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([760.0, MIN_HEIGHT])
             .with_drag_and_drop(true),
         renderer: startup::renderer(),
         ..Default::default()
     };
-    if let Err(e) = eframe::run_native("TaxLoom", options, Box::new(|cc| Ok(Box::new(TaxLoom::new(cc))))) {
+    if let Err(e) = eframe::run_native("Taxass", options, Box::new(|cc| Ok(Box::new(Taxass::new(cc))))) {
         startup::handle_failure(&e.to_string());
     }
 }

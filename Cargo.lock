@@ -3606,7 +3606,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "taxloom"
+name = "taxass"
 version = "0.1.0"
 dependencies = [
  "chrono",

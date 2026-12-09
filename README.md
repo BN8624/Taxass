@@ -1,6 +1,6 @@
-# TaxLoom
+# Taxass
 
-급여·소득 집계(Payroll), 부가세 집계(Tally), 건별산출(cpc), 거래처 원장 대조(ledger)를 한 창에서 쓰는 Windows 데스크톱 앱(Rust, egui)입니다. 실행 파일 하나(`TaxLoom.exe`)로 동작하며 원본 파일은 PC 안에서만 처리합니다.
+급여·소득 집계(Payroll), 부가세 집계(Tally), 건별산출(cpc), 거래처 원장 대조(ledger)를 한 창에서 쓰는 Windows 데스크톱 앱(Rust, egui)입니다. 실행 파일 하나(`Taxass.exe`)로 동작하며 원본 파일은 PC 안에서만 처리합니다.
 
 지금까지의 결정, 원본과 달라진 점, 작업 방식은 [`docs/HANDOFF.md`](docs/HANDOFF.md)에 있습니다.
 
@@ -24,7 +24,7 @@ crates/
   payroll/  급여·소득 집계(원천 엑셀 읽기·집계·양식에 채워 결과 쓰기)
   vat/      부가세 집계(매입매출장 읽기·업종 틀 배치·요약·검산·결과 쓰기)
   ledger/   거래처 원장 대조(초기이월·계정별 원장 읽기·잔액 유형 분류·원장 엑셀·인쇄 HTML)
-  app/      egui 화면. 실행 파일 이름은 TaxLoom.exe
+  app/      egui 화면. 실행 파일 이름은 Taxass.exe
 tools/
   cpc-parity/      원본 HTML로 기대값을 만드는 Node 스크립트
   payroll-parity/  원본 C#을 Mono로 돌려 기대값을 만드는 스크립트
@@ -40,13 +40,13 @@ cargo test --workspace
 Windows에서 빌드:
 
 ```
-cargo build --release -p taxloom
+cargo build --release -p taxass
 ```
 
-결과는 `target\release\TaxLoom.exe`입니다. Linux에서 Windows용으로 빌드할 때는 MinGW를 설치하고(`apt install gcc-mingw-w64-x86-64`, `rustup target add x86_64-pc-windows-gnu`) 다음을 실행합니다.
+결과는 `target\release\Taxass.exe`입니다. Linux에서 Windows용으로 빌드할 때는 MinGW를 설치하고(`apt install gcc-mingw-w64-x86-64`, `rustup target add x86_64-pc-windows-gnu`) 다음을 실행합니다.
 
 ```
-cargo build --release --target x86_64-pc-windows-gnu -p taxloom
+cargo build --release --target x86_64-pc-windows-gnu -p taxass
 ```
 
 `main`에 올리면 GitHub Actions가 테스트를 돌리고 Windows 실행 파일을 만듭니다. `v0.1.0` 같은 태그를 올리면 릴리스에 실행 파일을 첨부합니다. `v0.1.0-beta.1`처럼 하이픈이 붙은 태그는 시험판으로 표시합니다. 태그 없이 Actions의 `CI` 워크플로에서 `Run workflow`를 눌러 태그 이름을 넣어도 릴리스를 만듭니다.
