@@ -1,6 +1,6 @@
 # TaxLoom
 
-급여·소득 집계(Payroll), 부가세 집계(Tally), 건별산출(cpc)을 한 창에서 쓰는 Windows 데스크톱 앱(Rust, egui)입니다. 실행 파일 하나(`TaxLoom.exe`)로 동작하며 원본 파일은 PC 안에서만 처리합니다.
+급여·소득 집계(Payroll), 부가세 집계(Tally), 건별산출(cpc), 거래처 원장 대조(ledger)를 한 창에서 쓰는 Windows 데스크톱 앱(Rust, egui)입니다. 실행 파일 하나(`TaxLoom.exe`)로 동작하며 원본 파일은 PC 안에서만 처리합니다.
 
 지금까지의 결정, 원본과 달라진 점, 작업 방식은 [`docs/HANDOFF.md`](docs/HANDOFF.md)에 있습니다.
 
@@ -11,6 +11,8 @@
 | 건별산출 | [BN8624/cpc](https://github.com/BN8624/cpc) `건별_v5.0.html` | **완료**. 원본과 결과가 같음을 테스트로 확인 |
 | 급여·소득 집계 | [BN8624/Payroll](https://github.com/BN8624/Payroll) `f3dadd1` | **완료**. 원본과 결과 엑셀이 셀 단위로 같음을 테스트로 확인 |
 | 부가세 집계 | [BN8624/tally](https://github.com/BN8624/tally) `93509b1`(정본 v3.4) | **완료**. 원본과 결과 엑셀이 셀 단위로 같음을 테스트로 확인 |
+| 거래처 원장 대조 | [BN8624/ledger](https://github.com/BN8624/ledger) `4d5dcea`(v0.1.10) | **완료**. 계산·엑셀·인쇄 코드와 테스트를 그대로 옮기고 화면은 egui로 다시 그림 |
+| 카드매출·제로페이 | PC 자료 | 자료 확인 전 |
 
 ## 개발
 
@@ -21,6 +23,7 @@ crates/
   cpc/      건별산출 계산(엑셀 읽기·배분·결과 쓰기)
   payroll/  급여·소득 집계(원천 엑셀 읽기·집계·양식에 채워 결과 쓰기)
   vat/      부가세 집계(매입매출장 읽기·업종 틀 배치·요약·검산·결과 쓰기)
+  ledger/   거래처 원장 대조(초기이월·계정별 원장 읽기·잔액 유형 분류·원장 엑셀·인쇄 HTML)
   app/      egui 화면. 실행 파일 이름은 TaxLoom.exe
 tools/
   cpc-parity/      원본 HTML로 기대값을 만드는 Node 스크립트

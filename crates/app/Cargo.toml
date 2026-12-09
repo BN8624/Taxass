@@ -1,6 +1,6 @@
 [package]
 name = "taxloom"
-description = "급여·부가세·건별산출 통합 앱"
+description = "급여·부가세·건별산출·거래처 원장 대조 통합 앱"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,13 +15,15 @@ path = "src/main.rs"
 cpc = { path = "../cpc" }
 payroll = { path = "../payroll" }
 vat = { path = "../vat" }
+ledger = { path = "../ledger" }
 rust_decimal = "1"
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 eframe = { version = "0.38", features = ["glow"] }
+egui_extras = "0.38"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 rfd = { version = "0.18", default-features = false }
 
 [target.'cfg(not(windows))'.dependencies]

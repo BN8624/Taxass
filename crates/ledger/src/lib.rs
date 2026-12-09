@@ -1,0 +1,256 @@
+//! 거래처 원장 대조. 거래처별 초기이월과 계정별 원장을 읽어 거래처마다 마감 잔액을
+//! 유형(마감월 발생분·두 달 뒤 정산·기초이월 그대로·이상거래)으로 나누고, 거래처 원장을
+//! 인쇄용 HTML과 전달용 엑셀로 만든다. 원본 BN8624/ledger(WebView2 + axum)의 계산·엑셀 코드를
+//! 그대로 옮기고, 창이 부르던 요청 처리(파일 개수·용량 확인, 선택, 파일 이름)는 함수로 둔다.
+
+#[cfg(test)]
+mod fixture;
+pub mod import;
+pub mod model;
+pub mod output;
+pub mod review;
+
+use anyhow::{Result, bail, ensure};
+use model::ResultRow;
+pub use output::Report;
+use std::collections::BTreeSet;
+use std::path::Path;
+
+pub const MAX_FILE_MIB: usize = 64;
+pub const MAX_FILE: usize = MAX_FILE_MIB * 1024 * 1024;
+/// 원장이 한도를 넘을 때 할 일. 옛 `.xls`는 압축되지 않고, 대조에는 점검할 계정만 있으면 된다.
+pub const TOO_LARGE_HINT: &str =
+    ".xls 파일이면 엑셀에서 .xlsx로 다시 저장하거나, 점검할 계정만 골라 원장을 내려받으세요.";
+
+/// 넣은 두 파일(순서 상관없음)을 대조한다. 파일 종류는 열을 읽어 구분한다.
+pub fn review_files(files: Vec<Vec<u8>>) -> Result<Report> {
+    ensure!(files.len() <= 2, "엑셀 파일 두 개를 넣으세요.");
+    for bytes in &files {
+        ensure!(
+            !bytes.is_empty() && bytes.len() <= MAX_FILE,
+            "엑셀 파일은 하나당 {MAX_FILE_MIB}MB 이하여야 합니다. {TOO_LARGE_HINT}"
+        );
+    }
+    let files: [Vec<u8>; 2] =
+        files.try_into().map_err(|_| anyhow::anyhow!("거래처별 초기이월과 계정별 원장을 넣으세요."))?;
+    import::parse(files).map(Report::from)
+}
+
+/// 디스크의 두 파일을 읽어 대조한다. 용량은 읽기 전에 본다.
+pub fn review_paths(paths: &[impl AsRef<Path>]) -> Result<Report> {
+    ensure!(paths.len() <= 2, "엑셀 파일 두 개를 넣으세요.");
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        let path = path.as_ref();
+        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let size = std::fs::metadata(path).map_err(|e| anyhow::anyhow!("{name}을(를) 읽을 수 없습니다: {e}"))?.len();
+        if size > MAX_FILE as u64 {
+            bail!("{name}의 용량이 파일당 {MAX_FILE_MIB}MB를 초과합니다. {TOO_LARGE_HINT}");
+        }
+        files.push(std::fs::read(path).map_err(|e| anyhow::anyhow!("{name}을(를) 읽을 수 없습니다: {e}"))?);
+    }
+    review_files(files)
+}
+
+/// 거래처 원장 키(`계정:거래처코드`)로 고른 줄. 하나도 없거나 현재 검토에 없는 키가 있으면 오류.
+pub fn selected<'a>(report: &'a Report, keys: &[String]) -> Result<Vec<&'a ResultRow>> {
+    let keys: BTreeSet<_> = keys.iter().map(String::as_str).collect();
+    if keys.is_empty() || keys.len() > report.rows.len() {
+        bail!("출력할 거래처원장을 선택하세요.");
+    }
+    let found: Vec<_> = report.rows.iter().filter(|r| keys.contains(r.vendor.key().as_str())).collect();
+    ensure!(found.len() == keys.len(), "선택한 거래처원장을 현재 검토에서 찾을 수 없습니다.");
+    Ok(found)
+}
+
+/// 고른 거래처 원장의 전달용 엑셀과 저장 파일 이름.
+pub fn ledger_xlsx(report: &Report, keys: &[String]) -> Result<(Vec<u8>, String)> {
+    let chosen = selected(report, keys)?;
+    let first = &chosen[0].vendor;
+    let stem = if chosen.iter().all(|r| r.vendor.code == first.code) {
+        let vendor: String = first
+            .name
+            .chars()
+            .take(42)
+            .map(|ch| {
+                if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '"' | '<' | '>' | '|' | '?' | '*') {
+                    '_'
+                } else {
+                    ch
+                }
+            })
+            .collect();
+        format!("{}_{}_거래처원장", first.code, vendor)
+    } else if chosen.len() == report.rows.len() {
+        "전체_거래처원장".into()
+    } else {
+        "선택_거래처원장".into()
+    };
+    let name = format!("{stem}_{}.xlsx", report.period.end.format("%Y-%m"));
+    Ok((output::excel(report, &chosen)?, name))
+}
+
+/// 고른 거래처 원장의 A4 세로 인쇄 HTML.
+pub fn print_page(report: &Report, keys: &[String]) -> Result<String> {
+    let chosen = selected(report, keys)?;
+    Ok(output::print_html(report, &chosen))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::{self, OPENING, RECENT, TRUNCATED};
+    use crate::model::Category;
+    use crate::output::LineKind;
+
+    fn keys(keys: &[&str]) -> Vec<String> {
+        keys.iter().map(|key| key.to_string()).collect()
+    }
+
+    fn analyzed() -> Report {
+        let [ledger, openings] = fixture::books("검증 거래처").unwrap();
+        review_files(vec![openings, ledger]).unwrap()
+    }
+
+    fn message<T>(result: Result<T>) -> String {
+        match result {
+            Ok(_) => panic!("expected an error"),
+            Err(e) => format!("{e:#}"),
+        }
+    }
+
+    #[test]
+    fn review_lists_balances_unassigned_postings_and_truncations() {
+        let report = analyzed();
+        assert_eq!(report.company, "출력검증");
+        assert_eq!(report.period.start.to_string(), "2026-01-01");
+        assert_eq!(report.period.end.to_string(), "2026-11-30");
+        let rows: Vec<_> = report.rows.iter().map(|row| (row.vendor.key(), row.category, row.balance)).collect();
+        assert_eq!(
+            rows,
+            [
+                (RECENT.to_string(), Category::Recent, 1000),
+                (OPENING.to_string(), Category::Opening, 5000),
+                (TRUNCATED.to_string(), Category::Review, 200)
+            ]
+        );
+        let truncation = &report.rows[2].truncations[0];
+        assert_eq!(truncation.difference(), 200);
+        assert_eq!(truncation.charges[0].source.row, 11);
+        assert_eq!(truncation.payment.source.row, 12);
+        assert_eq!(report.unassigned[0].transaction.credit, 100);
+        assert_eq!(report.unassigned[0].transaction.source.row, 10);
+        let balances: Vec<_> = report.balances.values().copied().collect();
+        assert_eq!(balances, [5000, 1100]);
+    }
+
+    #[test]
+    fn vendor_detail_lists_ledger_lines() {
+        let report = analyzed();
+        let row = &selected(&report, &keys(&[RECENT])).unwrap()[0];
+        assert_eq!(row.vendor.account.name(), "공사미수금");
+        let lines = output::ledger_lines(&row.vendor);
+        let kinds: Vec<_> = lines.iter().map(|line| line.kind).collect();
+        assert_eq!(kinds, [LineKind::Transaction, LineKind::Month, LineKind::Cumulative]);
+        assert_eq!(lines[0].balance, Some(1000));
+    }
+
+    #[test]
+    fn save_and_print_use_the_selected_ledgers() {
+        let report = analyzed();
+        let (bytes, name) = ledger_xlsx(&report, &keys(&[RECENT])).unwrap();
+        assert!(bytes.starts_with(b"PK"));
+        assert_eq!(name, "000789_검증 거래처_거래처원장_2026-11.xlsx");
+        let (_, name) = ledger_xlsx(&report, &keys(&[RECENT, OPENING])).unwrap();
+        assert_eq!(name, "선택_거래처원장_2026-11.xlsx");
+
+        let html = print_page(&report, &keys(&[RECENT])).unwrap();
+        assert!(html.contains("[000789] 검증 거래처"));
+        assert!(html.contains("window.print()"), "기본 브라우저에서 인쇄 단추가 동작해야 한다");
+    }
+
+    fn sheets(bytes: Vec<u8>) -> Vec<String> {
+        use calamine::Reader;
+        calamine::open_workbook_auto_from_rs(std::io::Cursor::new(bytes)).unwrap().sheet_names()
+    }
+
+    #[test]
+    fn saves_and_prints_typed_and_anomaly_ledgers_together() {
+        let report = analyzed();
+        // 전체 원장: 유형별 거래 다음 이상거래.
+        let every = keys(&[RECENT, OPENING, TRUNCATED]);
+        let (bytes, name) = ledger_xlsx(&report, &every).unwrap();
+        assert_eq!(name, "전체_거래처원장_2026-11.xlsx");
+        assert_eq!(sheets(bytes), ["000789 112 검증 거래처", "000123 108 이월 거래처", "000456 112 절사 거래처",]);
+        let html = print_page(&report, &every).unwrap();
+        for vendor in ["[000789] 검증 거래처", "[000123] 이월 거래처", "[000456] 절사 거래처"] {
+            assert!(html.contains(vendor), "{vendor}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires scripts/large-fixture.py output"]
+    fn large_upload_and_export() -> anyhow::Result<()> {
+        let [ledger, opening] = fixture::large_books()?;
+        let report = review_files(vec![ledger, opening])?;
+        assert_eq!(report.zero, 1000);
+        assert_eq!(report.rows[0].balance, fixture::LARGE_BALANCE);
+        let every: Vec<_> = report.rows.iter().map(|row| row.vendor.key()).collect();
+        let (bytes, name) = ledger_xlsx(&report, &every)?;
+        assert_eq!(name, fixture::LARGE_EXPORT);
+        fixture::check_large_export(bytes)
+    }
+
+    #[test]
+    fn file_names_drop_characters_windows_forbids() {
+        let [ledger, openings] = fixture::books("A/B:C*?").unwrap();
+        let report = review_files(vec![ledger, openings]).unwrap();
+        let (_, name) = ledger_xlsx(&report, &keys(&[RECENT])).unwrap();
+        assert_eq!(name, "000789_A_B_C___거래처원장_2026-11.xlsx");
+    }
+
+    #[test]
+    fn rejects_bad_uploads_and_selections() {
+        let [ledger, openings] = fixture::books("검증 거래처").unwrap();
+        assert_eq!(message(review_files(vec![ledger.clone()])), "거래처별 초기이월과 계정별 원장을 넣으세요.");
+        assert_eq!(
+            message(review_files(vec![ledger.clone(), openings.clone(), ledger.clone()])),
+            "엑셀 파일 두 개를 넣으세요."
+        );
+        assert_eq!(
+            message(review_files(vec![ledger.clone(), ledger.clone()])),
+            "거래처별 초기이월과 계정별 원장을 하나씩 넣으세요."
+        );
+        let report = analyzed();
+        assert_eq!(message(ledger_xlsx(&report, &[])), "출력할 거래처원장을 선택하세요.");
+        assert_eq!(
+            message(print_page(&report, &keys(&["112:999999"]))),
+            "선택한 거래처원장을 현재 검토에서 찾을 수 없습니다."
+        );
+    }
+
+    #[test]
+    fn oversized_files_get_a_way_forward() {
+        let [ledger, _] = fixture::books("검증 거래처").unwrap();
+        let oversized = vec![0; MAX_FILE + 1];
+        assert_eq!(
+            message(review_files(vec![ledger, oversized])),
+            format!("엑셀 파일은 하나당 64MB 이하여야 합니다. {TOO_LARGE_HINT}")
+        );
+    }
+
+    #[test]
+    fn reads_the_two_files_from_disk_in_any_order() {
+        let dir = std::env::temp_dir().join(format!("ledger-paths-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [ledger, openings] = fixture::books("검증 거래처").unwrap();
+        let (a, b) = (dir.join("원장.xlsx"), dir.join("초기이월.xlsx"));
+        std::fs::write(&a, ledger).unwrap();
+        std::fs::write(&b, openings).unwrap();
+        let report = review_paths(&[&a, &b]).unwrap();
+        assert_eq!(report.rows.len(), 3);
+        let missing = dir.join("없음.xlsx");
+        assert!(message(review_paths(&[&a, &missing])).starts_with("없음.xlsx을(를) 읽을 수 없습니다"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -11,6 +11,7 @@
 | 급여·소득 집계 | BN8624/Payroll `f3dadd1` | C# WinForms | 결과 엑셀이 원본과 셀 단위로 같음(가짜 자료 + 실제 자료 2개 업체) |
 | 부가세 집계 | BN8624/tally `93509b1`(정본 v3.4) | Python/tkinter | 결과 엑셀이 원본과 셀 단위로 같음(가짜 사례 39개) |
 | 건별산출 | BN8624/cpc `건별_v5.0.html` | 단일 HTML(React) | 결과 행·로그·오류 문구가 원본과 같음(골든 14 + 사례 13) |
+| 거래처 원장 대조 | BN8624/ledger `4d5dcea`(v0.1.10) | Rust, WebView2 창 + axum + web/ | 계산·엑셀·인쇄 코드(`import`·`review`·`output`·`model`)와 테스트를 그대로 옮김. 화면만 egui로 다시 그림 |
 
 이식이 끝난 뒤 사용자 요청으로 기능을 더하고 결과 엑셀 모양을 바꿨습니다(아래 3장). 원본과 같음을 보는 비교 테스트는 **원본에 없는 추가분을 빼고** 비교합니다(5장).
 
@@ -88,6 +89,13 @@
 - 실행하면 저장 창을 띄우기 전에 로그에 기간별 결과(목표·합계·건수·한 건 최소~최대) 표시. 원본 로그와 비교하는 테스트가 있어 이 정보는 `Output.periods`로 따로 둠.
 - 품명 칸에 들어가면 입력기를 한글 모드로(IMM).
 
+### 거래처 원장 대조 (`crates/ledger`, `crates/app/src/ledger_tab.rs`)
+- 원본의 `src/import.rs`·`review.rs`·`output.rs`·`model.rs`·`fixture.rs`와 그 테스트를 그대로 옮김. calamine 0.31→0.39, rust_xlsxwriter 0.92→0.105로 워크스페이스와 맞췄고 옮긴 테스트가 모두 통과. 원본 `main.rs`의 요청 처리(파일 두 개·64MB 확인, 선택, 저장 파일 이름)는 `ledger::review_files`·`review_paths`·`selected`·`ledger_xlsx`·`print_page` 함수로 두고 그 테스트도 옮김(웹 화면 제공·세션 교체 테스트 2개는 해당 없음).
+- 화면(app.js 동작과 같음): 파일 넣기(끌어 놓기·파일 선택, 순서 상관없이 두 개, 결과를 보다 넣으면 새로), 대조 결과(회사·기준일·잔액 0원 제외 건수, 넣은 파일 이름, 계정 누락 안내), 전체 원장 인쇄·엑셀(탭·선택 상관없이 유형별 거래 다음 이상거래), 파일 바꾸기. 탭 유형별 거래 / 이상거래(전체·절사 차액 확인) / 코드 없음(있을 때만). 필터 검색(거래처명·코드)·계정·잔액 유형(유형별 거래에서만), 조건이 바뀌면 선택을 비움. 선택 줄 일괄 인쇄·거래처원장만 엑셀로(선택이 없으면 지금 목록 전체). 거래처를 누르면 원장 창(같은 거래처 코드의 계정을 단추로 바꿔 봄, 월계·누계 회색 줄), 원장 인쇄·전달용 엑셀은 그 거래처의 계정 전체.
+- 대조는 별도 스레드에서 돌고 새 대조 전에 앞 결과를 놓음(원본과 같음). 다른 화면으로 옮겨도 끝나면 결과가 남음.
+- 인쇄: 원본은 WebView2 창에서 바로 인쇄. 이제는 A4 세로 HTML(원본 `print.css` 그대로)을 `%TEMP%\TaxLoom\print`에 써서 기본 브라우저로 열고, 그 페이지의 `인쇄` 단추가 브라우저 인쇄 창을 띄움. 한 시간 지난 인쇄 파일은 다음 인쇄 때 지움.
+- 엑셀 저장은 저장 창(넣은 원장 폴더에서 시작, 원본 파일 이름 제안), 넣은 원장 파일 위에는 저장하지 못함. 저장·오류 안내는 화면 아래 알림(원장 창 위에도 보임).
+
 ### 검토했지만 하지 않기로 한 것
 - 끌어 놓은 파일을 탭에 자동 배정(매입매출장 파일명에 업체명이 없음)
 - 급여 I23/J23 자동 채우기
@@ -105,7 +113,8 @@ crates/payroll  급여 집계. 결과 엑셀은 assets/template.xlsx의 XML을 �
   src/review.rs   확인할 사원 안내, 목록·추정 불일치
   src/output.rs   결과 엑셀(Layout: 반기/월별 행 매핑, exit_rows, print_setup, guide_lines, workbook_bytes)
 crates/vat      부가세 집계(정본 v3.4 규칙), settings.rs가 업체 설정 저장소
-crates/app      egui 화면. paths.rs, cpc_presets.rs, employer_names.rs, *_tab.rs
+crates/ledger   거래처 원장 대조(원본 ledger의 계산·엑셀·인쇄 코드)
+crates/app      egui 화면. shell.rs(런처 홈·왼쪽 메뉴·부가세 탭), paths.rs, cpc_presets.rs, employer_names.rs, *_tab.rs
 tools/*-parity  원본을 실제로 돌려 기대값을 만드는 스크립트
 ```
 
@@ -116,7 +125,7 @@ tools/*-parity  원본을 실제로 돌려 기대값을 만드는 스크립트
 - `cargo test --workspace` (CI와 같음). 급여 비교 테스트(`crates/payroll/tests/support/mod.rs`)는 원본에 없는 추가분을 빼고 비교함: `확인할 사원` 줄, A1과 A열 너비, 인쇄 설정(sheetPr·colBreaks·printOptions), 월별 sheet2. 비교 대상은 sheet1과 작성 안내.
 - 새 동작은 `crates/payroll/tests/parity.rs`에 가짜 자료로 테스트를 둠(퇴사자 목록 배치, 0 서식, 업체명 너비, 인쇄 쪽수 등). 가짜 자료의 추정 퇴사: 사원 102→5월, 103→8월, 104→12월, 101은 12월까지 재직.
 - 실제 자료 비교: `PAYROLL_REAL_DIR=<폴더> cargo test -p payroll --test real_data -- --include-ignored`. 폴더 안에 업체별 하위 폴더(원천 엑셀 + 원본이 만든 `expected.xlsx`). **실제 자료는 저장소에 없고 세션 임시 폴더에만 있었으므로 새 세션에서는 사용자가 다시 올려야 함.**
-- 화면 확인: Xvfb + xdotool로 띄우고 스크린샷(egui 입력은 `xdotool windowfocus` 후 `type --window`). 인쇄 확인: `soffice --headless --convert-to pdf` + `pdftoppm`.
+- 화면 확인: Xvfb + xdotool로 띄우고 스크린샷(egui 입력은 `xdotool windowfocus` 후 `type --window`). Windows에서는 띄운 TaxLoom 창만 PrintWindow로 찍고 그 창에 PostMessage로 클릭을 보내며, 파일 선택 창(#32770)은 파일 이름 칸에 WM_SETTEXT 후 열기. 인쇄 확인: `soffice --headless --convert-to pdf` + `pdftoppm`.
 - 명령줄 생성: `cargo run -p payroll --example generate -- [--monthly] 원천.xlsx... 결과.xlsx`(결과 파일이 이미 있으면 거부).
 
 ## 6. 지켜야 할 것
