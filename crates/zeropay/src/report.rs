@@ -1,0 +1,356 @@
+// 제로페이에서 받은 결제내역 파일(엑셀·HTML·CSV)을 읽고 기간을 확인해, 업체별 내역을 엑셀 한 파일로 합치는 모듈
+use std::{
+    fs,
+    io::Cursor,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use calamine::{Data, Reader, open_workbook_auto_from_rs};
+use encoding_rs::{EUC_KR, UTF_16BE, UTF_16LE};
+use rust_xlsxwriter::{Color, Format, Workbook, Worksheet};
+use scraper::{Html, Selector};
+
+use crate::state::{Job, Period, Status, output_path};
+
+struct Table {
+    headers: Vec<String>,
+    rows: Vec<Vec<Data>>,
+}
+
+fn label(value: &Data) -> String {
+    value.to_string().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn key(value: &str) -> String {
+    value.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
+}
+
+fn recognizable(rows: &[Vec<Data>]) -> Option<usize> {
+    rows.iter().take(30).position(|row| {
+        let fields: Vec<_> = row.iter().map(|cell| key(&label(cell))).collect();
+        let date = fields.iter().any(|s| ["거래일", "결제일", "승인일", "이용일"].iter().any(|k| s.contains(k)));
+        let transaction =
+            fields.iter().any(|s| ["금액", "번호", "가맹점", "결제수단", "거래상태"].iter().any(|k| s.contains(k)));
+        date && transaction
+    })
+}
+
+fn read_text(bytes: &[u8]) -> Result<String> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Ok(text.trim_start_matches('\u{feff}').to_owned());
+    }
+    let (encoding, input) = match bytes {
+        [0xff, 0xfe, rest @ ..] => (UTF_16LE, rest),
+        [0xfe, 0xff, rest @ ..] => (UTF_16BE, rest),
+        _ => (EUC_KR, bytes),
+    };
+    Ok(encoding
+        .decode_without_bom_handling_and_without_replacement(input)
+        .context("파일의 문자 인코딩을 확인할 수 없습니다.")?
+        .into_owned())
+}
+
+fn read_rows(path: &Path) -> Result<Vec<Vec<Data>>> {
+    let bytes = fs::read(path)?;
+    if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
+        let mut book = open_workbook_auto_from_rs(Cursor::new(bytes))?;
+        for range in book.worksheets().into_iter().map(|(_, rows)| rows) {
+            let rows: Vec<_> = range.rows().map(<[Data]>::to_vec).collect();
+            if recognizable(&rows).is_some() {
+                return Ok(rows);
+            }
+        }
+        bail!("엑셀 파일에서 결제내역 표를 찾지 못했습니다.");
+    }
+
+    let text = read_text(&bytes)?;
+    if text.trim_start().starts_with('<') {
+        let page = Html::parse_document(&text);
+        let table = Selector::parse("table").expect("static selector");
+        let row = Selector::parse("tr").expect("static selector");
+        for table in page.select(&table) {
+            let rows: Vec<Vec<Data>> = table
+                .select(&row)
+                .map(|row| {
+                    row.children()
+                        .filter_map(scraper::ElementRef::wrap)
+                        .filter(|cell| matches!(cell.value().name(), "td" | "th"))
+                        .map(|cell| Data::String(cell.text().collect::<String>().trim().into()))
+                        .collect()
+                })
+                .collect();
+            if recognizable(&rows).is_some() {
+                return Ok(rows);
+            }
+        }
+        bail!("다운로드된 페이지에서 결제내역 표를 찾지 못했습니다.");
+    }
+
+    for delimiter in *b",\t;" {
+        let mut reader = csv::ReaderBuilder::new()
+            .delimiter(delimiter)
+            .has_headers(false)
+            .flexible(true)
+            .from_reader(text.as_bytes());
+        let rows = reader
+            .records()
+            .map(|record| {
+                record.map(|fields| fields.iter().map(|field| Data::String(field.trim().into())).collect::<Vec<_>>())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if recognizable(&rows).is_some() {
+            return Ok(rows);
+        }
+    }
+    bail!("다운로드 파일에서 결제내역 열을 찾지 못했습니다.")
+}
+
+fn read(path: &Path, period: Option<Period>) -> Result<Table> {
+    let mut rows = read_rows(path)?;
+    let header_row = recognizable(&rows).context("결제내역 열을 확인할 수 없습니다.")?;
+    if let Some(period) = period {
+        for cell in rows[..header_row].iter().flatten().map(label) {
+            let Some((start, end)) = cell.split_once('~') else {
+                continue;
+            };
+            let (Ok(start), Ok(end)) = (start.trim().parse(), end.trim().parse()) else {
+                continue;
+            };
+            ensure!(
+                period == (Period { from: start, to: end }),
+                "파일의 조회 기간({start} ~ {end})이 요청한 기간과 다릅니다."
+            );
+        }
+    }
+    let width = rows.iter().skip(header_row).map(Vec::len).max().unwrap_or(0);
+    let mut headers: Vec<_> = rows[header_row].iter().map(label).collect();
+    headers.resize(width, String::new());
+    let mut keys = std::collections::HashSet::new();
+    for (i, header) in headers.iter_mut().enumerate() {
+        if header.is_empty() {
+            *header = format!("원본 열 {}", i + 1);
+        }
+        if !keys.insert(key(header)) {
+            *header = format!("{header} (원본 열 {})", i + 1);
+        }
+    }
+    let mut rows: Vec<_> = rows
+        .split_off(header_row + 1)
+        .into_iter()
+        .filter(|row| {
+            let values: Vec<_> = row.iter().map(label).collect();
+            let first = values.iter().find(|s| !s.is_empty()).map(String::as_str);
+            !matches!(
+                first,
+                None | Some(
+                    "합계" | "총합계" | "소계" | "총계" | "조회된 내역이 없습니다." | "조회된 데이터가 없습니다."
+                )
+            ) && !values.iter().zip(&headers).all(|(value, header)| key(value) == key(header))
+        })
+        .collect();
+    for row in &mut rows {
+        for (i, value) in row.iter_mut().enumerate() {
+            let header = key(&headers[i]);
+            if header.ends_with("금액") || header.ends_with("수수료") || header.ends_with("환급금") {
+                if let Data::String(text) = value
+                    && let Ok(number) = text.replace([',', ' '], "").parse::<f64>()
+                    && number.is_finite()
+                {
+                    *value = Data::Float(number);
+                }
+            } else if let Some(period) = period
+                && ["거래일", "거래일시", "결제일", "결제일시"].contains(&header.as_str())
+                && let Some(date) = label(value).get(..10).and_then(|text| text.parse().ok())
+            {
+                ensure!((period.from..=period.to).contains(&date), "요청한 기간 밖의 거래가 들어 있습니다.");
+            }
+        }
+    }
+    Ok(Table { headers, rows })
+}
+
+pub fn validate_period(path: &Path, period: Period) -> Result<()> {
+    read(path, Some(period)).map(|_| ())
+}
+
+fn write_cell(sheet: &mut Worksheet, row: u32, col: u16, cell: &Data, date: &Format) -> Result<()> {
+    match cell {
+        Data::Int(value) => {
+            sheet.write_number(row, col, *value as f64)?;
+        }
+        Data::Float(value) => {
+            sheet.write_number(row, col, *value)?;
+        }
+        Data::Bool(value) => {
+            sheet.write_boolean(row, col, *value)?;
+        }
+        Data::DateTime(value) if value.as_datetime().is_some() => {
+            sheet.write_datetime_with_format(row, col, value.as_datetime().unwrap(), date)?;
+        }
+        Data::Empty => {}
+        _ => {
+            sheet.write_string(row, col, cell.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+pub fn merge(job: &Job) -> Result<PathBuf> {
+    ensure!(job.segments.iter().all(|segment| segment.status.done()), "처리되지 않은 조회 구간이 있습니다.");
+    let mut headers = vec!["상호".to_string()];
+    let mut tables = Vec::new();
+    for segment in &job.segments {
+        if let Status::File(path) = &segment.status {
+            let table = read(path, Some(segment.period)).with_context(|| {
+                format!("{} {} ~ {} 원본 파일 확인 실패", segment.shop_name, segment.period.from, segment.period.to)
+            })?;
+            let mapping: Vec<_> = table
+                .headers
+                .iter()
+                .map(|name| {
+                    if let Some(i) =
+                        headers.iter().enumerate().skip(1).find_map(|(i, h)| (key(h) == key(name)).then_some(i))
+                    {
+                        return i;
+                    }
+                    let original = if key(name) == key("상호") { "원본 상호" } else { name };
+                    if let Some(i) = headers.iter().position(|h| key(h) == key(original)) {
+                        return i;
+                    }
+                    headers.push(original.to_owned());
+                    headers.len() - 1
+                })
+                .collect();
+            tables.push((segment, table.rows, mapping));
+        }
+    }
+    ensure!(headers.len() <= 16_384, "엑셀 열 제한을 초과했습니다.");
+
+    let mut book = Workbook::new();
+    let head = Format::new().set_bold().set_background_color(Color::RGB(0x193C37)).set_font_color(Color::White);
+    let date = Format::new().set_num_format("yyyy-mm-dd hh:mm:ss");
+    let sheet = book.add_worksheet();
+    sheet.set_name("결제내역")?.set_freeze_panes(1, 1)?;
+    for (col, name) in headers.iter().enumerate() {
+        sheet.write_string_with_format(0, col as u16, name, &head)?;
+        sheet.set_column_width(col as u16, if col == 0 { 23 } else { 18 })?;
+    }
+    let mut row = 1u32;
+    for (segment, rows, mapping) in tables {
+        for values in rows {
+            ensure!(row < 1_048_576, "엑셀 한 시트의 최대 거래 행 수를 초과했습니다.");
+            sheet.write_string(row, 0, &segment.shop_name)?;
+            for (cell, &col) in values.iter().zip(&mapping) {
+                write_cell(sheet, row, col as u16, cell, &date)?;
+            }
+            row += 1;
+        }
+    }
+    sheet.autofilter(0, 0, row - 1, (headers.len() - 1) as u16)?;
+
+    let coverage = book.add_worksheet();
+    coverage.set_name("조회 범위")?.set_freeze_panes(1, 0)?;
+    for (col, name) in ["상호", "시작일", "종료일", "조회 결과"].iter().enumerate() {
+        coverage.write_string_with_format(0, col as u16, *name, &head)?.set_column_width(col as u16, 24)?;
+    }
+    for (i, segment) in job.segments.iter().enumerate() {
+        let row = u32::try_from(i + 1)?;
+        coverage.write_string(row, 0, &segment.shop_name)?;
+        coverage.write_string(row, 1, segment.period.from.to_string())?;
+        coverage.write_string(row, 2, segment.period.to.to_string())?;
+        coverage.write_string(
+            row,
+            3,
+            if matches!(&segment.status, Status::Empty) { "내역 없음" } else { "다운로드 완료" },
+        )?;
+    }
+    let path = output_path(job);
+    let temp = tempfile::NamedTempFile::new_in(&job.folder)?;
+    book.save(temp.path())?;
+    temp.as_file().sync_all()?;
+    temp.persist(&path)?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{Period, Shop};
+    use uuid::Uuid;
+
+    #[test]
+    fn merges_both_shops_by_header_and_keeps_transaction_types() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let shops = ["A 상점", "B 상점"].map(|name| Shop { id: Uuid::new_v4(), name: name.into(), secret: None });
+        let mut job =
+            Job::new(Period { from: "2026-01-01".parse()?, to: "2026-06-30".parse()? }, dir.path().into(), &shops)?;
+        let csv = dir.path().join("sample.csv");
+        fs::write(&csv, "제로페이 결제내역\n거래번호,거래일,결제금액\n000002,2026-04-12,14500\n")?;
+        let xlsx = dir.path().join("source.xlsx");
+        let mut book = Workbook::new();
+        let sheet = book.add_worksheet();
+        sheet.write_row(0, 0, ["결제금액", "거래번호", "거래일"])?;
+        sheet.write_number(1, 0, 3100)?;
+        sheet.write_string(1, 1, "000001")?;
+        sheet.write_string(1, 2, "2026-03-01")?;
+        book.save(&xlsx)?;
+        job.segments[0].status = Status::File(xlsx);
+        job.segments[1].status = Status::Empty;
+        job.segments[2].status = Status::Empty;
+        job.segments[3].status = Status::File(csv);
+        let result = merge(&job)?;
+        let mut book = calamine::open_workbook_auto(result)?;
+        let result = book.worksheet_range("결제내역")?;
+        assert_eq!(result.height(), 3);
+        assert_eq!(result[(1, 0)], Data::String("A 상점".into()));
+        assert_eq!(result[(2, 0)], Data::String("B 상점".into()));
+        assert_eq!(result[(1, 1)], Data::Float(3100.0));
+        assert_eq!(result[(2, 2)], Data::String("000002".into()));
+        assert_eq!(book.worksheet_range("조회 범위")?.height(), 5);
+        Ok(())
+    }
+
+    #[test]
+    fn does_not_treat_html_login_as_a_transaction_export() -> Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        fs::write(file.path(), "<html><title>로그인</title><table><tr><td>비밀번호</td></tr></table></html>")?;
+        assert!(read(file.path(), None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn reads_portal_xls_and_rejects_the_wrong_export_period() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let period = Period { from: "2026-11-01".parse()?, to: "2026-12-09".parse()? };
+        let fixture = dir.path().join("source.xls");
+        fs::write(
+            &fixture,
+            concat!(
+                "<html xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><table>",
+                "<tr><th colspan=\"3\">결제내역조회</th></tr>",
+                "<tr><th colspan=\"3\">2026-11-01 ~ 2026-12-09</th></tr>",
+                "<tr><th>거래일시</th><th>거래고유번호</th><th>결제(취소)금액</th></tr>",
+                "<tr><td>2026-11-21 (09:11:12)</td><td>000004</td><td>-1,500</td></tr>",
+                "</table></html>",
+            ),
+        )?;
+        let actual = std::env::var_os("ZEROPAY_VERIFY_EXPORT").map(PathBuf::from);
+        let source = actual.as_ref().unwrap_or(&fixture);
+        validate_period(source, period)?;
+        assert!(validate_period(source, Period { to: "2026-12-08".parse()?, ..period }).is_err());
+        let shop = Shop { id: Uuid::new_v4(), name: "검증용 상호".into(), secret: None };
+        let mut job = Job::new(period, dir.path().into(), &[shop])?;
+        job.segments[0].status = Status::File(source.to_owned());
+        let combined = merge(&job)?;
+        let mut book = calamine::open_workbook_auto(combined)?;
+        let result = book.worksheet_range("결제내역")?;
+        assert_eq!(result[(1, 0)], Data::String("검증용 상호".into()));
+        assert!(result.height() > 1);
+        if actual.is_none() {
+            assert_eq!(result[(1, 2)], Data::String("000004".into()));
+            assert_eq!(result[(1, 3)], Data::Float(-1500.0));
+        }
+        Ok(())
+    }
+}

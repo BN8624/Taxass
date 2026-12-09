@@ -15,6 +15,7 @@ mod startup;
 mod style;
 mod vat_tab;
 mod widgets;
+mod zeropay_tab;
 
 use eframe::egui;
 use shell::{Screen, Tool};
@@ -29,6 +30,10 @@ struct Taxass {
     cpc: cpc_tab::CpcTab,
     ledger: ledger_tab::LedgerTab,
     card: card_tab::CardTab,
+    zeropay: zeropay_tab::ZeropayTab,
+    /// 제로페이 받기 중에 창을 닫으려 하면 묻는다.
+    confirm_close: bool,
+    close_anyway: bool,
     /// 첫 화면에서 창을 모니터 위쪽 가운데로 옮겼는지.
     placed: bool,
 }
@@ -44,6 +49,9 @@ impl Taxass {
             cpc: cpc_tab::CpcTab::default(),
             ledger: ledger_tab::LedgerTab::default(),
             card: card_tab::CardTab::default(),
+            zeropay: zeropay_tab::ZeropayTab::default(),
+            confirm_close: false,
+            close_anyway: false,
             placed: false,
         };
         // 실행 파일에 엑셀을 끌어 놓거나 "연결 프로그램"으로 열면 그 파일을 바로 연다.
@@ -65,6 +73,36 @@ impl Taxass {
                 self.screen = Screen::Tool(Tool::Payroll);
             }
         }
+    }
+
+    /// 제로페이 작업 중에 창을 닫으면 제로페이 창과 받기가 멈추므로 한 번 묻는다. 받은 구간은 저장돼 있어 이어서 받을 수 있다.
+    fn confirm_close_ui(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.close_anyway && self.zeropay.is_working() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_close = true;
+        }
+        if !self.confirm_close {
+            return;
+        }
+        egui::Modal::new(egui::Id::unique("confirm-close")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(egui::RichText::new("제로페이 작업 중입니다").font(style::bold(16.0)));
+            ui.add_space(4.0);
+            ui.label(
+                "지금 닫으면 제로페이 창과 받기가 멈춥니다. 받은 구간은 저장돼 있어 다음에 [이어서 받기]로 계속할 수 있습니다.",
+            );
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("닫기").clicked() {
+                    self.close_anyway = true;
+                    self.confirm_close = false;
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                if ui.button("닫지 않기").clicked() {
+                    self.confirm_close = false;
+                }
+            });
+        });
     }
 
     fn go(&mut self, screen: Screen) {
@@ -103,6 +141,8 @@ impl eframe::App for Taxass {
         if !self.placed {
             self.place_window(ui.ctx());
         }
+        self.zeropay.poll(ui.ctx());
+        self.confirm_close_ui(ui.ctx());
         let version = format!("버전 {VERSION}");
         let tool = match self.screen {
             Screen::Home => {
@@ -140,7 +180,7 @@ impl eframe::App for Taxass {
                     Tool::Cpc => self.cpc.ui(ui),
                     Tool::Ledger => self.ledger.ui(ui),
                     Tool::Card => self.card.ui(ui),
-                    Tool::Zeropay => shell::pending_ui(ui, tool),
+                    Tool::Zeropay => self.zeropay.ui(ui),
                 }
             });
         if let Some(screen) = next {
@@ -153,6 +193,12 @@ fn main() {
     // 크롬·엣지가 카드매출 확장 프로그램의 연결 도우미로 띄운 경우에는 화면 없이 메시지만 옮긴다.
     if cardsales::native_host::launched_by_browser() {
         cardsales::native_host::run();
+        return;
+    }
+    // 제로페이 화면이 띄운 작업 프로세스: 제로페이 창을 열고 받기를 진행한다.
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some(zeropay::WORKER_ARG) {
+        zeropay::worker::run();
         return;
     }
     startup::install_panic_hook();

@@ -1,6 +1,6 @@
 # Taxass
 
-급여·소득 집계(Payroll), 부가세 집계(Tally), 건별산출(cpc), 카드매출(card_sales), 거래처 원장 대조(ledger)를 한 창에서 쓰는 Windows 데스크톱 앱(Rust, egui)입니다. 실행 파일 하나(`Taxass.exe`)로 동작하며 원본 파일은 PC 안에서만 처리합니다.
+급여·소득 집계(Payroll), 부가세 집계(Tally), 건별산출(cpc), 카드매출(card_sales), 제로페이(zeropay), 거래처 원장 대조(ledger)를 한 창에서 쓰는 Windows 데스크톱 앱(Rust, egui)입니다. 실행 파일 하나(`Taxass.exe`)로 동작하며 원본 파일은 PC 안에서만 처리합니다.
 
 지금까지의 결정, 원본과 달라진 점, 작업 방식은 [`docs/HANDOFF.md`](docs/HANDOFF.md)에 있습니다.
 
@@ -13,7 +13,7 @@
 | 부가세 집계 | [BN8624/tally](https://github.com/BN8624/tally) `93509b1`(정본 v3.4) | **완료**. 원본과 결과 엑셀이 셀 단위로 같음을 테스트로 확인 |
 | 거래처 원장 대조 | [BN8624/ledger](https://github.com/BN8624/ledger) `4d5dcea`(v0.1.10) | **완료**. 계산·엑셀·인쇄 코드와 테스트를 그대로 옮기고 화면은 egui로 다시 그림 |
 | 카드매출 | PC의 card_sales `43fa3ea` | **완료**. 받기·변환 코드와 테스트를 그대로 옮기고 화면은 Taxass 안에 둠 |
-| 제로페이 | PC의 zeropay | 옮기는 중 |
+| 제로페이 | PC의 zeropay | **완료**. 받기·합치기 코드와 테스트를 그대로 옮기고, 대시보드는 Taxass 화면으로, 제로페이 창은 작업 프로세스로 둠 |
 
 ## 개발
 
@@ -26,6 +26,7 @@ crates/
   vat/      부가세 집계(매입매출장 읽기·업종 틀 배치·요약·검산·결과 쓰기)
   ledger/   거래처 원장 대조(초기이월·계정별 원장 읽기·잔액 유형 분류·원장 엑셀·인쇄 HTML)
   cardsales/ 카드매출(cardsales.or.kr) 매입내역 받기·'신용카드 매출' 양식 변환, 크롬·엣지 확장 프로그램(extension/)
+  zeropay/  제로페이 결제내역 받기(WebView2 창, Windows 전용)·엑셀 합치기
   app/      egui 화면. 실행 파일 이름은 Taxass.exe
 tools/
   cpc-parity/      원본 HTML로 기대값을 만드는 Node 스크립트

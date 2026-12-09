@@ -1,0 +1,28 @@
+[package]
+name = "zeropay"
+description = "제로페이 업체별 결제내역 받기와 엑셀 한 파일로 합치기"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow = "1"
+base64 = "0.23"
+calamine = { version = "0.39", features = ["dates"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+csv = "1.4"
+encoding_rs = "0.8"
+rust_xlsxwriter = { version = "0.105", features = ["chrono"] }
+scraper = "0.27"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+tao = "0.38"
+windows = { version = "0.62", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+wry = "0.58"

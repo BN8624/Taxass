@@ -17,6 +17,8 @@ payroll = { path = "../payroll" }
 vat = { path = "../vat" }
 ledger = { path = "../ledger" }
 cardsales = { path = "../cardsales" }
+zeropay = { path = "../zeropay" }
+uuid = "1"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 rust_decimal = "1"
 serde_json = "1"

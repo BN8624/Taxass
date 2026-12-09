@@ -4,7 +4,7 @@
 
 ## 1. 무엇을 했나
 
-세 도구를 Rust 데스크톱 앱 하나(`Taxass.exe`, egui)로 합쳤습니다. 2026-12-09부터 저장소를 `BN8624/Taxass`로 옮겨(taxloom `main` 기록을 그대로 이어받음) 거래처 원장 대조(BN8624/ledger)와 카드매출을 더했고 제로페이를 더하는 중입니다. 앱 이름은 사용자 결정으로 TaxLoom에서 Taxass로 바꿨습니다.
+세 도구를 Rust 데스크톱 앱 하나(`Taxass.exe`, egui)로 합쳤습니다. 2026-12-09부터 저장소를 `BN8624/Taxass`로 옮겨(taxloom `main` 기록을 그대로 이어받음) 거래처 원장 대조(BN8624/ledger), 카드매출, 제로페이를 더했습니다. 앱 이름은 사용자 결정으로 TaxLoom에서 Taxass로 바꿨습니다.
 
 | 탭 | 원본 | 원본 형태 | 이식 기준 |
 |---|---|---|---|
@@ -12,6 +12,7 @@
 | 부가세 집계 | BN8624/tally `93509b1`(정본 v3.4) | Python/tkinter | 결과 엑셀이 원본과 셀 단위로 같음(가짜 사례 39개) |
 | 건별산출 | BN8624/cpc `건별_v5.0.html` | 단일 HTML(React) | 결과 행·로그·오류 문구가 원본과 같음(골든 14 + 사례 13) |
 | 카드매출 | PC의 card_sales `43fa3ea`(원격 저장소 없음) | Rust, egui + 크롬·엣지 확장 프로그램 | 받기·변환 코드(`fetch`·`site`·`sheet`·`period`·`bridge`·`ego`·`native_host`·`credentials`·`settings`)와 테스트를 그대로 옮김. 화면은 원본 egui 화면을 Taxass 안으로 |
+| 제로페이 | PC의 zeropay(git 저장소 아님) | Rust, tao + wry(WebView2) 대시보드 + 알림 영역 | 받기·합치기 코드(`state`·`report`·`browser`·`portal.js`)와 테스트를 그대로 옮김. 대시보드는 Taxass 화면으로, 받기 진행(원본 `main.rs`)은 작업 프로세스로 |
 | 거래처 원장 대조 | BN8624/ledger `4d5dcea`(v0.1.10) | Rust, WebView2 창 + axum + web/ | 계산·엑셀·인쇄 코드(`import`·`review`·`output`·`model`)와 테스트를 그대로 옮김. 화면만 egui로 다시 그림 |
 
 이식이 끝난 뒤 사용자 요청으로 기능을 더하고 결과 엑셀 모양을 바꿨습니다(아래 3장). 원본과 같음을 보는 비교 테스트는 **원본에 없는 추가분을 빼고** 비교합니다(5장).
@@ -105,6 +106,12 @@
 - 예전 카드매출 앱이 켜져 있으면 파이프를 먼저 잡은 쪽이 확장 프로그램과 이어짐. 원본의 시험용 환경 변수(`CARD_SALES_STORE`·`CARD_SALES_SITE_URL`)와 화면 확대(1.1배)는 뺌.
 - 시험 자료의 승인번호·카드번호·카드사·가맹점그룹 코드·금액은 가짜 값으로 바꿈.
 
+### 제로페이 (`crates/zeropay`, `crates/app/src/zeropay_tab.rs`)
+- 원본 대시보드(HTML)를 egui 화면으로 옮김: 업체(전체 선택·업체 등록·다시 로그인), 조회 기간(시작·종료 연월, 전월·현재월·올해·1~4분기), 저장 폴더, 자료 받기, 다운로드 진행(일시정지·이어서 받기·실패 구간 다시 받기·저장 폴더 열기, 구간별 로그인 열기·직접 다운로드).
+- egui 창 안에 WebView2를 함께 띄울 수 없어, 제로페이 화면을 처음 열 때 `Taxass.exe --zeropay-worker` 작업 프로세스를 띄움(사용자 결정 (가)). 작업 프로세스는 원본 `main.rs`의 받기 진행과 제로페이 창(업체별 프로필 WebView2)을 그대로 맡음. 둘은 원본 대시보드와 같은 명령(`Action`, `cmd` 태그)과 화면 상태(`Model`)를 표준 입출력으로 한 줄에 JSON 하나씩 주고받음(`crates/zeropay/src/lib.rs`).
+- 자료 폴더는 원본 그대로 `%LOCALAPPDATA%\ZeroPayDesktop`(등록 업체, DPAPI로 잠근 로그인, 업체별 브라우저 프로필, 받은 원본). 예전 제로페이 앱이 켜져 있으면 잠금 파일 때문에 작업 프로세스가 시작하지 못하고 그 안내와 `다시 시작` 단추가 보임. 시험할 때는 `TAXASS_ZEROPAY_DIR`로 다른 폴더를 씀.
+- 원본과 달라진 점: 알림 영역 아이콘·풍선 알림이 없음(안내는 화면 위 알림 줄). 원본은 창을 닫아도 알림 영역에서 받기가 이어졌지만, 이제는 Taxass를 닫으면 작업 프로세스도 끝남. 그래서 받기 중이거나 제로페이 창이 열려 있으면 닫기 전에 한 번 묻고, 받은 구간은 저장돼 있어 `이어서 받기`로 계속함. 저장 폴더 선택 창은 Taxass 쪽에서 띄움(`SetFolder`). 안내 문구의 `내장 브라우저`는 `제로페이 창`으로 바꿈.
+
 ### 검토했지만 하지 않기로 한 것
 - 끌어 놓은 파일을 탭에 자동 배정(매입매출장 파일명에 업체명이 없음)
 - 급여 I23/J23 자동 채우기
@@ -124,6 +131,7 @@ crates/payroll  급여 집계. 결과 엑셀은 assets/template.xlsx의 XML을 �
 crates/vat      부가세 집계(정본 v3.4 규칙), settings.rs가 업체 설정 저장소
 crates/ledger   거래처 원장 대조(원본 ledger의 계산·엑셀·인쇄 코드)
 crates/cardsales 카드매출 받기·변환(원본 card_sales의 화면 밖 코드, extension/ 확장 프로그램)
+crates/zeropay  제로페이 받기·합치기. worker.rs(작업 프로세스, Windows 전용), browser.rs+portal.js(제로페이 창), lib.rs(화면과 주고받는 형식)
 crates/app      egui 화면. shell.rs(런처 홈·왼쪽 메뉴·부가세 탭), paths.rs, cpc_presets.rs, employer_names.rs, *_tab.rs
 tools/*-parity  원본을 실제로 돌려 기대값을 만드는 스크립트
 ```

@@ -92,11 +92,6 @@ impl Tool {
         }
     }
 
-    /// 자료를 아직 확인하지 못한 도구('확인 전' 표시)
-    pub fn pending(self) -> bool {
-        matches!(self, Tool::Zeropay)
-    }
-
     /// 왼쪽 메뉴에 보이는 순서대로 그 묶음의 도구
     pub fn in_group(group: Group) -> impl Iterator<Item = Tool> {
         [Tool::Payroll, Tool::Vat, Tool::Cpc, Tool::Card, Tool::Zeropay, Tool::Ledger]
@@ -116,8 +111,6 @@ const TILE: f32 = 84.0;
 const TILE_CELL: f32 = 112.0;
 const TILE_GAP: Vec2 = vec2(36.0, 28.0);
 const PER_ROW: usize = 4;
-const BADGE_BG: Color32 = Color32::from_rgb(0xFF, 0xE3, 0xB0);
-const BADGE_TEXT: Color32 = Color32::from_rgb(0x6B, 0x3A, 0x00);
 type Vec2 = egui::Vec2;
 
 /// 런처 타일의 (줄, 칸) 자리. 도구가 늘면 4개씩 다음 줄로 넘어간다.
@@ -230,15 +223,6 @@ fn tile(ui: &mut egui::Ui, cell: Rect, tool: Tool) -> egui::Response {
     p.with_clip_rect(top).rect_filled(rect, radius, Color32::from_white_alpha(56));
     let size = if tool.tile_text().chars().count() > 2 { 21.0 } else { 24.0 };
     p.text(rect.center(), Align2::CENTER_CENTER, tool.tile_text(), style::bold(size), Color32::WHITE);
-    if tool.pending() {
-        let galley = p.layout_no_wrap("확인 전".into(), style::bold(11.0), BADGE_TEXT);
-        let badge = Rect::from_min_size(
-            pos2(rect.right() + 14.0 - galley.size().x - 14.0, rect.top() - 8.0),
-            galley.size() + vec2(14.0, 4.0),
-        );
-        p.rect_filled(badge, CornerRadius::same(99), BADGE_BG);
-        p.galley(badge.min + vec2(7.0, 2.0), galley, BADGE_TEXT);
-    }
     p.text(
         pos2(cell.center().x, rect.bottom() - lift + 10.0),
         Align2::CENTER_TOP,
@@ -273,7 +257,7 @@ pub fn sidebar(ui: &mut egui::Ui, current: Tool, locked: bool, version: &str) ->
                 });
             });
             ui.add_space(20.0);
-            if nav_item(ui, "홈", false, false, !locked).clicked() {
+            if nav_item(ui, "홈", false, !locked).clicked() {
                 picked = Some(Screen::Home);
             }
             for group in Group::ALL {
@@ -285,7 +269,7 @@ pub fn sidebar(ui: &mut egui::Ui, current: Tool, locked: bool, version: &str) ->
                 ui.add_space(2.0);
                 for tool in Tool::in_group(group) {
                     let on = tool == current;
-                    if nav_item(ui, tool.label(), on, tool.pending(), !locked || on).clicked() && !on {
+                    if nav_item(ui, tool.label(), on, !locked || on).clicked() && !on {
                         picked = Some(Screen::Tool(tool));
                     }
                 }
@@ -301,7 +285,7 @@ pub fn sidebar(ui: &mut egui::Ui, current: Tool, locked: bool, version: &str) ->
 }
 
 /// 왼쪽 메뉴 한 줄
-fn nav_item(ui: &mut egui::Ui, text: &str, on: bool, pending: bool, enabled: bool) -> egui::Response {
+fn nav_item(ui: &mut egui::Ui, text: &str, on: bool, enabled: bool) -> egui::Response {
     let (rect, resp) =
         ui.allocate_exact_size(vec2(ui.available_width(), 40.0), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
@@ -318,16 +302,6 @@ fn nav_item(ui: &mut egui::Ui, text: &str, on: bool, pending: bool, enabled: boo
     };
     let font = if on { style::bold(14.0) } else { egui::FontId::proportional(14.0) };
     p.text(pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, text, font, color);
-    if pending {
-        let galley =
-            p.layout_no_wrap("확인 전".into(), egui::FontId::proportional(11.0), Color32::from_rgb(0xF5, 0xDD, 0xA9));
-        let badge = Rect::from_min_size(
-            pos2(rect.right() - 12.0 - galley.size().x - 12.0, rect.center().y - galley.size().y / 2.0 - 1.0),
-            galley.size() + vec2(12.0, 2.0),
-        );
-        p.rect_filled(badge, 4.0, Color32::from_rgb(0x4A, 0x3F, 0x22));
-        p.galley(badge.min + vec2(6.0, 1.0), galley, Color32::WHITE);
-    }
     if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
 
@@ -355,30 +329,10 @@ fn vat_tab(ui: &mut egui::Ui, tool: Tool, on: bool, enabled: bool) -> egui::Resp
     let font = if on { style::bold(15.0) } else { egui::FontId::proportional(15.0) };
     let color = if on { style::INK } else { style::MUTED };
     let galley = ui.painter().layout_no_wrap(tool.label().into(), font, color);
-    let badge = tool.pending().then(|| {
-        ui.painter().layout_no_wrap(
-            "확인 전".into(),
-            egui::FontId::proportional(11.0),
-            Color32::from_rgb(0x7A, 0x43, 0x00),
-        )
-    });
-    let badge_w = badge.as_ref().map_or(0.0, |b| b.size().x + 12.0 + 6.0);
-    let (rect, resp) = ui.allocate_exact_size(
-        vec2(galley.size().x + badge_w + 32.0, 44.0),
-        if enabled { Sense::click() } else { Sense::hover() },
-    );
+    let (rect, resp) = ui
+        .allocate_exact_size(vec2(galley.size().x + 32.0, 44.0), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
-    let text_pos = pos2(rect.left() + 16.0, rect.center().y - galley.size().y / 2.0);
-    let text_w = galley.size().x;
-    p.galley(text_pos, galley, color);
-    if let Some(b) = badge {
-        let r = Rect::from_min_size(
-            pos2(text_pos.x + text_w + 6.0, rect.center().y - b.size().y / 2.0 - 1.0),
-            b.size() + vec2(12.0, 2.0),
-        );
-        p.rect_filled(r, 4.0, Color32::from_rgb(0xFF, 0xF1, 0xDC));
-        p.galley(r.min + vec2(6.0, 1.0), b, Color32::from_rgb(0x7A, 0x43, 0x00));
-    }
+    p.galley(pos2(rect.left() + 16.0, rect.center().y - galley.size().y / 2.0), galley, color);
     if on {
         p.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 3.0), rect.max), 0.0, style::TEAL);
     } else if enabled && resp.hovered() {
@@ -391,30 +345,6 @@ fn vat_tab(ui: &mut egui::Ui, tool: Tool, on: bool, enabled: bool) -> egui::Resp
 pub fn title(ui: &mut egui::Ui, tool: Tool) {
     ui.label(egui::RichText::new(tool.label()).font(style::bold(24.0)).color(style::INK));
     ui.add_space(4.0);
-}
-
-/// 자료를 아직 보지 못한 도구 자리
-pub fn pending_ui(ui: &mut egui::Ui, tool: Tool) {
-    let folder = match tool {
-        Tool::Card => "card_sales",
-        _ => "zeropay",
-    };
-    ui.add_space(12.0);
-    egui::Frame::new()
-        .fill(Color32::from_rgb(0xFB, 0xFC, 0xFC))
-        .stroke(Stroke::new(1.0, Color32::from_rgb(0xB6, 0xC8, 0xCB)))
-        .corner_radius(10.0)
-        .inner_margin(20.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width().min(640.0));
-            ui.label(
-                egui::RichText::new(format!("{} · 확인 전", tool.label())).font(style::bold(16.0)).color(style::INK),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new(format!("PC의 {folder} 자료를 확인한 뒤 이 화면을 만듭니다.")).color(style::MUTED),
-            );
-        });
 }
 
 #[cfg(test)]
