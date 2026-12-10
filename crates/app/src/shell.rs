@@ -1,10 +1,10 @@
-//! 화면 틀: 런처 홈(글자 타일), 도구 화면의 왼쪽 메뉴, 부가세 묶음 위쪽 탭.
+//! 화면 틀: 런처 홈(업무 바로가기 카드), 도구 화면의 왼쪽 메뉴, 부가세 묶음 위쪽 탭.
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, epaint::Shadow, pos2, vec2};
 
 use crate::style;
 
-/// 앱의 도구. 런처 타일과 왼쪽 메뉴가 이 목록에서 나온다.
+/// 앱의 도구. 런처 카드와 왼쪽 메뉴가 이 목록에서 나온다.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
     Payroll,
@@ -36,7 +36,7 @@ impl Group {
 }
 
 impl Tool {
-    /// 런처 타일 순서(한 줄에 4개씩).
+    /// 런처 카드 순서(한 줄에 3개씩).
     pub const LAUNCHER: [Tool; 6] = [Tool::Payroll, Tool::Vat, Tool::Cpc, Tool::Ledger, Tool::Card, Tool::Zeropay];
     /// 부가세 화면 위쪽 탭 순서.
     pub const VAT_TABS: [Tool; 4] = [Tool::Vat, Tool::Cpc, Tool::Card, Tool::Zeropay];
@@ -53,34 +53,11 @@ impl Tool {
         }
     }
 
-    /// 런처 타일 아래 이름
+    /// 런처 카드의 이름
     fn launcher_label(self) -> &'static str {
         match self {
             Tool::Ledger => "거래처 원장",
             other => other.label(),
-        }
-    }
-
-    /// 타일 안의 글자
-    fn tile_text(self) -> &'static str {
-        match self {
-            Tool::Payroll => "급여",
-            Tool::Vat => "부가세",
-            Tool::Cpc => "건별",
-            Tool::Ledger => "원장",
-            Tool::Card => "카드",
-            Tool::Zeropay => "제로",
-        }
-    }
-
-    fn tile_color(self) -> Color32 {
-        match self {
-            Tool::Payroll => Color32::from_rgb(0x1F, 0x6F, 0xD0),
-            Tool::Vat => Color32::from_rgb(0x6A, 0x48, 0xC8),
-            Tool::Cpc => Color32::from_rgb(0xC2, 0x41, 0x0C),
-            Tool::Ledger => Color32::from_rgb(0x45, 0x6B, 0x12),
-            Tool::Card => Color32::from_rgb(0x0B, 0x7A, 0x68),
-            Tool::Zeropay => Color32::from_rgb(0xB0, 0x24, 0x7A),
         }
     }
 
@@ -107,13 +84,15 @@ pub enum Screen {
     Tool(Tool),
 }
 
-const TILE: f32 = 84.0;
-const TILE_CELL: f32 = 112.0;
-const TILE_GAP: Vec2 = vec2(36.0, 28.0);
-const PER_ROW: usize = 4;
-type Vec2 = egui::Vec2;
+/// 홈 카드 크기·간격(확정 시안: 흰 카드 3열, 아이콘·화살표·이름)
+const CARD_HEIGHT: f32 = 152.0;
+const CARD_GAP: f32 = 17.0;
+const PER_ROW: usize = 3;
+/// 홈 내용의 왼쪽·오른쪽 여백과 카드 줄의 최대 폭
+const HOME_MARGIN: f32 = 80.0;
+const HOME_MAX_WIDTH: f32 = 1120.0;
 
-/// 런처 타일의 (줄, 칸) 자리. 도구가 늘면 4개씩 다음 줄로 넘어간다.
+/// 런처 카드의 (줄, 칸) 자리. 도구가 늘면 3개씩 다음 줄로 넘어간다.
 fn tile_slot(index: usize) -> (usize, usize) {
     (index / PER_ROW, index % PER_ROW)
 }
@@ -133,107 +112,180 @@ fn logo(ui: &mut egui::Ui, color: Color32) {
     }
 }
 
-/// 런처 홈. 누른 타일의 도구를 돌려준다.
+/// 런처 홈. 누른 카드의 도구를 돌려준다.
 pub fn home(ui: &mut egui::Ui, version: &str) -> Option<Tool> {
     let mut picked = None;
     egui::Panel::top("home-top")
         .frame(
             egui::Frame::new()
                 .fill(Color32::WHITE)
-                .inner_margin(egui::Margin::symmetric(32, 14))
-                .stroke(Stroke::new(1.0, style::LINE)),
+                .inner_margin(egui::Margin { left: HOME_MARGIN as i8, right: 32, top: 22, bottom: 22 })
+                .stroke(Stroke::new(1.0, style::HOME_LINE)),
         )
+        .show_separator_line(false)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                logo(ui, style::TEAL);
-                ui.label(egui::RichText::new("Taxass").font(style::bold(18.0)).color(style::INK));
+                home_logo(ui);
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Taxass").font(style::bold(16.0)).color(style::HOME_INK));
             });
         });
     egui::Panel::bottom("home-foot")
-        .frame(egui::Frame::new().fill(style::APP_BG).inner_margin(egui::Margin::symmetric(32, 12)))
+        .frame(egui::Frame::new().fill(style::HOME_BG).inner_margin(egui::Margin::symmetric(32, 12)))
         .show_separator_line(false)
         .show(ui, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(egui::RichText::new(version).size(12.0).color(style::MUTED));
             });
         });
-    egui::CentralPanel::default().frame(egui::Frame::new().fill(style::SIDEBAR)).show(ui, |ui| {
-        let area = ui.max_rect();
-        stripes(ui.painter(), area);
-        ui.add_space(40.0);
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("무엇을 할까요?").font(style::bold(26.0)).color(Color32::WHITE));
-            ui.add_space(2.0);
-            ui.label(
-                egui::RichText::new("타일을 누르면 바로 그 도구가 열립니다.")
-                    .size(14.0)
-                    .color(Color32::from_rgb(0xB9, 0xD3, 0xCF)),
-            );
-        });
-        ui.add_space(28.0);
-        let columns = Tool::LAUNCHER.len().min(PER_ROW) as f32;
-        let width = columns * TILE_CELL + (columns - 1.0) * TILE_GAP.x;
-        let cell_h = TILE + 10.0 + 22.0;
-        let left = area.center().x - width / 2.0;
-        let top = ui.cursor().min.y;
-        for (i, tool) in Tool::LAUNCHER.into_iter().enumerate() {
-            let (row, col) = tile_slot(i);
-            let min = pos2(left + col as f32 * (TILE_CELL + TILE_GAP.x), top + row as f32 * (cell_h + TILE_GAP.y));
-            let cell = Rect::from_min_size(min, vec2(TILE_CELL, cell_h));
-            if tile(ui, cell, tool).clicked() {
-                picked = Some(tool);
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(style::HOME_BG)).show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let area = ui.max_rect();
+            let width = (area.width() - 2.0 * HOME_MARGIN).clamp(300.0, HOME_MAX_WIDTH);
+            let left = area.left() + HOME_MARGIN;
+            ui.add_space(52.0);
+            ui.horizontal(|ui| {
+                ui.add_space(HOME_MARGIN);
+                ui.label(egui::RichText::new("업무 바로가기").font(style::bold(40.0)).color(style::HOME_INK));
+            });
+            ui.add_space(30.0);
+            let card_w = (width - CARD_GAP * (PER_ROW - 1) as f32) / PER_ROW as f32;
+            let top = ui.cursor().min.y;
+            let rows = Tool::LAUNCHER.len().div_ceil(PER_ROW);
+            for (i, tool) in Tool::LAUNCHER.into_iter().enumerate() {
+                let (row, col) = tile_slot(i);
+                let min = pos2(left + col as f32 * (card_w + CARD_GAP), top + row as f32 * (CARD_HEIGHT + CARD_GAP));
+                if card(ui, Rect::from_min_size(min, vec2(card_w, CARD_HEIGHT)), tool).clicked() {
+                    picked = Some(tool);
+                }
             }
-        }
+            // 스크롤 영역이 카드 높이를 알도록 자리를 잡는다.
+            ui.allocate_space(vec2(width, rows as f32 * (CARD_HEIGHT + CARD_GAP) + 24.0));
+        });
     });
     picked
 }
 
-/// 띠 바탕의 옅은 사선 무늬
-fn stripes(painter: &egui::Painter, area: Rect) {
-    let p = painter.with_clip_rect(area);
-    let stroke = Stroke::new(2.0, Color32::from_white_alpha(9));
-    let mut x = area.left() - area.height();
-    while x < area.right() {
-        p.line_segment([pos2(x, area.top()), pos2(x + area.height(), area.bottom())], stroke);
-        x += 22.0;
+/// 홈 위쪽의 파란 네모 로고(네 칸 격자)
+fn home_logo(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 8.0, style::HOME_BLUE);
+    let stroke = Stroke::new(1.6, Color32::WHITE);
+    for (dx, dy) in [(0.0, 0.0), (8.0, 0.0), (0.0, 8.0), (8.0, 8.0)] {
+        let cell = Rect::from_min_size(rect.min + vec2(9.0 + dx, 9.0 + dy), vec2(6.0, 6.0));
+        p.rect_stroke(cell, 1.5, stroke, StrokeKind::Middle);
     }
 }
 
-/// 둥근 사각형 글자 타일 하나와 그 아래 이름
-fn tile(ui: &mut egui::Ui, cell: Rect, tool: Tool) -> egui::Response {
+/// 흰 카드 하나: 왼쪽 위 아이콘, 오른쪽 위 화살표, 아래 도구 이름
+fn card(ui: &mut egui::Ui, rect: Rect, tool: Tool) -> egui::Response {
     let resp = ui
-        .interact(cell, ui.make_persistent_id(("tile", tool.label())), Sense::click())
+        .interact(rect, ui.make_persistent_id(("card", tool.label())), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let lift = if resp.hovered() { -3.0 } else { 0.0 };
-    let rect = Rect::from_center_size(pos2(cell.center().x, cell.top() + 6.0 + TILE / 2.0 + lift), vec2(TILE, TILE));
+    // 화면 읽기 프로그램에 단추와 그 이름으로 알린다.
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tool.launcher_label()));
+    let hovered = resp.hovered();
     let p = ui.painter();
-    let radius = CornerRadius::same(22);
-    let shadow = Shadow {
-        offset: [0, if resp.hovered() { 10 } else { 6 }],
-        blur: if resp.hovered() { 18 } else { 14 },
-        spread: 0,
-        color: Color32::from_black_alpha(if resp.hovered() { 90 } else { 72 }),
-    };
-    p.add(shadow.as_shape(rect, radius));
-    p.rect_filled(rect, radius, tool.tile_color());
-    // 아래쪽 어두운 띠와 위쪽 밝은 선으로 버튼처럼 보이게 한다.
-    let bottom = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 4.0), rect.max);
-    p.with_clip_rect(bottom).rect_filled(rect, radius, Color32::from_black_alpha(46));
-    let top = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 2.0));
-    p.with_clip_rect(top).rect_filled(rect, radius, Color32::from_white_alpha(56));
-    let size = if tool.tile_text().chars().count() > 2 { 21.0 } else { 24.0 };
-    p.text(rect.center(), Align2::CENTER_CENTER, tool.tile_text(), style::bold(size), Color32::WHITE);
-    p.text(
-        pos2(cell.center().x, rect.bottom() - lift + 10.0),
-        Align2::CENTER_TOP,
-        tool.launcher_label(),
-        egui::FontId::proportional(14.0),
-        Color32::WHITE,
-    );
-    if resp.has_focus() {
-        p.rect_stroke(cell.expand(4.0), 12.0, Stroke::new(2.0, style::LOGO_LIGHT), StrokeKind::Outside);
+    if hovered {
+        let shadow = Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(18) };
+        p.add(shadow.as_shape(rect, CornerRadius::same(14)));
     }
+    let border = if hovered || resp.has_focus() { style::HOME_BLUE } else { style::HOME_LINE };
+    p.rect_filled(rect, 14.0, Color32::WHITE);
+    p.rect_stroke(rect, 14.0, Stroke::new(1.0, border), StrokeKind::Inside);
+    let icon_box = Rect::from_min_size(rect.min + vec2(21.0, 33.0), vec2(43.0, 43.0));
+    p.rect_filled(icon_box, 8.0, style::HOME_ICON_BG);
+    icon(p, icon_box.center(), tool);
+    let shift = if hovered { 3.0 } else { 0.0 };
+    arrow(
+        p,
+        pos2(rect.right() - 32.0 + shift, rect.top() + 46.0),
+        if hovered { style::HOME_BLUE } else { style::HOME_ARROW },
+    );
+    p.text(
+        pos2(rect.left() + 21.0, rect.top() + 105.0),
+        Align2::LEFT_CENTER,
+        tool.launcher_label(),
+        style::bold(18.0),
+        style::HOME_INK,
+    );
     resp
+}
+
+/// 오른쪽 화살표(→)
+fn arrow(p: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    p.line_segment([center - vec2(6.0, 0.0), center + vec2(6.0, 0.0)], stroke);
+    p.line_segment([center + vec2(6.0, 0.0), center + vec2(1.5, -4.5)], stroke);
+    p.line_segment([center + vec2(6.0, 0.0), center + vec2(1.5, 4.5)], stroke);
+}
+
+/// 도구별 선 아이콘(20×20 안에 그린다)
+fn icon(p: &egui::Painter, c: egui::Pos2, tool: Tool) {
+    let s = Stroke::new(1.5, style::HOME_ICON);
+    let r = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(c + vec2(x, y), vec2(w, h));
+    let line = |a: (f32, f32), b: (f32, f32)| p.line_segment([c + vec2(a.0, a.1), c + vec2(b.0, b.1)], s);
+    match tool {
+        // 지폐
+        Tool::Payroll => {
+            p.rect_stroke(r(-9.0, -6.0, 18.0, 12.0), 2.0, s, StrokeKind::Middle);
+            p.circle_stroke(c, 2.8, s);
+            line((-6.0, 0.0), (-5.0, 0.0));
+            line((5.0, 0.0), (6.0, 0.0));
+        }
+        // 영수증(아래 톱니)
+        Tool::Vat => {
+            let pts = [
+                (-6.0, -8.0),
+                (6.0, -8.0),
+                (6.0, 8.0),
+                (4.0, 6.5),
+                (2.0, 8.0),
+                (0.0, 6.5),
+                (-2.0, 8.0),
+                (-4.0, 6.5),
+                (-6.0, 8.0),
+            ];
+            let mut points: Vec<egui::Pos2> = pts.iter().map(|&(x, y)| c + vec2(x, y)).collect();
+            points.push(points[0]);
+            p.add(egui::Shape::line(points, s));
+            line((-3.0, -4.0), (3.0, -4.0));
+            line((-3.0, -1.0), (3.0, -1.0));
+            line((-3.0, 2.0), (1.0, 2.0));
+        }
+        // 계산기
+        Tool::Cpc => {
+            p.rect_stroke(r(-6.5, -8.5, 13.0, 17.0), 2.0, s, StrokeKind::Middle);
+            p.rect_stroke(r(-3.5, -5.5, 7.0, 3.5), 0.5, s, StrokeKind::Middle);
+            for (x, y) in [(-2.5, 1.5), (2.5, 1.5), (-2.5, 5.0), (2.5, 5.0)] {
+                p.circle_filled(c + vec2(x, y), 0.9, style::HOME_ICON);
+            }
+        }
+        // 장부
+        Tool::Ledger => {
+            p.rect_stroke(r(-7.0, -8.5, 14.0, 17.0), 2.0, s, StrokeKind::Middle);
+            line((-3.0, -8.5), (-3.0, 8.5));
+            line((0.0, -4.0), (4.0, -4.0));
+            line((0.0, -1.0), (4.0, -1.0));
+        }
+        // 카드
+        Tool::Card => {
+            p.rect_stroke(r(-9.0, -6.5, 18.0, 13.0), 2.0, s, StrokeKind::Middle);
+            line((-9.0, -2.5), (9.0, -2.5));
+            line((-6.0, 3.0), (-2.5, 3.0));
+        }
+        // QR 코드
+        Tool::Zeropay => {
+            for (x, y) in [(-8.0, -8.0), (2.0, -8.0), (-8.0, 2.0)] {
+                p.rect_stroke(r(x, y, 6.0, 6.0), 1.0, s, StrokeKind::Middle);
+            }
+            line((2.0, 2.5), (4.0, 2.5));
+            line((6.5, 2.0), (6.5, 4.0));
+            line((2.5, 6.5), (5.0, 6.5));
+            line((5.0, 5.0), (8.0, 8.0));
+        }
+    }
 }
 
 /// 도구 화면의 왼쪽 메뉴. 누른 화면을 돌려준다. `locked`면 지금 화면 밖으로 옮기지 못한다(건별산출 처리 중).
@@ -352,10 +404,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn launcher_wraps_four_per_row() {
+    fn launcher_wraps_three_per_row() {
         let slots: Vec<_> = (0..Tool::LAUNCHER.len()).map(tile_slot).collect();
-        assert_eq!(slots, [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0), (1, 1)]);
-        assert_eq!(tile_slot(8), (2, 0));
+        assert_eq!(slots, [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)]);
+        assert_eq!(tile_slot(7), (2, 1));
     }
 
     #[test]

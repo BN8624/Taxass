@@ -24,6 +24,15 @@ pub const APP_BG: Color32 = Color32::from_rgb(0xF4, 0xF8, 0xF8);
 /// 화면 틀의 구분선
 pub const LINE: Color32 = Color32::from_rgb(0xD5, 0xE1, 0xE2);
 
+/// 런처 홈(확정 시안: 밝은 바탕, 흰 카드, 파란 아이콘)
+pub const HOME_BG: Color32 = Color32::from_rgb(0xF3, 0xF6, 0xFB);
+pub const HOME_LINE: Color32 = Color32::from_rgb(0xDC, 0xE3, 0xEE);
+pub const HOME_INK: Color32 = Color32::from_rgb(0x1A, 0x24, 0x33);
+pub const HOME_BLUE: Color32 = Color32::from_rgb(0x2B, 0x5B, 0xD7);
+pub const HOME_ICON: Color32 = Color32::from_rgb(0x2F, 0x55, 0xB5);
+pub const HOME_ICON_BG: Color32 = Color32::from_rgb(0xEA, 0xF1, 0xFD);
+pub const HOME_ARROW: Color32 = Color32::from_rgb(0x5A, 0x6B, 0x85);
+
 /// 한글 글꼴 후보. 앞에서부터 처음 찾은 것을 쓴다.
 const KOREAN_FONTS: &[&str] = &[
     r"C:\Windows\Fonts\malgun.ttf",
