@@ -161,19 +161,18 @@ impl eframe::App for Taxass {
         let mut next = shell::sidebar(ui, tool, locked, &version);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(style::APP_BG).inner_margin(egui::Margin {
-                left: 32,
-                right: 32,
-                top: 16,
+                left: 36,
+                right: 36,
+                top: 22,
                 bottom: 12,
             }))
             .show(ui, |ui| {
-                if tool.group() == shell::Group::Vat {
-                    if let Some(t) = shell::vat_tabs(ui, tool, locked) {
-                        next = Some(Screen::Tool(t));
-                    }
-                } else {
-                    shell::title(ui, tool);
+                if tool.group() == shell::Group::Vat
+                    && let Some(t) = shell::vat_tabs(ui, tool, locked)
+                {
+                    next = Some(Screen::Tool(t));
                 }
+                shell::title(ui, tool);
                 match tool {
                     Tool::Payroll => self.payroll.ui(ui),
                     Tool::Vat => self.vat.ui(ui),

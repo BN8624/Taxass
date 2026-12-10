@@ -180,7 +180,7 @@ fn badge(ui: &mut egui::Ui, text: &str, (bg, fg): (Color32, Color32)) {
 }
 
 fn primary(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).strong().color(Color32::WHITE)).fill(style::TEAL)
+    egui::Button::new(RichText::new(text.to_string()).strong().color(Color32::WHITE)).fill(style::ACCENT)
 }
 
 /// 원본 행 위치(날짜 · 시트 n행, 초기이월이면 날짜 대신 `초기이월`)
@@ -401,13 +401,12 @@ impl LedgerTab {
         egui::Frame::new()
             .fill(Color32::WHITE)
             .stroke(egui::Stroke::new(1.0, style::LINE))
-            .corner_radius(10.0)
+            .corner_radius(14.0)
             .inner_margin(20.0)
             .show(ui, |ui| {
                 ui.set_max_width(640.0);
-                let stroke = if hovering { style::TEAL } else { Color32::from_rgb(0x9D, 0xBF, 0xBA) };
-                let fill =
-                    if hovering { Color32::from_rgb(0xE3, 0xF2, 0xEF) } else { Color32::from_rgb(0xF4, 0xFA, 0xF9) };
+                let stroke = if hovering { style::ACCENT } else { Color32::from_rgb(0xA9, 0xBC, 0xDB) };
+                let fill = if hovering { style::ACCENT_SOFT } else { style::PANEL };
                 egui::Frame::new()
                     .fill(fill)
                     .stroke(egui::Stroke::new(2.0, stroke))
@@ -493,7 +492,7 @@ impl LedgerTab {
         egui::Frame::new()
             .fill(Color32::WHITE)
             .stroke(egui::Stroke::new(1.0, style::LINE))
-            .corner_radius(10.0)
+            .corner_radius(14.0)
             .inner_margin(egui::Margin { left: 16, right: 16, top: 4, bottom: 12 })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -579,7 +578,7 @@ impl LedgerTab {
                 let visible: Vec<&ResultRow> = review.report.rows.iter().filter(|r| review.filter.shows(r)).collect();
                 // 선택 줄
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(0xE8, 0xF3, 0xF1))
+                    .fill(style::ACCENT_SOFT)
                     .corner_radius(8.0)
                     .inner_margin(egui::Margin::symmetric(12, 6))
                     .show(ui, |ui| {
@@ -891,7 +890,7 @@ fn unassigned_table(ui: &mut egui::Ui, report: &Report) {
 /// 원장 창의 표. 월계·누계 줄은 회색 바탕.
 fn ledger_table(ui: &mut egui::Ui, vendor: &ledger::model::Vendor) {
     let lines = ledger::output::ledger_lines(vendor);
-    let shaded = Color32::from_rgb(0xE4, 0xE8, 0xE8);
+    let shaded = Color32::from_rgb(0xE6, 0xEB, 0xF2);
     TableBuilder::new(ui)
         .id_salt("ledger-lines")
         .striped(false)

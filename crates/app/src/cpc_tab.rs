@@ -480,12 +480,12 @@ impl CpcTab {
 
     fn file_section(&mut self, ui: &mut egui::Ui, busy: bool, hovering: bool) {
         let stroke = if hovering {
-            egui::Stroke::new(2.0, style::TEAL)
+            egui::Stroke::new(2.0, style::ACCENT)
         } else {
             egui::Stroke::new(1.0, Color32::from_gray(190))
         };
         egui::Frame::new()
-            .fill(if hovering { Color32::from_rgb(228, 242, 240) } else { Color32::WHITE })
+            .fill(if hovering { style::ACCENT_SOFT } else { Color32::WHITE })
             .stroke(stroke)
             .corner_radius(8.0)
             .inner_margin(12.0)
@@ -505,7 +505,7 @@ impl CpcTab {
                                 .color(style::MUTED),
                         );
                         match &self.file {
-                            Some(p) => ui.label(RichText::new(file_name(p)).strong().color(style::TEAL)),
+                            Some(p) => ui.label(RichText::new(file_name(p)).strong().color(style::ACCENT)),
                             None => ui.label(RichText::new("파일 없음").color(style::MUTED)),
                         };
                     });
@@ -606,7 +606,7 @@ impl CpcTab {
             }
         } else {
             let run =
-                egui::Button::new(RichText::new("실행").strong().size(16.0).color(Color32::WHITE)).fill(style::TEAL);
+                egui::Button::new(RichText::new("실행").strong().size(16.0).color(Color32::WHITE)).fill(style::ACCENT);
             if ui.add_sized(size, run).clicked() {
                 self.start(ctx);
             }
@@ -644,7 +644,7 @@ impl CpcTab {
 }
 
 fn term_ui(ui: &mut egui::Ui, label: &str, term: &mut TermFields) {
-    egui::Frame::new().fill(Color32::from_rgb(244, 248, 248)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+    egui::Frame::new().fill(style::PANEL).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("■ {label}")).strong());

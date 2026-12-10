@@ -312,8 +312,8 @@ impl PayrollTab {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let ready = self.ledger.is_some();
-                let save =
-                    egui::Button::new(RichText::new("결과 엑셀 저장").strong().color(Color32::WHITE)).fill(style::TEAL);
+                let save = egui::Button::new(RichText::new("결과 엑셀 저장").strong().color(Color32::WHITE))
+                    .fill(style::ACCENT);
                 if ui.add_enabled(ready, save).clicked() {
                     self.save();
                 }
@@ -328,12 +328,12 @@ impl PayrollTab {
 
     fn sources_ui(&mut self, ui: &mut egui::Ui, hovering: bool) {
         let stroke = if hovering {
-            egui::Stroke::new(2.0, style::TEAL)
+            egui::Stroke::new(2.0, style::ACCENT)
         } else {
             egui::Stroke::new(1.0, Color32::from_gray(190))
         };
         egui::Frame::new()
-            .fill(if hovering { Color32::from_rgb(228, 242, 240) } else { Color32::WHITE })
+            .fill(if hovering { style::ACCENT_SOFT } else { Color32::WHITE })
             .stroke(stroke)
             .corner_radius(8.0)
             .inner_margin(16.0)
@@ -400,7 +400,7 @@ impl PayrollTab {
                     );
                 });
                 ui.add_space(8.0);
-                let pick_all = egui::Button::new(RichText::new("엑셀 파일 선택").strong().color(Color32::WHITE)).fill(style::TEAL);
+                let pick_all = egui::Button::new(RichText::new("엑셀 파일 선택").strong().color(Color32::WHITE)).fill(style::ACCENT);
                 if ui.add(pick_all).clicked() {
                     self.pick(None);
                 }

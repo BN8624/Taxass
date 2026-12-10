@@ -466,7 +466,7 @@ impl VatTab {
 
                 ui.label("매입매출장");
                 match &self.file {
-                    Some(p) => ui.label(RichText::new(file_name(p)).color(style::TEAL)),
+                    Some(p) => ui.label(RichText::new(file_name(p)).color(style::ACCENT)),
                     None => ui.label(RichText::new("파일을 선택하거나 끌어 놓으세요").color(style::MUTED)),
                 };
                 if ui.button("엑셀 선택").clicked()
@@ -480,7 +480,8 @@ impl VatTab {
                 ui.end_row();
             });
             ui.add_space(6.0);
-            let start = egui::Button::new(RichText::new("처리 시작").strong().color(Color32::WHITE)).fill(style::TEAL);
+            let start =
+                egui::Button::new(RichText::new("처리 시작").strong().color(Color32::WHITE)).fill(style::ACCENT);
             if ui.add_sized([ui.available_width(), 34.0], start).clicked() {
                 self.process();
             }
@@ -520,7 +521,7 @@ impl VatTab {
             ui.label(RichText::new(&self.status).color(style::MUTED));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let save =
-                    egui::Button::new(RichText::new("엑셀 저장").strong().color(Color32::WHITE)).fill(style::TEAL);
+                    egui::Button::new(RichText::new("엑셀 저장").strong().color(Color32::WHITE)).fill(style::ACCENT);
                 if ui.add_enabled(self.processed.is_some(), save).clicked() {
                     self.save();
                 }
@@ -636,7 +637,7 @@ impl VatTab {
             let title = if form.editing.is_some() { "업체 설정 수정" } else { "새 업체 설정" };
             ui.label(RichText::new(title).size(17.0).strong());
             if !form.note.is_empty() {
-                ui.label(RichText::new(&form.note).color(style::TEAL));
+                ui.label(RichText::new(&form.note).color(style::ACCENT));
             }
             ui.add_space(6.0);
             egui::Grid::new("vat-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
@@ -676,7 +677,8 @@ impl VatTab {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let ok = egui::Button::new(RichText::new("저장").strong().color(Color32::WHITE)).fill(style::TEAL);
+                    let ok =
+                        egui::Button::new(RichText::new("저장").strong().color(Color32::WHITE)).fill(style::ACCENT);
                     if ui.add(ok).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         close = Some(true);
                     }

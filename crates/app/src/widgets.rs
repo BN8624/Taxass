@@ -61,11 +61,11 @@ pub fn section<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui
     egui::Frame::new()
         .fill(egui::Color32::WHITE)
         .stroke(egui::Stroke::new(1.0, crate::style::LINE))
-        .corner_radius(10.0)
-        .inner_margin(16.0)
+        .corner_radius(14.0)
+        .inner_margin(egui::Margin::symmetric(20, 18))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(title).font(crate::style::bold(15.0)).color(crate::style::INK));
+            ui.label(egui::RichText::new(title).font(crate::style::bold(16.0)).color(crate::style::INK));
             ui.add_space(4.0);
             add(ui)
         })

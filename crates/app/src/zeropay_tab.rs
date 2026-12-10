@@ -284,7 +284,7 @@ impl ZeropayTab {
         ui.add_space(4.0);
         if model.shops.is_empty() {
             egui::Frame::new()
-                .stroke(Stroke::new(1.0, Color32::from_rgb(0xCB, 0xDC, 0xD3)))
+                .stroke(Stroke::new(1.0, style::LINE))
                 .corner_radius(8.0)
                 .inner_margin(egui::Margin::symmetric(12, 20))
                 .show(ui, |ui| {
@@ -373,8 +373,8 @@ impl ZeropayTab {
         ui.add_space(6.0);
         let enabled = !self.picked.is_empty() && model.can_start && months > 0;
         let button = egui::Button::new(RichText::new("자료 받기").font(style::bold(15.0)).color(Color32::WHITE))
-            .fill(if enabled { style::TEAL } else { Color32::from_gray(170) })
-            .corner_radius(6.0)
+            .fill(if enabled { style::ACCENT } else { Color32::from_gray(170) })
+            .corner_radius(10.0)
             .min_size(egui::vec2(ui.available_width(), 38.0));
         if ui.add_enabled(enabled, button).clicked() {
             let shops = model.shops.iter().filter(|s| self.picked.contains(&s.id)).map(|s| s.id).collect();
@@ -411,7 +411,7 @@ impl ZeropayTab {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let ok = !name.trim().is_empty();
                     let open = egui::Button::new(RichText::new("제로페이 로그인 열기").color(Color32::WHITE).strong())
-                        .fill(style::TEAL);
+                        .fill(style::ACCENT);
                     if (ui.add_enabled(ok, open).clicked() || (enter && ok)) && action.is_none() {
                         action = Some(Action::Register { name: name.trim().to_string() });
                         close = true;
@@ -456,9 +456,9 @@ fn job_ui(ui: &mut egui::Ui, model: &Model, job: &zeropay::state::Job, actions: 
         });
     });
     let fraction = if total == 0 { 0.0 } else { done as f32 / total as f32 };
-    ui.add(egui::ProgressBar::new(fraction).fill(style::TEAL).desired_height(10.0));
+    ui.add(egui::ProgressBar::new(fraction).fill(style::ACCENT).desired_height(10.0));
     ui.add_space(6.0);
-    egui::Frame::new().fill(Color32::from_rgb(0xF5, 0xF8, 0xF6)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
+    egui::Frame::new().fill(style::PANEL).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let what = if job.output.is_some() {
             "엑셀 저장 완료"
@@ -493,7 +493,7 @@ fn job_ui(ui: &mut egui::Ui, model: &Model, job: &zeropay::state::Job, actions: 
                     Status::Review(_) => "확인 필요",
                 }
             };
-            let color = if segment.status.done() { style::TEAL } else { WAIT };
+            let color = if segment.status.done() { style::ACCENT } else { WAIT };
             ui.label(RichText::new(state).small().color(color));
             let fix = match segment.status {
                 Status::Login(_) => Some(("로그인 열기", Action::Reauth { id: segment.shop_id })),

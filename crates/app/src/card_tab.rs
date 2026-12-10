@@ -383,7 +383,7 @@ impl CardTab {
         }
         match &self.opened {
             Some(Ok(note)) => {
-                ui.label(RichText::new(note).color(style::TEAL).small());
+                ui.label(RichText::new(note).color(style::ACCENT).small());
             }
             Some(Err(e)) => {
                 ui.add(egui::Label::new(RichText::new(e).color(style::ERROR).small()).wrap());
@@ -415,7 +415,7 @@ impl CardTab {
         if !self.show_guide {
             return;
         }
-        egui::Frame::new().fill(Color32::from_rgb(0xE8, 0xF3, 0xF1)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+        egui::Frame::new().fill(style::ACCENT_SOFT).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new("확장 프로그램 설치(한 번만)").strong());
             let steps = [
@@ -442,7 +442,11 @@ impl CardTab {
                     });
                 }
                 Err(e) => {
-                    ui.label(RichText::new(format!("확장 프로그램 폴더를 만들지 못했습니다: {e}")).color(style::ERROR).small());
+                    ui.label(
+                        RichText::new(format!("확장 프로그램 폴더를 만들지 못했습니다: {e}"))
+                            .color(style::ERROR)
+                            .small(),
+                    );
                 }
             }
         });
@@ -508,7 +512,7 @@ impl CardTab {
         if self.busy == Some(Busy::Fetching) {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("받는 중…").color(style::TEAL));
+                ui.label(RichText::new("받는 중…").color(style::ACCENT));
             });
             let note = match self.ready().settings.browser {
                 BrowserKind::Ego => "받는 동안 에고라이트의 'card_sales' 탭은 건드리지 마세요",
@@ -525,8 +529,8 @@ impl CardTab {
         let enabled = self.busy.is_none() && self.period_problem().is_none();
         let label = RichText::new(format!("받기  ·  {who}")).font(style::bold(16.0)).color(Color32::WHITE);
         let button = egui::Button::new(label)
-            .fill(if enabled { style::TEAL } else { Color32::from_gray(170) })
-            .corner_radius(6.0)
+            .fill(if enabled { style::ACCENT } else { Color32::from_gray(170) })
+            .corner_radius(10.0)
             .truncate();
         if ui
             .add_enabled(enabled, button.min_size(egui::vec2(ui.available_width(), 40.0)))

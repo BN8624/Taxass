@@ -5,33 +5,30 @@ use eframe::egui::{
     epaint::text::{FontInsert, FontPriority, InsertFontFamily},
 };
 
-pub const INK: Color32 = Color32::from_rgb(27, 48, 55);
-pub const TEAL: Color32 = Color32::from_rgb(20, 99, 93);
+// 확정 시안(2026-12-10): 밝은 파랑 바탕, 흰 메뉴·카드, 파란 강조. 홈과 도구 화면이 같은 색을 쓴다.
+pub const INK: Color32 = Color32::from_rgb(0x1A, 0x24, 0x33);
+/// 강조색(주요 버튼, 고른 메뉴·탭, 링크)
+pub const ACCENT: Color32 = Color32::from_rgb(0x2B, 0x5B, 0xD7);
+/// 강조색의 옅은 바탕(고른 메뉴, 아이콘 칸)
+pub const ACCENT_SOFT: Color32 = Color32::from_rgb(0xEA, 0xF1, 0xFD);
 pub const ERROR: Color32 = Color32::from_rgb(190, 40, 60);
 pub const OK: Color32 = Color32::from_rgb(20, 120, 80);
-pub const MUTED: Color32 = Color32::from_rgb(100, 110, 115);
+/// 흐린 글자(설명, 묶음 이름, 버전)
+pub const MUTED: Color32 = Color32::from_rgb(0x5A, 0x6B, 0x85);
 
-/// 화면 틀(런처 띠·왼쪽 메뉴)의 짙은 청록과 그 위의 글자 색
-pub const SIDEBAR: Color32 = Color32::from_rgb(0x17, 0x34, 0x31);
-pub const SIDEBAR_ON: Color32 = TEAL;
-pub const SIDEBAR_HOVER: Color32 = Color32::from_rgb(0x21, 0x44, 0x3F);
-pub const SIDEBAR_TEXT: Color32 = Color32::from_rgb(0xDC, 0xE9, 0xE7);
-pub const SIDEBAR_MUTED: Color32 = Color32::from_rgb(0x9F, 0xC2, 0xBD);
-/// 왼쪽 메뉴 로고 선 색
-pub const LOGO_LIGHT: Color32 = Color32::from_rgb(0x7F, 0xD1, 0xC4);
-/// 도구 화면 바탕
-pub const APP_BG: Color32 = Color32::from_rgb(0xF4, 0xF8, 0xF8);
-/// 화면 틀의 구분선
-pub const LINE: Color32 = Color32::from_rgb(0xD5, 0xE1, 0xE2);
-
-/// 런처 홈(확정 시안: 밝은 바탕, 흰 카드, 파란 아이콘)
-pub const HOME_BG: Color32 = Color32::from_rgb(0xF3, 0xF6, 0xFB);
-pub const HOME_LINE: Color32 = Color32::from_rgb(0xDC, 0xE3, 0xEE);
-pub const HOME_INK: Color32 = Color32::from_rgb(0x1A, 0x24, 0x33);
-pub const HOME_BLUE: Color32 = Color32::from_rgb(0x2B, 0x5B, 0xD7);
-pub const HOME_ICON: Color32 = Color32::from_rgb(0x2F, 0x55, 0xB5);
-pub const HOME_ICON_BG: Color32 = Color32::from_rgb(0xEA, 0xF1, 0xFD);
-pub const HOME_ARROW: Color32 = Color32::from_rgb(0x5A, 0x6B, 0x85);
+/// 화면 바탕
+pub const APP_BG: Color32 = Color32::from_rgb(0xF3, 0xF6, 0xFB);
+/// 카드·메뉴의 테두리와 구분선
+pub const LINE: Color32 = Color32::from_rgb(0xDC, 0xE3, 0xEE);
+/// 카드 안의 옅은 회청색 칸(안내, 진행 기록, 끌어 놓는 자리)
+pub const PANEL: Color32 = Color32::from_rgb(0xF6, 0xF8, 0xFC);
+/// 아이콘 선 색
+pub const ICON: Color32 = Color32::from_rgb(0x2F, 0x55, 0xB5);
+/// 왼쪽 메뉴의 보통 글자와 마우스를 올린 줄 바탕
+pub const NAV_TEXT: Color32 = Color32::from_rgb(0x33, 0x41, 0x5A);
+pub const NAV_HOVER: Color32 = Color32::from_rgb(0xF1, 0xF4, 0xF9);
+/// 위쪽 탭 묶음의 회색 바탕
+pub const TABS_BG: Color32 = Color32::from_rgb(0xE6, 0xEC, 0xF5);
 
 /// 한글 글꼴 후보. 앞에서부터 처음 찾은 것을 쓴다.
 const KOREAN_FONTS: &[&str] = &[
@@ -92,17 +89,23 @@ pub fn install(ctx: &egui::Context) {
         style.spacing.item_spacing = egui::vec2(8.0, 7.0);
         style.spacing.button_padding = egui::vec2(10.0, 5.0);
         style.spacing.interact_size.y = 28.0;
-        // 선택된 버튼·선택 영역은 옅은 청록 바탕에 진한 청록 글자, 입력 칸 포커스 테두리도 청록.
-        style.visuals.selection.bg_fill = Color32::from_rgb(204, 232, 228);
-        style.visuals.selection.stroke = egui::Stroke::new(1.5, TEAL);
-        style.visuals.hyperlink_color = TEAL;
+        // 선택된 버튼·선택 영역은 옅은 파랑 바탕에 파란 테두리, 입력 칸 포커스 테두리도 파랑.
+        style.visuals.selection.bg_fill = Color32::from_rgb(0xD9, 0xE5, 0xFB);
+        style.visuals.selection.stroke = egui::Stroke::new(1.5, ACCENT);
+        style.visuals.hyperlink_color = ACCENT;
         // 흰 카드 위에서도 입력 칸과 버튼이 보이도록 테두리와 바탕을 준다.
-        style.visuals.extreme_bg_color = Color32::from_rgb(250, 252, 252);
-        style.visuals.text_edit_bg_color = Some(Color32::from_rgb(250, 252, 252));
-        let edge = egui::Stroke::new(1.0, Color32::from_rgb(182, 200, 203));
+        style.visuals.extreme_bg_color = Color32::from_rgb(0xFB, 0xFC, 0xFE);
+        style.visuals.text_edit_bg_color = Some(Color32::from_rgb(0xFB, 0xFC, 0xFE));
+        let edge = egui::Stroke::new(1.0, Color32::from_rgb(0xC6, 0xD1, 0xE0));
         style.visuals.widgets.inactive.bg_stroke = edge;
-        style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(240, 245, 245);
-        style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, TEAL);
-        style.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5, TEAL);
+        style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(0xF4, 0xF7, 0xFB);
+        style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0xEC, 0xF2, 0xFC);
+        style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT);
+        style.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5, ACCENT);
+        for w in
+            [&mut style.visuals.widgets.inactive, &mut style.visuals.widgets.hovered, &mut style.visuals.widgets.active]
+        {
+            w.corner_radius = egui::CornerRadius::same(7);
+        }
     });
 }
