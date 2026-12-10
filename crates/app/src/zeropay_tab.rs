@@ -380,6 +380,20 @@ impl ZeropayTab {
             let shops = model.shops.iter().filter(|s| self.picked.contains(&s.id)).map(|s| s.id).collect();
             actions.push(Action::Start { shops, start_month: month_text(from), end_month: month_text(to) });
         }
+        // 받다 만 작업이 있으면 새로 받을 수 없다(원본과 같음). 단추가 왜 꺼졌는지 알린다.
+        let unfinished = model.job.as_ref().is_some_and(|j| j.output.is_none());
+        if !model.busy && unfinished {
+            ui.add(
+                egui::Label::new(
+                    RichText::new("받다 만 작업이 있습니다. 아래 다운로드 진행에서 남은 구간을 마저 받으면 새로 받을 수 있습니다.")
+                        .small()
+                        .color(style::MUTED),
+                )
+                .wrap(),
+            );
+        } else if self.picked.is_empty() && !model.shops.is_empty() && !model.busy {
+            ui.label(RichText::new("받을 업체를 골라 주세요.").small().color(style::MUTED));
+        }
     }
 
     /// 업체 등록 창: 상호를 넣으면 작업 프로세스가 제로페이 로그인 창을 연다.
@@ -456,7 +470,11 @@ fn job_ui(ui: &mut egui::Ui, model: &Model, job: &zeropay::state::Job, actions: 
         });
     });
     let fraction = if total == 0 { 0.0 } else { done as f32 / total as f32 };
-    ui.add(egui::ProgressBar::new(fraction).fill(style::ACCENT).desired_height(10.0));
+    // 진행 막대 바탕은 입력 칸 바탕(거의 흰색)이라 흰 카드 위에서 안 보이므로 회청색으로 둔다.
+    ui.scope(|ui| {
+        ui.visuals_mut().extreme_bg_color = style::TABS_BG;
+        ui.add(egui::ProgressBar::new(fraction).fill(style::ACCENT).desired_height(10.0));
+    });
     ui.add_space(6.0);
     egui::Frame::new().fill(style::PANEL).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
         ui.set_width(ui.available_width());

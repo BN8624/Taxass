@@ -19,6 +19,8 @@ type GuideLines = Vec<(String, String)>;
 
 /// 월별 신고에서 급여 지급 시기 안내(익월지급은 반기 신고에서만 고른다)
 const MONTHLY_PAY_HINT: &str = "월별 신고는 지급 시기와 상관없이 급여대장의 귀속월로 집계합니다.";
+/// 상태 줄 끝의 저장 가능 안내(익월지급에 전년도 12월이 없으면 화면에서 바꿔 보인다)
+const READY: &str = "   |   결과 엑셀을 저장할 수 있습니다.";
 /// 미리보기에 보이는 급여 열(결과 양식의 열 번호). 사람이 판단할 부분은 급여뿐이고,
 /// 일용직·사업소득·기타소득은 결과 엑셀에만 넣고 화면에 표로 띄우지 않는다.
 const PREVIEW_COLS: [usize; 10] = [2, 3, 5, 6, 7, 8, 9, 10, 11, 12];
@@ -167,7 +169,7 @@ impl PayrollTab {
         };
         let prior = if l.has_prior_december() { " + 전년도 12월" } else { "" };
         self.status = format!(
-            "급여대장 12개월{prior} · 일용직 {} · 사업소득 {} · 기타소득 {} · 중도퇴사자 {} · 퇴직소득 {}   |   결과 엑셀을 저장할 수 있습니다.",
+            "급여대장 12개월{prior} · 일용직 {} · 사업소득 {} · 기타소득 {} · 중도퇴사자 {} · 퇴직소득 {}{READY}",
             records(l.has_daily, l.day_records),
             records(l.has_business, l.biz_records),
             records(l.has_other, l.other_records),
@@ -299,7 +301,14 @@ impl PayrollTab {
         let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
 
         ui.add_space(6.0);
-        ui.label(RichText::new(&self.status).color(style::MUTED));
+        // 익월지급인데 전년도 12월이 없으면 저장이 막히므로 상태 줄도 그렇게 알린다.
+        let status = match &self.ledger {
+            Some(l) if self.deferred_pay() && !l.has_prior_december() => {
+                self.status.replace(READY, "   |   익월지급은 전년도 12월 급여대장을 넣어야 저장할 수 있습니다.")
+            }
+            _ => self.status.clone(),
+        };
+        ui.label(RichText::new(status).color(style::MUTED));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.view, View::Sources, RichText::new("원천 파일").strong());
@@ -350,7 +359,7 @@ impl PayrollTab {
                     } else {
                         "결과 엑셀에 월별 시트(1~12월, 반기 소계 없음)를 만듭니다."
                     };
-                    ui.label(RichText::new(hint).small().color(style::MUTED));
+                    ui.add(egui::Label::new(RichText::new(hint).small().color(style::MUTED)).wrap());
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -373,7 +382,7 @@ impl PayrollTab {
                     } else {
                         "1월분 급여를 1월에 지급하는 경우(귀속월 = 지급월)."
                     };
-                    ui.label(RichText::new(hint).small().color(style::MUTED));
+                    ui.add(egui::Label::new(RichText::new(hint).small().color(style::MUTED)).wrap());
                 });
                 if self.deferred_pay()
                     && let Some(l) = &self.ledger

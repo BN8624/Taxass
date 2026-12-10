@@ -102,6 +102,9 @@ pub fn install(ctx: &egui::Context) {
         style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0xEC, 0xF2, 0xFC);
         style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT);
         style.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5, ACCENT);
+        // 원장 창 같은 떠 있는 창도 흰 카드와 같은 바탕·테두리
+        style.visuals.window_fill = Color32::WHITE;
+        style.visuals.window_stroke = egui::Stroke::new(1.0, LINE);
         for w in
             [&mut style.visuals.widgets.inactive, &mut style.visuals.widgets.hovered, &mut style.visuals.widgets.active]
         {

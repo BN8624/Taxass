@@ -277,6 +277,13 @@ impl CardTab {
         });
     }
 
+    /// 브라우저를 바꾸면 앞 브라우저에서 실패한 받기 오류는 더 맞지 않으므로 지운다(받은 파일 결과는 둔다).
+    fn forget_failed_run(&mut self) {
+        if matches!(self.last, Some(Err(_))) {
+            self.last = None;
+        }
+    }
+
     fn login_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label("브라우저");
@@ -296,6 +303,7 @@ impl CardTab {
                 settings::save(&ready.settings);
                 self.opened = None;
                 self.login = LoginState::Unknown;
+                self.forget_failed_run();
                 self.check_after = Some(Instant::now());
             }
         });
@@ -379,6 +387,7 @@ impl CardTab {
                 ready.settings.browser = launcher.kind();
                 settings::save(&ready.settings);
                 self.login = LoginState::Unknown;
+                self.forget_failed_run();
             }
         }
         match &self.opened {
