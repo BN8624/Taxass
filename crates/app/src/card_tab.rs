@@ -10,6 +10,7 @@ use cardsales::bridge::{self, Bridge};
 use cardsales::browser::BrowserKind;
 use cardsales::credentials::{self, Store};
 use cardsales::fetch::{Account, FetchJob, FetchOutput, check_login, fetch};
+use cardsales::launch::Launcher;
 use cardsales::native_host;
 use cardsales::period::Month;
 use cardsales::settings::{self, Settings};
@@ -51,6 +52,8 @@ struct Ready {
     settings: Settings,
     /// 확장 프로그램 폴더(실행 파일에 담긴 파일을 풀어 둔 곳).
     extension: Result<PathBuf, String>,
+    /// 사이트를 열 수 있는 브라우저와 그 실행 파일(설치돼 있지 않으면 None).
+    launchers: Vec<(Launcher, Option<PathBuf>)>,
 }
 
 pub struct CardTab {
@@ -69,6 +72,8 @@ pub struct CardTab {
     /// 마지막 받기 결과.
     last: Option<Result<FetchOutput, String>>,
     log: Vec<String>,
+    /// [사이트 열기] 결과 안내(오류면 Err).
+    opened: Option<Result<String, String>>,
 }
 
 impl Default for CardTab {
@@ -86,6 +91,7 @@ impl Default for CardTab {
             history: Vec::new(),
             last: None,
             log: Vec::new(),
+            opened: None,
         }
     }
 }
@@ -122,7 +128,8 @@ impl CardTab {
             Err(e) => self.log.push(format!("크롬·엣지 연결 도우미 등록 실패: {e:#}")),
         }
         let extension = native_host::install_extension().map_err(|e| format!("{e:#}"));
-        self.ready = Some(Ready { bridge: bridge::start(), store, settings, extension });
+        let launchers = Launcher::ALL.into_iter().map(|l| (l, l.find())).collect();
+        self.ready = Some(Ready { bridge: bridge::start(), store, settings, extension, launchers });
         // 브라우저에 먼저 로그인해 두고 여는 방식이므로 열자마자 로그인된 계정을 확인한다.
         self.check_after = Some(Instant::now());
     }
@@ -287,6 +294,7 @@ impl CardTab {
             });
             if ready.settings.browser != before {
                 settings::save(&ready.settings);
+                self.opened = None;
                 self.login = LoginState::Unknown;
                 self.check_after = Some(Instant::now());
             }
@@ -300,6 +308,7 @@ impl CardTab {
             }
         };
         ui.add(egui::Label::new(RichText::new(how).color(style::MUTED).small()).wrap());
+        self.launch_ui(ui);
         if self.ready().settings.browser == BrowserKind::Extension {
             self.extension_ui(ui);
         }
@@ -336,6 +345,50 @@ impl CardTab {
         {
             let ctx = ui.ctx().clone();
             self.check(&ctx);
+        }
+    }
+
+    /// 이 PC의 크롬·엣지·에고라이트로 카드매출 사이트를 여는 단추. 누른 브라우저에 맞게 받는 방식도 바꾼다.
+    fn launch_ui(&mut self, ui: &mut egui::Ui) {
+        let mut clicked = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("사이트 열기");
+            for (launcher, exe) in &self.ready().launchers {
+                let button = ui.add_enabled(self.busy.is_none() && exe.is_some(), egui::Button::new(launcher.label()));
+                let button = match exe {
+                    Some(exe) => button.on_hover_text(format!("{}에서 {} 열기", exe.display(), cardsales::BASE_URL)),
+                    None => {
+                        button.on_disabled_hover_text(format!("{}가 이 PC에 설치돼 있지 않습니다", launcher.label()))
+                    }
+                };
+                if button.clicked()
+                    && let Some(exe) = exe
+                {
+                    clicked = Some((*launcher, exe.clone()));
+                }
+            }
+        });
+        if let Some((launcher, exe)) = clicked {
+            self.opened = Some(match launcher.open(&exe, cardsales::BASE_URL) {
+                Ok(()) => Ok(format!("{}에서 로그인한 뒤 [로그인 다시 확인]을 누르세요.", launcher.label())),
+                Err(e) => Err(format!("{e:#}")),
+            });
+            if let Some(ready) = self.ready.as_mut()
+                && ready.settings.browser != launcher.kind()
+            {
+                ready.settings.browser = launcher.kind();
+                settings::save(&ready.settings);
+                self.login = LoginState::Unknown;
+            }
+        }
+        match &self.opened {
+            Some(Ok(note)) => {
+                ui.label(RichText::new(note).color(style::TEAL).small());
+            }
+            Some(Err(e)) => {
+                ui.add(egui::Label::new(RichText::new(e).color(style::ERROR).small()).wrap());
+            }
+            None => {}
         }
     }
 

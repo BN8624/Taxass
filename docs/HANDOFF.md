@@ -103,6 +103,7 @@
 - 설정·상호 목록은 원본 위치 그대로(`%LOCALAPPDATA%\card_sales`의 `settings.json`, DPAPI로 잠근 `companies.dat`)라 예전 앱에서 쓰던 저장 폴더·상호 이름이 이어짐.
 - 크롬·엣지 연결: 처음 카드매출 화면을 열 때 파이프(`card_sales_bridge_{사용자}`)를 열고, `Taxass.exe` 복사본(`%LOCALAPPDATA%\card_sales\Taxass_host.exe`)을 연결 도우미 `com.card_sales.bridge`로 HKCU에 등록. 브라우저가 `chrome-extension://…` 인자로 띄우면 `main`이 화면 없이 메시지만 옮김. 도우미 이름·확장 프로그램 key(ID)는 원본과 같아 이미 설치한 확장 프로그램을 그대로 씀.
 - 확장 프로그램 파일은 실행 파일에 담아 두고 `%LOCALAPPDATA%\card_sales\extension`에 풀어 설치 안내에 그 폴더를 보임(원본은 zip의 `extension` 폴더).
+- 사이트 열기(사용자 요청, 원본에 없음): 1번 묶음의 `크롬`·`엣지`·`에고라이트` 단추가 이 PC에 설치된 그 브라우저로 cardsales.or.kr을 연다(앱 안에 브라우저를 띄우지 않음, `cardsales::launch`). 실행 파일은 `App Paths` 등록값(HKCU→HKLM)을 먼저, 없으면 `Program Files`·`Program Files (x86)`·`%LOCALAPPDATA%` 아래 `Google\Chrome`·`Microsoft\Edge`·`Citro Labs\ego lite`의 `Application` 폴더에서 찾는다. 없는 브라우저 단추는 꺼짐. 누른 브라우저에 맞게 받는 방식도 바꿈(크롬·엣지 → 확장 프로그램, 에고라이트 → 에고라이트).
 - 예전 카드매출 앱이 켜져 있으면 파이프를 먼저 잡은 쪽이 확장 프로그램과 이어짐. 원본의 시험용 환경 변수(`CARD_SALES_STORE`·`CARD_SALES_SITE_URL`)와 화면 확대(1.1배)는 뺌.
 - 시험 자료의 승인번호·카드번호·카드사·가맹점그룹 코드·금액은 가짜 값으로 바꿈.
 

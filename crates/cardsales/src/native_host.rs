@@ -183,9 +183,11 @@ fn host_copy(exe: &Path, copy: &Path) -> PathBuf {
 }
 
 #[cfg(windows)]
-mod registry {
+pub(crate) mod registry {
     use anyhow::{Result, bail};
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW,
+    };
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -209,6 +211,31 @@ mod registry {
             bail!("브라우저 연결 등록 실패 ({key}, 오류 {rc})");
         }
         Ok(())
+    }
+
+    /// `{root}\{key}`의 기본값(문자열). 키나 값이 없으면 None.
+    pub fn get_default(root: HKEY, key: &str) -> Option<String> {
+        let key_w = wide(key);
+        let mut buf = vec![0u16; 1024];
+        let mut bytes = (buf.len() * 2) as u32;
+        // SAFETY: 키 이름은 0으로 끝나고, buf와 bytes는 호출 동안 살아 있으며 bytes가 buf 크기를 알린다.
+        let rc = unsafe {
+            RegGetValueW(
+                root,
+                key_w.as_ptr(),
+                std::ptr::null(),
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        buf.truncate(bytes as usize / 2);
+        let value = String::from_utf16_lossy(&buf).trim_end_matches('\0').to_string();
+        (!value.is_empty()).then_some(value)
     }
 }
 

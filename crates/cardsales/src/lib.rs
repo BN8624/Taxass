@@ -6,6 +6,7 @@ pub mod browser;
 pub mod credentials;
 mod ego;
 pub mod fetch;
+pub mod launch;
 pub mod native_host;
 pub mod period;
 pub mod settings;
