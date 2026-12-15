@@ -160,6 +160,46 @@ impl PayrollTab {
         (next, replace)
     }
 
+    /// 파일 이름 `업체-유형-연도.xlsx`(위하고 확장이 붙이는 이름)에서 업체와 연도를 읽는다.
+    /// 일용직·사업·기타소득 등은 파일 안에 업체가 없으므로 이름이 이 꼴일 때만 업체를 알 수 있다.
+    fn named_employer(s: &Sheet) -> Option<(String, i32)> {
+        let stem = s.path.file_stem()?.to_str()?;
+        let (prefix, year) = stem.rsplit_once('-')?;
+        let (employer, kind) = prefix.rsplit_once('-')?;
+        if year.len() != 4 || !payroll::TYPES.contains(&kind) || kind == payroll::MONTHLY {
+            return None;
+        }
+        Some((employer.to_string(), year.parse().ok()?))
+    }
+
+    /// 업체명 비교용: 띄어쓰기·기호와 `주식회사`·`(주)` 표기 차이는 무시한다.
+    fn employer_key(name: &str) -> String {
+        name.replace("주식회사", "")
+            .replace("(주)", "")
+            .replace('㈜', "")
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect()
+    }
+
+    /// 급여대장과 이름으로 업체·연도를 알 수 있는 다른 자료가 같은 업체·연도인지 본다(다른 업체 자료가 섞여 저장되지 않게).
+    fn same_employer(files: &BTreeMap<String, Sheet>) -> Result<(), String> {
+        let months = Self::current_months(files.values());
+        let Some(first) = months.first() else { return Ok(()) };
+        for s in files.values().filter(|s| s.kind != payroll::MONTHLY) {
+            let Some((employer, year)) = Self::named_employer(s) else { continue };
+            if Self::employer_key(&employer) != Self::employer_key(&first.employer) || year != first.payroll_year {
+                return Err(format!(
+                    "{}은(는) {employer} {year}년 자료인데, 넣어 둔 급여대장은 {} {}년 자료입니다. 같은 업체·연도의 자료만 함께 넣을 수 있습니다. 다른 업체로 바꾸려면 그 업체의 급여대장 12개월을 먼저 넣으세요.",
+                    file_name(&s.path),
+                    first.employer,
+                    first.payroll_year
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// 원본 `Import`: 파일을 읽어 자리(월·유형)에 넣고, 12개월이 모이면 집계한다.
     pub fn import(&mut self, paths: Vec<PathBuf>, expected: Option<&str>) {
         if let Err(e) = self.try_import(&paths, expected, false) {
@@ -203,6 +243,7 @@ impl PayrollTab {
             return Err("같은 월의 급여대장 또는 같은 유형의 집계 파일을 중복 선택했습니다.".into());
         }
         let (next, replace) = Self::merge(&self.files, list, download);
+        Self::same_employer(&next)?;
         let result = if Self::monthly_count(&next) == 12 {
             let sources: Vec<Sheet> = next.values().cloned().collect();
             Some(Ledger::build(&sources)?)
@@ -633,7 +674,7 @@ impl PayrollTab {
                 }
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("급여대장의 월은 파일명 끝의 연월(사업장명-YYYYMM.xlsx)로 구분합니다. 다른 자료는 유형별로 한 개씩 추가할 수 있습니다. 퇴직소득은 중도퇴사자 목록과 함께 넣으면 퇴사자 줄에 들어갑니다.")
+                    RichText::new("급여대장의 월은 파일명 끝의 연월(사업장명-YYYYMM.xlsx)로 구분합니다. 다른 자료는 유형별로 한 개씩 추가할 수 있습니다. 퇴직소득은 중도퇴사자 목록과 함께 넣으면 퇴사자 줄에 들어갑니다. 다른 업체로 바꿀 때는 그 업체의 급여대장 12개월을 먼저 넣으면 이전 자료가 비워집니다(일용직·사업·기타소득 파일에는 업체가 적혀 있지 않아 이름이 다르면 섞여도 알 수 없습니다).")
                         .small()
                         .color(style::MUTED),
                 );
@@ -854,6 +895,32 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         assert!(rejected);
         assert!(tab.files.contains_key(payroll::DAILY));
+    }
+
+    #[test]
+    fn named_file_of_another_employer_or_year_is_refused() {
+        let mut tab = PayrollTab::default();
+        let months: Vec<_> = (1..=12).map(|m| fixture(&format!("가상상사-2024{m:02}.xlsx"))).collect();
+        tab.import(months, None);
+        assert!(tab.ledger.is_some());
+        let dir = std::env::temp_dir().join(format!("taxass_mix_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = |name: &str| {
+            let p = dir.join(name);
+            std::fs::copy(fixture("일용직급여.xlsx"), &p).unwrap();
+            p
+        };
+        let (other, last_year, same) = (
+            copy("가상다른-일용직-2024.xlsx"),
+            copy("가상상사-일용직-2023.xlsx"),
+            copy("(주) 가상 상사-일용직-2024.xlsx"),
+        );
+        assert!(tab.try_import(&[other], None, false).is_err());
+        assert!(tab.try_import(&[last_year], None, false).is_err());
+        assert!(!tab.files.contains_key(payroll::DAILY), "거절하면 넣어 둔 자료를 바꾸지 않는다");
+        tab.try_import(&[same], None, false).unwrap();
+        assert!(tab.ledger.as_ref().unwrap().has_daily);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
