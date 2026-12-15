@@ -6,6 +6,7 @@
 // 월·열 번호를 원본과 같은 첨자로 다루므로 번호 반복문을 그대로 둔다.
 #![allow(clippy::needless_range_loop)]
 
+pub mod extension;
 pub mod ledger;
 pub mod output;
 pub mod review;

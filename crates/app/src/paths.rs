@@ -60,6 +60,15 @@ pub fn payroll_employers_file() -> PathBuf {
     settings_file("payroll_employers.json")
 }
 
+/// 위하고 급여 자료 받기 확장 프로그램을 풀어 둘 폴더(크롬에 이 폴더를 설치한다).
+/// 설정과 달리 실행 파일이 다시 풀어 쓰는 파일이므로 `%LOCALAPPDATA%\Taxass` 아래에 둔다.
+pub fn payroll_extension_dir() -> PathBuf {
+    match std::env::var_os("LOCALAPPDATA") {
+        Some(local) if cfg!(windows) => PathBuf::from(local).join("Taxass").join("payroll_extension"),
+        _ => app_data_dir().join("payroll_extension"),
+    }
+}
+
 /// 설정 파일을 읽는다. 파일이 없으면 None. 읽을 수 없으면 오류로 돌려 저장할 때 덮어쓰지 않게 한다.
 pub fn read_settings(path: &Path) -> Result<Option<String>, String> {
     match std::fs::read_to_string(path) {

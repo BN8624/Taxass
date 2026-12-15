@@ -48,6 +48,10 @@ pub struct PayrollTab {
     employers: EmployerNames,
     /// 요약 화면에 보일 결과 엑셀 작성 안내의 줄(확인 사항·확인할 사원). 신고 주기·지급 시기를 바꾸면 다시 만든다.
     guide: Option<((bool, bool), GuideLines)>,
+    /// 위하고에서 받는 확장 프로그램 안내를 펼쳤는지
+    show_extension: bool,
+    /// 확장 프로그램을 풀어 둔 폴더(안내를 처음 펼칠 때 푼다)
+    extension: Option<Result<PathBuf, String>>,
 }
 
 impl Default for PayrollTab {
@@ -64,6 +68,8 @@ impl Default for PayrollTab {
             employer_source: None,
             employers: EmployerNames::new(paths::payroll_employers_file()),
             guide: None,
+            show_extension: false,
+            extension: None,
         }
     }
 }
@@ -413,7 +419,16 @@ impl PayrollTab {
                 if ui.add(pick_all).clicked() {
                     self.pick(None);
                 }
-                ui.label(RichText::new("파일을 한꺼번에 끌어 놓거나 유형별로 나누어 선택하세요.").small().color(style::MUTED));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("파일을 한꺼번에 끌어 놓거나 유형별로 나누어 선택하세요.").small().color(style::MUTED));
+                    let label = if self.show_extension { "위하고에서 받기 안내 접기" } else { "위하고에서 받기(확장 프로그램)" };
+                    if ui.small_button(label).clicked() {
+                        self.show_extension = !self.show_extension;
+                    }
+                });
+                if self.show_extension {
+                    self.extension_ui(ui);
+                }
                 ui.add_space(8.0);
                 let mut pick: Option<&'static str> = None;
                 let mut remove: Option<String> = None;
@@ -473,6 +488,57 @@ impl PayrollTab {
                         .color(style::MUTED),
                 );
             });
+    }
+
+    /// 위하고 T에서 원천 엑셀을 받는 크롬 확장 프로그램 안내(카드매출 확장과 같이 한 번만 설치).
+    fn extension_ui(&mut self, ui: &mut egui::Ui) {
+        let extension = self.extension.get_or_insert_with(|| {
+            let dir = paths::payroll_extension_dir();
+            payroll::extension::write_extension(&dir).map(|()| dir).map_err(|e| e.to_string())
+        });
+        egui::Frame::new().fill(style::ACCENT_SOFT).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("위하고에서 받기").strong());
+            let using = [
+                "위하고 T에서 업체·연도를 열고 메인화면 오른쪽 아래 'Taxass 급여 자료 받기'의 '받기'를 누릅니다.",
+                "급여대장 1~12월(구분 2), 일용직, 중도퇴사자, 사업·기타·퇴직소득을 차례로 받아 다운로드\\Taxass 급여자료\\{업체} {연도} 폴더에 모읍니다. 2분쯤 걸리며 그동안 그 탭을 누르지 않습니다.",
+                "끝나면 그 폴더의 파일을 위 '엑셀 파일 선택'으로 한꺼번에 넣습니다. 빨간 '확인 필요'가 있으면 그 자료만 손으로 받습니다.",
+            ];
+            for s in using {
+                ui.add(egui::Label::new(RichText::new(s).small()).wrap());
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new("확장 프로그램 설치(한 번만)").strong());
+            let steps = [
+                "① 크롬 주소창에 chrome://extensions 를 넣습니다.",
+                "② 오른쪽 위 '개발자 모드'를 켭니다.",
+                "③ '압축해제된 확장 프로그램을 로드합니다'를 누르고 아래 폴더를 고릅니다.",
+                "④ 열려 있던 위하고 탭은 새로 고쳐야(F5) '받기' 창이 뜹니다.",
+                "Taxass를 새 버전으로 바꾼 뒤에는 chrome://extensions의 이 확장 프로그램에서 새로고침(↻)을 누릅니다.",
+            ];
+            for s in steps {
+                ui.add(egui::Label::new(RichText::new(s).small()).wrap());
+            }
+            match extension {
+                Ok(dir) => {
+                    let dir = dir.clone();
+                    ui.add(egui::Label::new(RichText::new(dir.display().to_string()).monospace().small()).wrap());
+                    ui.horizontal(|ui| {
+                        if ui.small_button("폴더 열기").clicked() {
+                            let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                        }
+                        if ui.small_button("폴더 위치 복사").clicked() {
+                            ui.ctx().copy_text(dir.display().to_string());
+                        }
+                    });
+                }
+                Err(e) => {
+                    ui.label(
+                        RichText::new(format!("확장 프로그램 폴더를 만들지 못했습니다: {e}")).color(style::ERROR).small(),
+                    );
+                }
+            }
+        });
     }
 
     fn summary_ui(&mut self, ui: &mut egui::Ui) {
