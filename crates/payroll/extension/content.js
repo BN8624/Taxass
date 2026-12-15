@@ -37,7 +37,15 @@
       await sleep(step);
     }
   }
+  // 위하고가 다른 달 자료를 복사할지 묻는 창(그 달 급여가 없을 때 뜬다)
+  const COPY_OPEN = "자료 복사를 묻는 창이 떠 있어 키를 보내지 않았습니다.";
+  function copyPrompt() {
+    const t = has("복사");
+    return t && /복사.*(하시겠|할까|\?)/.test(t.textContent) ? t : null;
+  }
+  // 키 하나가 그 창의 '예'를 눌러 위하고에 자료가 생기지 않도록, 그 창이 떠 있으면 어떤 키도 보내지 않는다.
   function key(el, k, extra = {}) {
+    if (copyPrompt()) throw new Error(COPY_OPEN);
     const code = k === "Enter" ? 13 : k.toUpperCase().charCodeAt(0);
     const name = /^\d$/.test(k) ? "Digit" + k : k.length === 1 ? "Key" + k.toUpperCase() : k;
     for (const t of ["keydown", "keypress", "keyup"])
@@ -106,6 +114,29 @@
     await sleep(400);
     return true;
   }
+  // 그 달 급여가 없으면 위하고가 다른 달 자료를 복사할지 묻는다. '예'를 누르면 위하고에 자료가 생기므로
+  // 절대 누르지 않고 '아니오/취소'로 닫는다. 닫을 단추를 못 찾으면 아무 키도 더 보내지 않게 받기 전체를 멈춘다.
+  async function refuseCopy(ms) {
+    const e = await waitFor(copyPrompt, ms);
+    if (!e) return false;
+    const label = (b) => (vis(b) ? b.textContent.trim() : "");
+    const no = (b) => ["아니오", "아니요", "취소", "닫기"].includes(label(b));
+    const yes = (b) => ["예", "네", "확인"].includes(label(b));
+    let box = e;
+    while (box && !(box.querySelectorAll && [...box.querySelectorAll("button")].some(no) && [...box.querySelectorAll("button")].some(yes)))
+      box = box.parentElement;
+    if (!box) {
+      stopped = true;
+      throw new Error("자료 복사를 묻는 창을 닫지 못해 멈췄습니다. 위하고에서 직접 '아니오'를 눌러 주세요.");
+    }
+    [...box.querySelectorAll("button")].find(no).click();
+    await sleep(400);
+    if (copyPrompt()) {
+      stopped = true;
+      throw new Error("자료 복사를 묻는 창이 닫히지 않아 멈췄습니다. 위하고에서 직접 '아니오'를 눌러 주세요.");
+    }
+    return true;
+  }
   // 조회조건 누락 창을 닫는다(칸을 채우는 중에 위하고가 저절로 조회할 때 뜬다). 닫은 수를 돌려준다.
   async function dismiss(ms = 600) {
     let n = 0;
@@ -130,8 +161,8 @@
     e.dispatchEvent(new FocusEvent("focus", { bubbles: false }));
     e.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
   }
-  // 입력 칸을 눌러 글자를 넣고 엔터를 친다. 글자가 없으면 엔터만(소득자 칸의 '전체').
-  async function typeIn(el, text) {
+  // 입력 칸을 눌러 글자를 넣고 엔터를 친다. 글자가 없으면 엔터만(소득자 칸의 '전체'). enter가 false면 엔터를 치지 않는다.
+  async function typeIn(el, text, enter = true) {
     front();
     const prev = document.activeElement;
     if (!document.hasFocus() && prev && prev !== document.body && prev !== el) {
@@ -148,6 +179,7 @@
       key(document.activeElement, ch);
       await sleep(80);
     }
+    if (!enter) return;
     key(document.activeElement, "Enter");
     await sleep(500);
   }
@@ -348,31 +380,78 @@
     };
     let emptyCount = 0;
     for (let t = 0; t < 3; t++) {
+      try {
+        if (await refuseCopy(0)) return "none";
+        const r = await typeMonth(mm, ready);
+        if (r) return r;
+      } catch (e) {
+        if (e.message !== COPY_OPEN) throw e;
+        if (await refuseCopy(0)) return "none";
+        continue;
+      }
+    }
+    return emptyCount === 3 ? "none" : "check";
+
+    async function typeMonth(mm, ready) {
       if (!fault(`month:${mm}`)) {
+        // 사용자 방식: 월을 두 자리로 치면 구분 칸으로 넘어가고, 거기서 2를 치면 바로 조회된다.
+        // 월 칸에 커서가 남아 있으면(한 자리처럼 받아들인 경우) 엔터로 넘긴다.
         const n = apiCount();
-        await typeIn(controls()[0], mm);
+        const at = () => document.activeElement;
+        const holds = (c) => !!c && !!at() && (c === at() || c.contains(at()));
+        const month = controls()[0];
+        await typeIn(month, mm, false);
+        await sleep(150);
+        if (await refuseCopy(0)) return "none";
+        if (holds(month)) {
+          key(at(), "Enter");
+          await sleep(250);
+          if (await refuseCopy(0)) return "none";
+        }
+        if (!holds(month) && holds(controls()[1])) {
+          fakeFocus(at());
+          key(at(), "2");
+        } else if (at() && at() !== document.body) {
+          key(at(), "Enter");
+        }
+        // 구분 2를 넣으면 그 달 표가 뜨거나, 급여가 없으면 복사할지 묻는 창이 뜬다. 먼저 오는 쪽을 본다.
+        const seen = await waitFor(() => (copyPrompt() ? "copy" : ready() ? "ready" : null), 4000, 100);
+        if (seen === "copy") {
+          await refuseCopy(0);
+          return "none";
+        }
         await settle(n);
+        if (await refuseCopy(0)) return "none";
       }
       await dismiss(0);
-      if (!fields()[0]?.endsWith("." + mm)) continue;
-      // 월을 넣으면 위하고가 그 달을 바로 불러온다. 구분이 2가 아닐 때만 바꾸고 다시 조회한다.
+      if (!fields()[0]?.endsWith("." + mm)) return null;
+      // 구분 2로 바로 조회되지 않았을 때만 목록 상자에서 고르고 조회한다.
       if (!fields()[1].startsWith("2.")) {
+        fallbacks++;
         const c = await choose(controls()[1], (x) => x.startsWith("2."));
+        if (await refuseCopy(0)) return "none";
         if (c !== "ok") {
           if (c === "empty") emptyCount++;
-          continue;
+          return null;
         }
         await queryOrFail();
+        if (await waitFor(copyPrompt, 800, 100)) {
+          await refuseCopy(0);
+          return "none";
+        }
       }
       if (await waitFor(ready, 3000)) {
         await quiet();
         return "ok";
       }
+      return null;
     }
-    return emptyCount === 3 ? "none" : "check";
   }
 
+  // 구분 2를 쳐서 바로 조회되지 않아 목록 상자로 고른 횟수(진행 기록에 남겨 방식이 먹히는지 본다)
+  let fallbacks = 0;
   async function monthly(ctx) {
+    fallbacks = 0;
     await menu(G_WAGE, "급여자료입력");
     const got = [];
     const none = [];
@@ -404,9 +483,12 @@
       else if (empty) none.push(m);
       else check.push(m);
     }
+    // 급여가 없는 달(복사할지 묻는 창이 뜬 달)은 앱이 0으로 집계하도록 알린다.
+    ctx.empty = none;
     return (
+      (fallbacks ? `(구분 목록 상자 ${fallbacks}번) ` : "") +
       `${got.length}개월 받음` +
-      (none.length ? `, 자료 없음 ${none.join("·")}월(세 번 확인)` : "") +
+      (none.length ? `, 자료 없음 ${none.join("·")}월` : "") +
       (check.length ? `, 확인 필요 ${check.join("·")}월(손으로 받아 주세요)` : "")
     );
   }
@@ -485,14 +567,16 @@
     return "받음";
   }
 
+  // [이름, 함수, 앱이 고르는 키]. 앱이 kinds를 보내지 않으면(예전 앱) 모두 받는다.
   const STEPS = [
-    ["월별 급여대장", monthly],
-    ["일용직", daily],
-    ["중도퇴사자", exits],
-    ["사업소득", (c) => incomeList(c, "사업소득조회", "사업소득")],
-    ["기타소득", (c) => incomeList(c, "기타소득조회", "기타소득")],
-    ["퇴직소득", retirement],
+    ["월별 급여대장", monthly, "monthly"],
+    ["일용직", daily, "daily"],
+    ["중도퇴사자", exits, "exits"],
+    ["사업소득", (c) => incomeList(c, "사업소득조회", "사업소득"), "business"],
+    ["기타소득", (c) => incomeList(c, "기타소득조회", "기타소득"), "other"],
+    ["퇴직소득", retirement, "retirement"],
   ];
+  const chosenSteps = (kinds) => (Array.isArray(kinds) ? STEPS.filter((s) => kinds.includes(s[2])) : STEPS);
 
   const safe = (s) => s.replace(/[\\/:*?"<>|]/g, "_").trim();
   const MAIN_TITLE = /^메인화면\((\d{4})\)\s*-\s*(.+)$/;
@@ -504,15 +588,18 @@
     running = true;
     stopped = false;
     mainHref = location.href;
-    const ctx = { year: m[1], company: safe(m[2]), status: ui.status };
+    const ctx = { year: m[1], company: safe(m[2]), status: ui.status, empty: [] };
     ctx.folder = `Taxass 급여자료/${ctx.company} ${ctx.year}`;
     ui.log(`${m[2].trim()} ${ctx.year}년 자료를 받습니다. 끝날 때까지 이 탭을 누르지 마세요.`);
     ui.log(`(크롬 창 ${document.hasFocus() ? "앞" : "뒤"} · 화면 ${document.visibilityState === "visible" ? "보임" : "가려짐"})`);
     const started = Date.now();
     const sec = (t) => `${Math.round((Date.now() - t) / 1000)}초`;
     const todo = [];
+    const steps = chosenSteps(ui.kinds && ui.kinds());
+    if (!steps.length) throw new Error("받을 자료를 고르지 않았습니다.");
+    if (steps.length < STEPS.length) ui.log(`받을 자료: ${steps.map((s) => s[0]).join(", ")}`);
     try {
-      steps: for (const [index, [label, fn]] of STEPS.entries()) {
+      steps: for (const [index, [label, fn]] of steps.entries()) {
         const t = Date.now();
         // 실패하면 메인화면으로 돌아가 그 자료만 한 번 더 받는다.
         for (let attempt = 1; attempt <= 2; attempt++) {
@@ -531,7 +618,7 @@
             await goMain();
           } catch (e) {
             ui.log(`멈춤 - ${e.message}`, true);
-            todo.push(...STEPS.slice(index).map(([name]) => name));
+            todo.push(...steps.slice(index).map(([name]) => name));
             break steps;
           }
           if (failed && attempt === 1) {
@@ -545,14 +632,14 @@
         }
       }
       ui.log(`모두 ${sec(started)} 걸림`);
-      ui.log(todo.length ? `손으로 확인할 것: ${todo.join(", ")}` : "6가지 모두 확인했습니다.", todo.length > 0);
+      ui.log(todo.length ? `손으로 확인할 것: ${todo.join(", ")}` : `${steps.length}가지 모두 확인했습니다.`, todo.length > 0);
       ui.log(EXT ? `저장 폴더: 다운로드\\${ctx.folder.replace("/", "\\")}` : "저장 폴더: 다운로드(확장 없이 시험 실행)");
       if (ui.prior()) ui.log("익월지급: 전년도 12월 급여대장은 위하고에서 전년도 기수로 바꿔 따로 받으세요.");
     } finally {
       running = false;
       ui.status("끝");
     }
-    return todo;
+    return { todo, empty: ctx.empty };
   }
 
   // ---------- 진행 창(받는 동안 이 탭에 띄운다) ----------
@@ -600,7 +687,7 @@
   }
 
   // 받는 동안 진행을 이 탭의 창과 Taxass(배경 스크립트를 거쳐)에 함께 알린다.
-  function start(prior) {
+  function start(prior, kinds) {
     const old = document.getElementById("taxass-payroll");
     if (old) old.remove();
     const panel = makePanel();
@@ -615,9 +702,10 @@
         tell({ type: "log", text: t, bad: !!bad });
       },
       prior: () => prior,
+      kinds: () => kinds,
     };
     run(ui).then(
-      (todo) => tell({ type: "finished", todo }),
+      (r) => tell({ type: "finished", todo: r.todo, empty: r.empty }),
       (e) => {
         ui.log(`멈춤 - ${e.message}`, true);
         tell({ type: "finished", todo: ["전체"] });
@@ -643,7 +731,7 @@
       else if (!MAIN_TITLE.test(document.title)) reply({ started: false, error: "위하고 탭을 업체 메인화면으로 돌려 둔 뒤 다시 눌러 주세요." });
       else {
         reply({ started: true });
-        start(!!msg.prior);
+        start(!!msg.prior, msg.kinds);
       }
     }
   });

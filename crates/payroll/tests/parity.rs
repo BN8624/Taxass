@@ -772,3 +772,41 @@ fn employee_notes_point_at_year_end_rows_of_the_chosen_sheet() {
     l.semiannual = false;
     assert!(note(&l).contains("H20·H21"), "{}", note(&l));
 }
+
+#[test]
+fn months_without_pay_are_zero_and_must_not_overlap_the_ledgers() {
+    let mut sources: Vec<_> =
+        inputs(&fixtures().join("full")).iter().map(|p| payroll::Sheet::read(p).unwrap()).collect();
+    assert!(payroll::Ledger::build_with_no_pay(&sources, &[3]).is_err(), "급여대장이 있는 달은 급여 없음이 될 수 없다");
+    sources.retain(|s| !(s.kind == payroll::MONTHLY && s.month == 3));
+    assert!(payroll::Ledger::build(&sources).is_err(), "빠진 달을 정하지 않으면 집계하지 않는다");
+    let ledger = payroll::Ledger::build_with_no_pay(&sources, &[3]).unwrap();
+    assert_eq!(ledger.no_pay, [3]);
+    for c in [2, 3, 5, 6, 7, 8, 9, 10, 11, 12] {
+        assert_eq!(ledger.v[3][c], Some(0), "3월 {c}열");
+    }
+    assert_eq!(ledger.net[3], [Some(0), Some(0)]);
+    assert!(ledger.notes.iter().any(|n| n.contains("3월은 급여가 없는 달")));
+    assert!(payroll::workbook_bytes(&ledger).is_ok());
+}
+
+#[test]
+fn without_any_payroll_the_year_comes_from_the_downloaded_name() {
+    let dir = std::env::temp_dir().join(format!("taxass-no-payroll-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let named = dir.join("가상상사-일용직-2024.xlsx");
+    std::fs::copy(fixtures().join("full/일용직급여.xlsx"), &named).unwrap();
+    let daily = payroll::Sheet::read(&named).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!((daily.employer.as_str(), daily.payroll_year), ("가상상사", 2024));
+    let all: Vec<u32> = (1..=12).collect();
+    let ledger = payroll::Ledger::build_with_no_pay(std::slice::from_ref(&daily), &all).unwrap();
+    assert_eq!((ledger.year, ledger.employer.as_str()), (2024, "가상상사"));
+    assert!(ledger.has_daily && ledger.day_records > 0);
+    assert_eq!(ledger.annual(3), 0, "급여는 0");
+    assert!(payroll::workbook_bytes(&ledger).is_ok());
+
+    let unnamed = payroll::Sheet::read(&fixtures().join("full/일용직급여.xlsx")).unwrap();
+    let err = payroll::Ledger::build_with_no_pay(&[unnamed], &all).unwrap_err();
+    assert!(err.contains("연도를 알 수 없습니다"), "{err}");
+}

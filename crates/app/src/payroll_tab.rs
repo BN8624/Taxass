@@ -27,6 +27,29 @@ const READY: &str = "   |   결과 엑셀을 저장할 수 있습니다.";
 /// 미리보기에 보이는 급여 열(결과 양식의 열 번호). 사람이 판단할 부분은 급여뿐이고,
 /// 일용직·사업소득·기타소득은 결과 엑셀에만 넣고 화면에 표로 띄우지 않는다.
 const PREVIEW_COLS: [usize; 10] = [2, 3, 5, 6, 7, 8, 9, 10, 11, 12];
+/// 위하고에서 받을 수 있는 자료: (확장 프로그램의 키, 화면 이름). 업체마다 있는 자료가 달라 고르게 한다.
+/// 중도퇴사자는 급여가 있을 때만 필요하므로 급여대장을 고르면 함께 받는다(`fetch_kinds`).
+const FETCH_KINDS: [(&str, &str); 5] = [
+    ("monthly", "급여대장(중도퇴사자 포함)"),
+    ("daily", "일용직"),
+    ("business", "사업소득"),
+    ("other", "기타소득"),
+    ("retirement", "퇴직소득"),
+];
+
+/// 고른 자료를 확장 프로그램에 보낼 키로 바꾼다.
+fn fetch_kinds(chosen: &[bool; 5]) -> Vec<&'static str> {
+    let mut kinds = Vec::new();
+    for (on, (key, _)) in chosen.iter().zip(FETCH_KINDS) {
+        if *on {
+            kinds.push(key);
+            if key == "monthly" {
+                kinds.push("exits");
+            }
+        }
+    }
+    kinds
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -59,6 +82,12 @@ pub struct PayrollTab {
     fetch: Fetch,
     /// 이번에 받은 묶음에서 직접 확인해야 하는 자료
     todo: Vec<String>,
+    /// 위하고에서 받을 자료(`FETCH_KINDS` 순서). 처음엔 아무것도 고르지 않는다.
+    chosen: [bool; 5],
+    /// 위하고에서 급여가 없다고 확인한 달(급여대장을 고르지 않고 받았으면 1~12월 전부)
+    fetched_empty: Vec<u32>,
+    /// 손으로 넣을 때: 급여대장이 빠진 달을 급여 없는 달로 보고 집계할지(사람이 직접 체크한다)
+    missing_is_empty: bool,
 }
 
 /// 크롬 확장 프로그램과의 연결 준비 결과
@@ -80,6 +109,8 @@ struct Fetch {
     status: String,
     /// (줄, 손으로 확인할 줄인지)
     log: Vec<(String, bool)>,
+    /// 이번에 받게 한 자료의 키(`fetch_kinds`)
+    kinds: Vec<&'static str>,
 }
 
 impl Default for PayrollTab {
@@ -100,6 +131,9 @@ impl Default for PayrollTab {
             wehago: None,
             fetch: Fetch::default(),
             todo: Vec::new(),
+            chosen: [false; 5],
+            fetched_empty: Vec::new(),
+            missing_is_empty: false,
         }
     }
 }
@@ -134,6 +168,36 @@ impl PayrollTab {
 
     fn has_prior_december(files: &BTreeMap<String, Sheet>) -> bool {
         files.values().any(|s| Self::is_prior_december(files.values(), s))
+    }
+
+    /// 급여대장이 빠진 달(전년도 12월은 보지 않는다)
+    fn missing_months(files: &BTreeMap<String, Sheet>) -> Vec<u32> {
+        let have: Vec<u32> = Self::current_months(files.values()).iter().map(|s| s.month).collect();
+        (1..=12).filter(|m| !have.contains(m)).collect()
+    }
+
+    /// 급여 없는 달로 집계할 달: 사람이 체크했으면 빠진 달 모두, 아니면 위하고에서 급여가 없다고 확인한 달만.
+    fn no_pay_for(files: &BTreeMap<String, Sheet>, missing_is_empty: bool, fetched: &[u32]) -> Vec<u32> {
+        let missing = Self::missing_months(files);
+        if missing_is_empty { missing } else { missing.into_iter().filter(|m| fetched.contains(m)).collect() }
+    }
+
+    /// 급여대장과 급여 없는 달이 합쳐 12개월이면 집계한다. 모자라면 아직 집계하지 않는다.
+    fn build_ledger(files: &BTreeMap<String, Sheet>, no_pay: &[u32]) -> Result<Option<Ledger>, String> {
+        if files.is_empty() || Self::monthly_count(files) + no_pay.len() != 12 {
+            return Ok(None);
+        }
+        let sources: Vec<Sheet> = files.values().cloned().collect();
+        Ledger::build_with_no_pay(&sources, no_pay).map(Some)
+    }
+
+    /// 자료를 바꾸고(빼기, 급여 없는 달 체크) 다시 집계한다.
+    fn set_files(&mut self, next: BTreeMap<String, Sheet>) -> Result<(), String> {
+        let no_pay = Self::no_pay_for(&next, self.missing_is_empty, &self.fetched_empty);
+        self.ledger = Self::build_ledger(&next, &no_pay)?;
+        self.files = next;
+        self.update_status();
+        Ok(())
     }
 
     /// 새로 고른 파일을 지금 자료에 넣는다. 12개월을 한꺼번에 고르면 새로 시작하되, 먼저 넣은
@@ -202,12 +266,14 @@ impl PayrollTab {
 
     /// 원본 `Import`: 파일을 읽어 자리(월·유형)에 넣고, 12개월이 모이면 집계한다.
     pub fn import(&mut self, paths: Vec<PathBuf>, expected: Option<&str>) {
-        if let Err(e) = self.try_import(&paths, expected, false) {
+        if let Err(e) = self.try_import(&paths, expected, None) {
             alert(&e);
         }
     }
 
-    fn try_import(&mut self, paths: &[PathBuf], expected: Option<&str>, download: bool) -> Result<(), String> {
+    /// `fetched`: 위하고에서 받은 묶음이면 그때 급여가 없다고 확인한 달(직접 고른 파일이면 None).
+    fn try_import(&mut self, paths: &[PathBuf], expected: Option<&str>, fetched: Option<&[u32]>) -> Result<(), String> {
+        let download = fetched.is_some();
         if paths.is_empty() {
             return Ok(());
         }
@@ -242,14 +308,18 @@ impl PayrollTab {
         if slots.len() != list.len() {
             return Err("같은 월의 급여대장 또는 같은 유형의 집계 파일을 중복 선택했습니다.".into());
         }
+        let manual_months = !download && list.iter().any(|s| s.kind == payroll::MONTHLY);
         let (next, replace) = Self::merge(&self.files, list, download);
         Self::same_employer(&next)?;
-        let result = if Self::monthly_count(&next) == 12 {
-            let sources: Vec<Sheet> = next.values().cloned().collect();
-            Some(Ledger::build(&sources)?)
-        } else {
-            None
+        // 새 묶음이면 급여 없는 달 체크를 푼다. 급여대장을 손으로 넣으면 위하고 확인분 대신 사람이 정한다.
+        let missing_is_empty = !replace && self.missing_is_empty;
+        let fetched: Vec<u32> = match fetched {
+            Some(f) => f.to_vec(),
+            None if replace || manual_months => Vec::new(),
+            None => self.fetched_empty.clone(),
         };
+        let no_pay = Self::no_pay_for(&next, missing_is_empty, &fetched);
+        let result = Self::build_ledger(&next, &no_pay)?;
         if replace {
             self.todo.clear();
         } else {
@@ -257,6 +327,8 @@ impl PayrollTab {
         }
         self.files = next;
         self.ledger = result;
+        self.fetched_empty = fetched;
+        self.missing_is_empty = missing_is_empty;
         self.fill_employer();
         self.update_status();
         self.view = if self.ledger.is_some() { View::Summary } else { View::Sources };
@@ -267,12 +339,24 @@ impl PayrollTab {
     fn update_status(&mut self) {
         self.guide = None;
         let Some(l) = &self.ledger else {
-            self.status = format!("{}개 선택됨. 남은 월별 급여대장을 추가하세요.", self.files.len());
+            self.status = format!(
+                "{}개 선택됨. 남은 월별 급여대장을 추가하세요. 급여가 없는 달이면 아래 '빠진 달은 급여 없음'을 체크합니다.",
+                self.files.len()
+            );
             return;
         };
         let prior = if l.has_prior_december() { " + 전년도 12월" } else { "" };
+        let months = match l.no_pay.len() {
+            0 => "급여대장 12개월".to_string(),
+            12 => "급여대장 없음(급여 없는 업체)".to_string(),
+            n => format!(
+                "급여대장 {}개월(급여 없는 달 {})",
+                12 - n,
+                l.no_pay.iter().map(|m| format!("{m}월")).collect::<Vec<_>>().join("·")
+            ),
+        };
         self.status = format!(
-            "급여대장 12개월{prior} · 일용직 {} · 사업소득 {} · 기타소득 {} · 중도퇴사자 {} · 퇴직소득 {}{READY}",
+            "{months}{prior} · 일용직 {} · 사업소득 {} · 기타소득 {} · 중도퇴사자 {} · 퇴직소득 {}{READY}",
             records(l.has_daily, l.day_records),
             records(l.has_business, l.biz_records),
             records(l.has_other, l.other_records),
@@ -301,17 +385,9 @@ impl PayrollTab {
     fn remove(&mut self, slot: &str) {
         let mut next = self.files.clone();
         next.remove(slot);
-        self.ledger = if Self::monthly_count(&next) == 12 {
-            let sources: Vec<Sheet> = next.values().cloned().collect();
-            match Ledger::build(&sources) {
-                Ok(l) => Some(l),
-                Err(e) => return alert(&e),
-            }
-        } else {
-            None
-        };
-        self.files = next;
-        self.update_status();
+        if let Err(e) = self.set_files(next) {
+            alert(&e);
+        }
     }
 
     fn pick(&mut self, expected: Option<&str>) {
@@ -410,8 +486,9 @@ impl PayrollTab {
     /// 위하고 탭에 받기를 시킨다.
     fn start_fetch(&mut self) {
         let prior = self.deferred_pay();
-        self.fetch = Fetch::default();
-        match self.wehago().link.run(prior) {
+        let kinds = fetch_kinds(&self.chosen);
+        self.fetch = Fetch { kinds: kinds.clone(), ..Fetch::default() };
+        match self.wehago().link.run(prior, &kinds) {
             Ok(()) => {
                 self.fetch.since = Some(Instant::now());
                 self.fetch.status = "위하고 탭에 받기를 부탁하는 중".into();
@@ -440,10 +517,12 @@ impl PayrollTab {
                 }
                 Event::Status(t) => self.fetch.status = t,
                 Event::Log { text, bad } => self.fetch.log.push((text, bad)),
-                Event::Done { files, todo } => {
+                Event::Done { files, todo, empty } => {
                     self.fetch.since = None;
                     self.fetch.status.clear();
-                    done = Some((files, todo));
+                    // 급여대장을 받지 않았으면 급여 없는 업체로 보고 12개월 모두 급여 없음으로 집계한다.
+                    let empty = if self.fetch.kinds.contains(&"monthly") { empty } else { (1..=12).collect() };
+                    done = Some((files, todo, empty));
                 }
             }
         }
@@ -456,10 +535,10 @@ impl PayrollTab {
             self.fetch.status.clear();
             self.fetch.log.push(("위하고 탭이 답하지 않습니다. 탭을 새로 고친 뒤 다시 눌러 주세요.".into(), true));
         }
-        if let Some((files, todo)) = done {
+        if let Some((files, todo, empty)) = done {
             if files.is_empty() {
                 self.fetch.log.push(("받은 파일이 없어 기존 자료를 유지했습니다.".into(), true));
-            } else if let Err(e) = self.try_import(&files, None, true) {
+            } else if let Err(e) = self.try_import(&files, None, Some(&empty)) {
                 self.fetch.log.push((format!("받은 파일을 넣지 못해 기존 자료를 유지했습니다. {e}"), true));
             } else {
                 self.todo = todo;
@@ -605,17 +684,29 @@ impl PayrollTab {
                         self.pick(None);
                     }
                     let busy = self.fetch.since.is_some();
+                    let any = self.chosen.contains(&true);
                     let fetch = egui::Button::new(RichText::new("위하고에서 받기").strong().color(Color32::WHITE)).fill(style::ACCENT);
-                    if ui
-                        .add_enabled(!busy, fetch)
-                        .on_hover_text("크롬에 열어 둔 위하고 T 업체 메인화면에서 급여대장 1~12월·일용직·중도퇴사자·사업·기타·퇴직소득을 받아 바로 넣습니다.")
-                        .clicked()
-                    {
+                    let hint = if any {
+                        "크롬에 열어 둔 위하고 T 업체 메인화면에서 아래에 고른 자료를 받아 바로 넣습니다."
+                    } else {
+                        "아래에서 받을 자료를 고르세요."
+                    };
+                    if ui.add_enabled(!busy && any, fetch).on_hover_text(hint).on_disabled_hover_text(hint).clicked() {
                         self.start_fetch();
                     }
                     if busy {
                         ui.spinner();
                         ui.label(RichText::new(&self.fetch.status).color(style::ACCENT));
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let busy = self.fetch.since.is_some();
+                    ui.label(RichText::new("받을 자료").small().color(style::MUTED));
+                    for (on, (_, name)) in self.chosen.iter_mut().zip(FETCH_KINDS) {
+                        ui.add_enabled(!busy, egui::Checkbox::new(on, name));
+                    }
+                    if ui.add_enabled(!busy, egui::Button::new("전체 선택").small()).clicked() {
+                        self.chosen = [true; 5];
                     }
                 });
                 ui.label(RichText::new("파일을 한꺼번에 끌어 놓거나 유형별로 나누어 선택하세요.").small().color(style::MUTED));
@@ -667,6 +758,30 @@ impl PayrollTab {
                         ui.end_row();
                     }
                 });
+                let missing = Self::missing_months(&self.files);
+                if !self.files.is_empty() && !missing.is_empty() {
+                    let list = missing.iter().map(|m| format!("{m}월")).collect::<Vec<_>>().join(", ");
+                    let fetched: Vec<&u32> = missing.iter().filter(|m| self.fetched_empty.contains(m)).collect();
+                    if !self.missing_is_empty && !fetched.is_empty() {
+                        let list = fetched.iter().map(|m| format!("{m}월")).collect::<Vec<_>>().join(", ");
+                        ui.label(RichText::new(format!("위하고에서 급여 없는 달로 확인: {list}")).small().color(style::MUTED));
+                    }
+                    let mut on = self.missing_is_empty;
+                    if ui
+                        .checkbox(&mut on, format!("빠진 달({list})은 급여 없음으로 집계"))
+                        .on_hover_text("그 달 급여대장이 없는 업체일 때만 체크합니다. 체크하면 빠진 달의 급여를 0으로 넣어 결과를 만듭니다.")
+                        .changed()
+                    {
+                        self.missing_is_empty = on;
+                        if let Err(e) = self.set_files(self.files.clone()) {
+                            self.missing_is_empty = !on;
+                            let _ = self.set_files(self.files.clone());
+                            alert(&e);
+                        } else if self.ledger.is_some() {
+                            self.view = View::Summary;
+                        }
+                    }
+                }
                 if let Some(kind) = pick {
                     self.pick(Some(kind));
                 } else if let Some(slot) = remove {
@@ -725,7 +840,7 @@ impl PayrollTab {
             ui.set_width(ui.available_width());
             let using = [
                 "크롬에서 위하고 T에 로그인해 받을 업체·연도를 열고 메인화면에 둔 채 '위하고에서 받기'를 누릅니다.",
-                "급여대장 1~12월(구분 2), 일용직, 중도퇴사자, 사업·기타·퇴직소득을 차례로 받아 다운로드\\Taxass 급여자료\\{업체} {연도} 폴더에 모으고 여기에 바로 넣습니다. 2분쯤 걸립니다. 크롬 창은 다른 창 뒤에 있어도 되지만 최소화하지 않으며, 끝날 때까지 위하고 탭을 건드리지 않습니다.",
+                "고른 자료(급여대장 1~12월(구분 2)과 중도퇴사자, 일용직, 사업·기타·퇴직소득)를 차례로 받아 다운로드\\Taxass 급여자료\\{업체} {연도} 폴더에 모으고 여기에 바로 넣습니다. 2분쯤 걸립니다. 크롬 창은 다른 창 뒤에 있어도 되지만 최소화하지 않으며, 끝날 때까지 위하고 탭을 건드리지 않습니다.",
                 "빨간 줄(확인 필요)이 있으면 그 자료만 위하고에서 손으로 받아 넣습니다.",
             ];
             for s in using {
@@ -850,8 +965,12 @@ mod tests {
     }
 
     fn receive(tab: &mut PayrollTab, files: Vec<PathBuf>, todo: &[&str]) {
-        tab.fetch = Fetch { since: Some(Instant::now()), ..Fetch::default() };
-        let done = Event::Done { files, todo: todo.iter().map(|s| s.to_string()).collect() };
+        receive_kinds(tab, files, todo, &fetch_kinds(&[true; 5]), &[]);
+    }
+
+    fn receive_kinds(tab: &mut PayrollTab, files: Vec<PathBuf>, todo: &[&str], kinds: &[&'static str], empty: &[u32]) {
+        tab.fetch = Fetch { since: Some(Instant::now()), kinds: kinds.to_vec(), ..Fetch::default() };
+        let done = Event::Done { files, todo: todo.iter().map(|s| s.to_string()).collect(), empty: empty.to_vec() };
         tab.wehago = Some(Wehago {
             link: Arc::new(Link::with_events(vec![Event::Started, done])),
             extension: Ok(PathBuf::new()),
@@ -915,10 +1034,10 @@ mod tests {
             copy("가상상사-일용직-2023.xlsx"),
             copy("(주) 가상 상사-일용직-2024.xlsx"),
         );
-        assert!(tab.try_import(&[other], None, false).is_err());
-        assert!(tab.try_import(&[last_year], None, false).is_err());
+        assert!(tab.try_import(&[other], None, None).is_err());
+        assert!(tab.try_import(&[last_year], None, None).is_err());
         assert!(!tab.files.contains_key(payroll::DAILY), "거절하면 넣어 둔 자료를 바꾸지 않는다");
-        tab.try_import(&[same], None, false).unwrap();
+        tab.try_import(&[same], None, None).unwrap();
         assert!(tab.ledger.as_ref().unwrap().has_daily);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -982,5 +1101,54 @@ mod tests {
         assert_eq!(slots(&two_years_later), (1..=12).map(|m| (2026, m)).collect::<Vec<_>>());
         let (other_employer, _) = PayrollTab::merge(&base, year("다라", 2024), false);
         assert_eq!(slots(&other_employer), (1..=12).map(|m| (2024, m)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn chosen_kinds_follow_the_extension_steps() {
+        assert!(fetch_kinds(&[false; 5]).is_empty());
+        assert_eq!(fetch_kinds(&[false, true, false, false, false]), ["daily"]);
+        assert_eq!(fetch_kinds(&[true, false, false, false, true]), ["monthly", "exits", "retirement"]);
+        let all = fetch_kinds(&[true; 5]);
+        assert_eq!(all.len(), 6);
+        let content = include_str!("../../payroll/extension/content.js");
+        for key in all {
+            assert!(content.contains(&format!("\"{key}\"],")), "확장 단계에 {key} 키가 있어야 한다");
+        }
+    }
+
+    #[test]
+    fn months_without_pay_come_from_wehago_or_from_the_checkbox() {
+        let months: Vec<_> =
+            (1..=12).filter(|m| *m != 3).map(|m| fixture(&format!("가상상사-2024{m:02}.xlsx"))).collect();
+        // 위하고가 3월을 급여 없는 달로 알리면 바로 집계한다.
+        let mut tab = PayrollTab::default();
+        receive_kinds(&mut tab, months.clone(), &[], &fetch_kinds(&[true; 5]), &[3]);
+        assert_eq!(tab.ledger.as_ref().unwrap().no_pay, [3]);
+        assert!(tab.status.starts_with("급여대장 11개월(급여 없는 달 3월)"), "{}", tab.status);
+        // 손으로 넣은 11개월은 사람이 체크해야만 집계한다.
+        let mut tab = PayrollTab::default();
+        tab.import(months, None);
+        assert!(tab.ledger.is_none());
+        tab.missing_is_empty = true;
+        tab.set_files(tab.files.clone()).unwrap();
+        assert_eq!(tab.ledger.as_ref().unwrap().no_pay, [3]);
+        // 3월 급여대장을 넣으면 그 달은 급여 없음에서 빠진다.
+        tab.import(vec![fixture("가상상사-202403.xlsx")], None);
+        assert!(tab.ledger.as_ref().unwrap().no_pay.is_empty());
+    }
+
+    #[test]
+    fn a_download_without_payroll_counts_twelve_months_without_pay() {
+        let dir = std::env::temp_dir().join(format!("taxass-tab-no-payroll-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let daily = dir.join("가상상사-일용직-2024.xlsx");
+        std::fs::copy(fixture("일용직급여.xlsx"), &daily).unwrap();
+        let mut tab = PayrollTab::default();
+        receive_kinds(&mut tab, vec![daily], &[], &fetch_kinds(&[false, true, false, false, false]), &[]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let ledger = tab.ledger.as_ref().expect("일용직만으로 집계");
+        assert_eq!(ledger.no_pay.len(), 12);
+        assert!(ledger.has_daily);
+        assert!(tab.status.starts_with("급여대장 없음"), "{}", tab.status);
     }
 }

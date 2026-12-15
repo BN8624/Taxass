@@ -1,6 +1,6 @@
 // 급여 화면과 크롬 '위하고 급여 받기' 확장 프로그램을 잇는 통로: 이름 있는 파이프로 받기를 시키고 진행 소식을 받는다
 //! 카드매출과 같은 방식이다. 앱이 파이프를 열어 두고, 크롬이 띄운 연결 도우미(Taxass 복사본)가 여기에 붙는다.
-//! 앱 → 확장: `{"type":"run","prior":bool,"id":n}` 한 줄.
+//! 앱 → 확장: `{"type":"run","prior":bool,"kinds":[..],"id":n}` 한 줄. `kinds`는 받을 자료의 키다(`fetch_kinds`).
 //! 확장 → 앱: hello, 요청에 대한 답(started / refused), 받는 동안의 status / log, 끝의 done / failed.
 
 use std::path::PathBuf;
@@ -45,7 +45,8 @@ pub enum Event {
     /// 진행 기록 한 줄. bad면 손으로 확인할 줄.
     Log { text: String, bad: bool },
     /// 다 받았다: 받은 파일 전체 경로와 손으로 확인할 자료 이름.
-    Done { files: Vec<PathBuf>, todo: Vec<String> },
+    /// `empty`: 위하고에서 급여가 없는 달로 확인한 월(복사할지 묻는 창이 뜬 달)
+    Done { files: Vec<PathBuf>, todo: Vec<String>, empty: Vec<u32> },
     /// 받는 중에 멈췄다(탭이 닫힘 등).
     Failed(String),
 }
@@ -64,7 +65,16 @@ fn parse(line: &str) -> Option<Result<Event, String>> {
         "refused" => Event::Refused(text("message")),
         "status" => Event::Status(text("text")),
         "log" => Event::Log { text: text("text"), bad: v["bad"].as_bool().unwrap_or(false) },
-        "done" => Event::Done { files: list("files").into_iter().map(PathBuf::from).collect(), todo: list("todo") },
+        "done" => Event::Done {
+            files: list("files").into_iter().map(PathBuf::from).collect(),
+            todo: list("todo"),
+            empty: v["empty"]
+                .as_array()
+                .map(|a| {
+                    a.iter().filter_map(|x| x.as_u64()).filter(|m| (1..=12).contains(m)).map(|m| m as u32).collect()
+                })
+                .unwrap_or_default(),
+        },
         "failed" => Event::Failed(text("message")),
         _ => return None,
     }))
@@ -136,14 +146,14 @@ impl Link {
     }
 
     /// 위하고 탭에 받기를 시킨다. 답은 `take_events`로 온다(Started 또는 Refused).
-    pub fn run(&self, prior: bool) -> Result<(), String> {
+    pub fn run(&self, prior: bool, kinds: &[&str]) -> Result<(), String> {
         let mut s = self.state.lock().unwrap();
         s.next_id += 1;
         let id = s.next_id;
         let Some((_, _, tx)) = &s.client else {
             return Err("크롬 확장 프로그램과 연결되지 않았습니다. 확장 프로그램을 설치했는지, 크롬이 켜져 있는지 확인해 주세요(크롬을 켠 뒤 30초쯤 걸릴 수 있습니다).".into());
         };
-        tx.send(json!({"type": "run", "prior": prior, "id": id}).to_string())
+        tx.send(json!({"type": "run", "prior": prior, "kinds": kinds, "id": id}).to_string())
             .map_err(|_| "크롬 연결이 끊겼습니다. 잠시 뒤 다시 눌러 주세요.".to_string())?;
         s.waiting = true;
         Ok(())
@@ -248,10 +258,11 @@ mod tests {
             Some(Ok(Event::Log { text: "일용직: 받음".into(), bad: false }))
         );
         assert_eq!(
-            parse(r#"{"type":"done","files":["C:\\d\\가짜-202401.xlsx"],"todo":["퇴직소득"]}"#),
+            parse(r#"{"type":"done","files":["C:\\d\\가짜-202401.xlsx"],"todo":["퇴직소득"],"empty":[3,13,4]}"#),
             Some(Ok(Event::Done {
                 files: vec![PathBuf::from(r"C:\d\가짜-202401.xlsx")],
-                todo: vec!["퇴직소득".into()]
+                todo: vec!["퇴직소득".into()],
+                empty: vec![3, 4]
             }))
         );
         assert_eq!(parse("not json"), None);
@@ -283,7 +294,7 @@ mod tests {
         while link.browser().is_none() {
             tokio::task::yield_now().await;
         }
-        link.run(false).unwrap();
+        link.run(false, &["monthly"]).unwrap();
         let mut line = String::new();
         BufReader::new(&mut ext).read_line(&mut line).await.unwrap();
         ext.write_all(b"{\"id\":1,\"type\":\"started\"}\n").await.unwrap();
@@ -295,7 +306,7 @@ mod tests {
     #[tokio::test]
     async fn sends_run_and_collects_events_until_the_browser_leaves() {
         let link = Arc::new(Link::default());
-        assert!(link.run(false).is_err(), "연결 전에는 받기를 시킬 수 없다");
+        assert!(link.run(false, &["monthly"]).is_err(), "연결 전에는 받기를 시킬 수 없다");
         let (app, ext) = tokio::io::duplex(1 << 16);
         let l = link.clone();
         let task = tokio::spawn(async move { l.handle(7, app).await });
@@ -307,16 +318,20 @@ mod tests {
         while link.browser().as_deref() != Some("Chrome") {
             tokio::task::yield_now().await;
         }
-        link.run(true).unwrap();
+        link.run(true, &["monthly", "exits"]).unwrap();
         let sent: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(sent["type"], "run");
         assert_eq!(sent["prior"], true);
+        assert_eq!(sent["kinds"], json!(["monthly", "exits"]));
         w.write_all(format!("{{\"id\":{},\"type\":\"started\"}}\n", sent["id"]).as_bytes()).await.unwrap();
         w.write_all(b"{\"type\":\"done\",\"files\":[],\"todo\":[]}\n").await.unwrap();
         drop(w);
         drop(lines);
         task.await.unwrap();
-        assert_eq!(link.take_events(), vec![Event::Started, Event::Done { files: vec![], todo: vec![] }]);
+        assert_eq!(
+            link.take_events(),
+            vec![Event::Started, Event::Done { files: vec![], todo: vec![], empty: vec![] }]
+        );
         assert_eq!(link.browser(), None, "브라우저가 떠나면 연결 없음으로 돌아간다");
     }
 }

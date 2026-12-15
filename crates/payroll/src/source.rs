@@ -77,6 +77,8 @@ static RE_SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap())
 static RE_NUMBERING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+[.]").unwrap());
 static RE_MONTHLY_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(.*?)\s*[-_ ]\s*((?:19|20)\d{2})(0[1-9]|1[0-2])$").unwrap());
+/// Taxass가 위하고에서 받아 붙인 이름 `업체-유형-연도`(급여대장 외 자료)
+static RE_NAMED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.+)-([^-]+)-((?:19|20)\d{2})$").unwrap());
 
 /// 머리글 비교용: 공백을 모두 빼고 앞의 `17.` 같은 번호를 뗀다.
 fn clean(s: &str) -> String {
@@ -234,6 +236,16 @@ impl Sheet {
                 s.kind = RETIREMENT;
             } else if s.header(1, "Code") > 0 && s.header(1, "사원명") > 0 && s.header(1, "완료") > 0 {
                 s.kind = EXITS;
+            }
+            // 급여대장 외 자료는 파일 이름이 `업체-유형-연도`일 때만 업체·연도를 안다(급여대장이 없는 업체의 집계에 쓴다).
+            if !s.kind.is_empty() && s.kind != MONTHLY {
+                let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if let Some(m) = RE_NAMED.captures(&stem)
+                    && &m[2] == s.kind
+                {
+                    s.employer = m[1].trim().to_string();
+                    s.payroll_year = m[3].parse().expect("네 자리 연도");
+                }
             }
             if !s.kind.is_empty() {
                 found.push(s);

@@ -76,7 +76,7 @@ async function startRun(msg) {
   job = { tabId: tab.id, files: [], request: null };
   let r = null;
   try {
-    r = await chrome.tabs.sendMessage(tab.id, { type: "run", prior: !!msg.prior });
+    r = await chrome.tabs.sendMessage(tab.id, { type: "run", prior: !!msg.prior, kinds: msg.kinds });
   } catch (e) {
     r = null;
   }
@@ -128,7 +128,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   } else if (msg.type === "finished") {
     const files = job.files;
     job = null;
-    send({ type: "done", files, todo: msg.todo || [] });
+    send({ type: "done", files, todo: msg.todo || [], empty: msg.empty || [] });
   } else if (msg.type === "leaving") {
     job = null;
     send({ type: "failed", message: "위하고 화면이 닫히거나 새로고침되었습니다. 다시 받아 주세요." });

@@ -167,6 +167,8 @@ pub struct Ledger {
     pub net: [[Option<i64>; 2]; 13],
     /// 급여대장에 나온 사원(처음 나온 순서)
     pub employees: Vec<Employee>,
+    /// 급여가 없는 달로 확인해 급여 칸을 0으로 넣은 월(급여대장 파일 없이 집계한 달)
+    pub no_pay: Vec<u32>,
 }
 
 static RE_ID_SEPARATORS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s-]").unwrap());
@@ -254,6 +256,7 @@ impl Ledger {
             paid_later: [None, None],
             net: [[None; 2]; 13],
             employees: Vec::new(),
+            no_pay: Vec::new(),
         }
     }
 
@@ -293,6 +296,13 @@ impl Ledger {
     /// 원천 파일들로 집계한다. 월별 급여대장 12개가 필요하고, 다른 소득 자료는 유형별로 1개까지다.
     /// 익월지급용 전년도 12월 급여대장을 더 넣을 수 있다(`v[0]`).
     pub fn build(sources: &[Sheet]) -> Result<Ledger, String> {
+        Self::build_with_no_pay(sources, &[])
+    }
+
+    /// `build`와 같되, `no_pay`의 달은 급여가 없는 달로 보고 급여 칸을 0으로 넣는다.
+    /// 급여대장과 `no_pay`가 합쳐 1~12월이어야 한다. 급여대장이 하나도 없으면 업체·연도는
+    /// Taxass가 붙인 파일 이름(`업체-유형-연도`)에서 읽는다.
+    pub fn build_with_no_pay(sources: &[Sheet], no_pay: &[u32]) -> Result<Ledger, String> {
         let mut monthly: Vec<&Sheet> = sources.iter().filter(|s| s.kind == MONTHLY).collect();
         let year = monthly.iter().map(|s| s.payroll_year).max().unwrap_or(0);
         let is_prior = |s: &Sheet| s.payroll_year == year - 1 && s.month == 12;
@@ -300,9 +310,16 @@ impl Ledger {
         monthly.retain(|s| !is_prior(s));
         monthly.sort_by_key(|s| s.month);
         let distinct: HashSet<u32> = monthly.iter().map(|s| s.month).collect();
+        let empty: HashSet<u32> = no_pay.iter().copied().collect();
+        if no_pay.iter().any(|m| !(1..=12).contains(m)) || empty.len() != no_pay.len() {
+            return Err("급여 없는 달은 1~12월 중에서 한 번씩만 고르세요.".into());
+        }
+        if let Some(m) = distinct.intersection(&empty).min() {
+            return Err(format!("{m}월은 급여대장이 있어 급여 없는 달로 볼 수 없습니다."));
+        }
         let count = |kind: &str| sources.iter().filter(|s| s.kind == kind).count();
-        if monthly.len() != 12
-            || distinct.len() != 12
+        if monthly.len() + no_pay.len() != 12
+            || distinct.len() + empty.len() != 12
             || count(DAILY) > 1
             || count(BUSINESS) > 1
             || count(OTHER) > 1
@@ -319,9 +336,45 @@ impl Ledger {
             return Err("월별 급여대장의 사업장 또는 연도가 서로 다릅니다.".into());
         }
         let mut data = Ledger::empty();
-        data.year = monthly[0].payroll_year;
-        data.employer = monthly[0].employer.clone();
+        if let Some(first) = monthly.first() {
+            data.year = first.payroll_year;
+            data.employer = first.employer.clone();
+        } else {
+            // 급여대장이 없는 업체: Taxass가 붙인 이름에서 업체·연도를 읽고, 서로 같아야 한다.
+            let named: Vec<&Sheet> = sources.iter().filter(|s| s.payroll_year != 0).collect();
+            let Some(first) = named.first() else {
+                return Err(
+                    "급여대장이 없으면 연도를 알 수 없습니다. 위하고에서 받은 파일(업체-유형-연도.xlsx)을 넣어 주세요."
+                        .into(),
+                );
+            };
+            if named.iter().any(|s| s.payroll_year != first.payroll_year || s.employer != first.employer) {
+                return Err("넣은 자료의 업체 또는 연도가 서로 다릅니다.".into());
+            }
+            if named.len() != sources.len() {
+                return Err(
+                    "급여대장이 없을 때는 위하고에서 받은 이름(업체-유형-연도.xlsx) 그대로의 파일만 넣어 주세요."
+                        .into(),
+                );
+            }
+            data.year = first.payroll_year;
+            data.employer = first.employer.clone();
+        }
         data.read_months(&monthly)?;
+        let mut no_pay = no_pay.to_vec();
+        no_pay.sort_unstable();
+        for &m in &no_pay {
+            let m = m as usize;
+            for c in [2, 3, 5, 6, 7, 8, 9, 10, 11, 12] {
+                data.v[m][c] = Some(0);
+            }
+            data.net[m] = [Some(0), Some(0)];
+        }
+        if !no_pay.is_empty() {
+            let list: Vec<String> = no_pay.iter().map(|m| format!("{m}월")).collect();
+            data.note(format!("{}은 급여가 없는 달로 보고 급여를 0으로 집계했습니다.", list.join("·")));
+        }
+        data.no_pay = no_pay;
         if let Some(prior) = prior.first() {
             if prior.employer != data.employer {
                 return Err("월별 급여대장의 사업장 또는 연도가 서로 다릅니다.".into());
