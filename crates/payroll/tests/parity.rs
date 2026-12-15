@@ -804,6 +804,7 @@ fn without_any_payroll_the_year_comes_from_the_downloaded_name() {
     assert_eq!((ledger.year, ledger.employer.as_str()), (2024, "가상상사"));
     assert!(ledger.has_daily && ledger.day_records > 0);
     assert_eq!(ledger.annual(3), 0, "급여는 0");
+    assert!(ledger.notes.iter().any(|n| n.contains("급여대장이 없는 업체로 보고")));
     assert!(payroll::workbook_bytes(&ledger).is_ok());
 
     let unnamed = payroll::Sheet::read(&fixtures().join("full/일용직급여.xlsx")).unwrap();

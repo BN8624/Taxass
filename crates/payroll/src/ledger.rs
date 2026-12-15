@@ -370,7 +370,9 @@ impl Ledger {
             }
             data.net[m] = [Some(0), Some(0)];
         }
-        if !no_pay.is_empty() {
+        if no_pay.len() == 12 {
+            data.note("급여대장이 없는 업체로 보고 1~12월 급여를 0으로 집계했습니다.".into());
+        } else if !no_pay.is_empty() {
             let list: Vec<String> = no_pay.iter().map(|m| format!("{m}월")).collect();
             data.note(format!("{}은 급여가 없는 달로 보고 급여를 0으로 집계했습니다.", list.join("·")));
         }
