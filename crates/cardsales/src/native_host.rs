@@ -11,19 +11,27 @@ pub const HOST_NAME: &str = "com.card_sales.bridge";
 /// extension/manifest.json 의 key로 정해지는 확장 프로그램 ID.
 pub const EXTENSION_ID: &str = "jeppbkokiakcibmagigmaglghhpankpe";
 
-/// 브라우저가 이 실행 파일을 연결 도우미로 띄웠는지 (첫 인자로 확장 프로그램 주소를 준다).
-pub fn launched_by_browser() -> bool {
-    std::env::args().skip(1).any(|a| a.starts_with("chrome-extension://"))
+/// 브라우저가 이 실행 파일을 연결 도우미로 띄웠으면 띄운 확장 프로그램의 ID (첫 인자 `chrome-extension://{ID}/`에서).
+pub fn caller_extension_id() -> Option<String> {
+    std::env::args()
+        .skip(1)
+        .find_map(|a| a.strip_prefix("chrome-extension://").map(|id| id.trim_end_matches('/').to_string()))
 }
 
-/// 연결 도우미: 브라우저(표준 입출력, 4바이트 길이 + JSON)와 앱(파이프, 한 줄에 JSON 하나) 사이에서 메시지를 옮긴다.
-/// 앱이 꺼져 있으면 켜질 때까지 1초마다 다시 붙어 보고, 브라우저가 연결을 닫으면 끝난다.
+/// 카드매출 확장 프로그램의 연결 도우미로 메시지를 옮긴다.
 pub fn run() {
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-    rt.block_on(relay());
+    run_with_pipe(crate::bridge::pipe_name());
 }
 
-async fn relay() {
+/// 연결 도우미: 브라우저(표준 입출력, 4바이트 길이 + JSON)와 앱(파이프 `pipe`, 한 줄에 JSON 하나) 사이에서 메시지를 옮긴다.
+/// 앱이 꺼져 있으면 켜질 때까지 1초마다 다시 붙어 보고, 브라우저가 연결을 닫으면 끝난다.
+/// 급여(위하고) 확장 프로그램도 같은 도우미를 다른 파이프로 쓴다.
+pub fn run_with_pipe(pipe: String) {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+    rt.block_on(relay(pipe));
+}
+
+async fn relay(pipe_name: String) {
     let (tx, mut from_ext) = mpsc::unbounded_channel::<Vec<u8>>();
     tokio::spawn(async move {
         let mut stdin = tokio::io::stdin();
@@ -38,7 +46,7 @@ async fn relay() {
     let mut hello: Option<Vec<u8>> = None;
     loop {
         let pipe = loop {
-            if let Some(p) = open_pipe() {
+            if let Some(p) = open_pipe(&pipe_name) {
                 break p;
             }
             tokio::select! {
@@ -79,12 +87,12 @@ async fn relay() {
 }
 
 #[cfg(windows)]
-fn open_pipe() -> Option<tokio::net::windows::named_pipe::NamedPipeClient> {
-    tokio::net::windows::named_pipe::ClientOptions::new().open(crate::bridge::pipe_name()).ok()
+fn open_pipe(name: &str) -> Option<tokio::net::windows::named_pipe::NamedPipeClient> {
+    tokio::net::windows::named_pipe::ClientOptions::new().open(name).ok()
 }
 
 #[cfg(not(windows))]
-fn open_pipe() -> Option<tokio::io::DuplexStream> {
+fn open_pipe(_name: &str) -> Option<tokio::io::DuplexStream> {
     None
 }
 
@@ -112,33 +120,40 @@ async fn write_message<W: AsyncWriteExt + Unpin>(w: &mut W, m: &[u8]) -> std::io
     w.flush().await
 }
 
-/// 연결 도우미 설명 파일 내용.
+/// 카드매출 연결 도우미 설명 파일 내용(테스트에서 확인).
+#[cfg(test)]
 fn host_manifest(exe: &Path) -> serde_json::Value {
+    host_manifest_for(HOST_NAME, "Taxass 카드매출 연결 도우미", exe, EXTENSION_ID)
+}
+
+fn host_manifest_for(name: &str, description: &str, exe: &Path, extension_id: &str) -> serde_json::Value {
     serde_json::json!({
-        "name": HOST_NAME,
-        "description": "Taxass 카드매출 연결 도우미",
+        "name": name,
+        "description": description,
         "path": exe,
         "type": "stdio",
-        "allowed_origins": [format!("chrome-extension://{EXTENSION_ID}/")],
+        "allowed_origins": [format!("chrome-extension://{extension_id}/")],
     })
 }
 
-/// 지금 실행 파일을 크롬·엣지의 연결 도우미로 등록한다 (이 Windows 사용자에게만, 관리자 권한 불필요).
+/// 지금 실행 파일을 크롬·엣지의 카드매출 연결 도우미로 등록한다 (이 Windows 사용자에게만, 관리자 권한 불필요).
 /// 앱을 켤 때마다 다시 써서, 실행 파일을 옮기거나 새 버전으로 바꿔도 맞춰진다.
 pub fn register() -> Result<PathBuf> {
-    let exe = std::env::current_exe().context("실행 파일 위치를 알 수 없습니다")?;
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let dir = base.join("card_sales");
-    let file = dir.join(format!("{HOST_NAME}.json"));
-    std::fs::create_dir_all(&dir)?;
+    register_host(HOST_NAME, "Taxass 카드매출 연결 도우미", EXTENSION_ID, &base.join("card_sales"))
+}
+
+/// 연결 도우미 `name`을 확장 프로그램 `extension_id`에게만 열어 등록한다.
+/// `dir`에 실행 파일 복사본(`Taxass_host.exe`)과 설명 파일(`{name}.json`)을 두고 HKCU에 그 파일을 적는다.
+pub fn register_host(name: &str, description: &str, extension_id: &str, dir: &Path) -> Result<PathBuf> {
+    let exe = std::env::current_exe().context("실행 파일 위치를 알 수 없습니다")?;
+    let file = dir.join(format!("{name}.json"));
+    std::fs::create_dir_all(dir)?;
     let host = host_copy(&exe, &dir.join("Taxass_host.exe"));
-    std::fs::write(&file, serde_json::to_vec_pretty(&host_manifest(&host))?)?;
+    std::fs::write(&file, serde_json::to_vec_pretty(&host_manifest_for(name, description, &host, extension_id))?)?;
     #[cfg(windows)]
     for vendor in [r"Google\Chrome", r"Microsoft\Edge"] {
-        registry::set_default(
-            &format!(r"Software\{vendor}\NativeMessagingHosts\{HOST_NAME}"),
-            &file.to_string_lossy(),
-        )?;
+        registry::set_default(&format!(r"Software\{vendor}\NativeMessagingHosts\{name}"), &file.to_string_lossy())?;
     }
     Ok(file)
 }

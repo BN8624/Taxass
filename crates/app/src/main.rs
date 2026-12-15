@@ -9,6 +9,7 @@ mod employer_names;
 mod ime;
 mod ledger_tab;
 mod paths;
+mod payroll_link;
 mod payroll_tab;
 mod shell;
 mod startup;
@@ -189,9 +190,13 @@ impl eframe::App for Taxass {
 }
 
 fn main() {
-    // 크롬·엣지가 카드매출 확장 프로그램의 연결 도우미로 띄운 경우에는 화면 없이 메시지만 옮긴다.
-    if cardsales::native_host::launched_by_browser() {
-        cardsales::native_host::run();
+    // 크롬·엣지가 확장 프로그램(카드매출 또는 급여)의 연결 도우미로 띄운 경우에는 화면 없이 메시지만 옮긴다.
+    if let Some(id) = cardsales::native_host::caller_extension_id() {
+        if id == payroll_link::EXTENSION_ID {
+            cardsales::native_host::run_with_pipe(payroll_link::pipe_name());
+        } else {
+            cardsales::native_host::run();
+        }
         return;
     }
     // 제로페이 화면이 띄운 작업 프로세스: 제로페이 창을 열고 받기를 진행한다.

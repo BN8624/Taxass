@@ -69,6 +69,14 @@ pub fn payroll_extension_dir() -> PathBuf {
     }
 }
 
+/// 크롬이 급여 확장 프로그램의 연결 도우미로 띄울 실행 파일 복사본과 설명 파일을 두는 폴더.
+pub fn payroll_host_dir() -> PathBuf {
+    match std::env::var_os("LOCALAPPDATA") {
+        Some(local) if cfg!(windows) => PathBuf::from(local).join("Taxass").join("payroll_host"),
+        _ => app_data_dir().join("payroll_host"),
+    }
+}
+
 /// 설정 파일을 읽는다. 파일이 없으면 None. 읽을 수 없으면 오류로 돌려 저장할 때 덮어쓰지 않게 한다.
 pub fn read_settings(path: &Path) -> Result<Option<String>, String> {
     match std::fs::read_to_string(path) {

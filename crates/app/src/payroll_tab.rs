@@ -7,11 +7,14 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText};
 use payroll::{LABELS, Ledger, Sheet, num_opt};
 
 use crate::employer_names::EmployerNames;
+use crate::payroll_link::{self, Event, Link};
 use crate::{paths, style};
 
 /// 결과 엑셀 작성 안내의 (구분, 내용) 줄
@@ -48,10 +51,33 @@ pub struct PayrollTab {
     employers: EmployerNames,
     /// 요약 화면에 보일 결과 엑셀 작성 안내의 줄(확인 사항·확인할 사원). 신고 주기·지급 시기를 바꾸면 다시 만든다.
     guide: Option<((bool, bool), GuideLines)>,
-    /// 위하고에서 받는 확장 프로그램 안내를 펼쳤는지
+    /// 위하고에서 받는 확장 프로그램 설치 안내를 펼쳤는지
     show_extension: bool,
-    /// 확장 프로그램을 풀어 둔 폴더(안내를 처음 펼칠 때 푼다)
-    extension: Option<Result<PathBuf, String>>,
+    /// 위하고 연결: 화면을 처음 그릴 때 연결 도우미를 등록하고 확장 프로그램 파일을 풀고 파이프를 연다.
+    wehago: Option<Wehago>,
+    /// 위하고에서 받기 진행
+    fetch: Fetch,
+}
+
+/// 크롬 확장 프로그램과의 연결 준비 결과
+struct Wehago {
+    link: Arc<Link>,
+    /// 확장 프로그램을 풀어 둔 폴더
+    extension: Result<PathBuf, String>,
+    /// 연결 도우미 등록 실패 이유
+    register_error: Option<String>,
+}
+
+/// 위하고에서 받기 진행 상태와 기록
+#[derive(Default)]
+struct Fetch {
+    /// 받기를 시켰거나 받는 중이면 시작 시각
+    since: Option<Instant>,
+    /// 위하고 탭이 받기를 시작했다고 답했는지
+    started: bool,
+    status: String,
+    /// (줄, 손으로 확인할 줄인지)
+    log: Vec<(String, bool)>,
 }
 
 impl Default for PayrollTab {
@@ -69,7 +95,8 @@ impl Default for PayrollTab {
             employers: EmployerNames::new(paths::payroll_employers_file()),
             guide: None,
             show_extension: false,
-            extension: None,
+            wehago: None,
+            fetch: Fetch::default(),
         }
     }
 }
@@ -298,8 +325,80 @@ impl PayrollTab {
         }
     }
 
+    /// 처음 한 번: 크롬이 Taxass를 급여 연결 도우미로 찾게 등록하고, 확장 프로그램 파일을 풀고, 파이프를 연다.
+    fn wehago(&mut self) -> &Wehago {
+        self.wehago.get_or_insert_with(|| {
+            let dir = paths::payroll_extension_dir();
+            Wehago {
+                link: payroll_link::start(),
+                extension: payroll::extension::write_extension(&dir).map(|()| dir).map_err(|e| e.to_string()),
+                register_error: payroll_link::register().err().map(|e| format!("{e:#}")),
+            }
+        })
+    }
+
+    /// 위하고 탭에 받기를 시킨다.
+    fn start_fetch(&mut self) {
+        let prior = self.deferred_pay();
+        self.fetch = Fetch::default();
+        match self.wehago().link.run(prior) {
+            Ok(()) => {
+                self.fetch.since = Some(Instant::now());
+                self.fetch.status = "위하고 탭에 받기를 부탁하는 중".into();
+            }
+            Err(e) => self.fetch.log.push((e, true)),
+        }
+    }
+
+    /// 확장 프로그램이 알려 온 것을 반영한다. 다 받으면 받은 파일을 바로 넣는다.
+    fn poll_fetch(&mut self) {
+        let Some(w) = &self.wehago else { return };
+        let mut done: Option<Vec<PathBuf>> = None;
+        for e in w.link.take_events() {
+            match e {
+                Event::Started => {
+                    self.fetch.started = true;
+                    self.fetch.status = "받는 중".into();
+                }
+                Event::Refused(m) | Event::Failed(m) => {
+                    self.fetch.since = None;
+                    self.fetch.status.clear();
+                    self.fetch.log.push((m, true));
+                }
+                Event::Status(t) => self.fetch.status = t,
+                Event::Log { text, bad } => self.fetch.log.push((text, bad)),
+                Event::Done { files, .. } => {
+                    self.fetch.since = None;
+                    self.fetch.status.clear();
+                    done = Some(files);
+                }
+            }
+        }
+        // 위하고 탭이 끝내 답하지 않으면(탭이 멈춤 등) 기다림을 푼다.
+        if let Some(at) = self.fetch.since
+            && !self.fetch.started
+            && at.elapsed() > Duration::from_secs(30)
+        {
+            self.fetch.since = None;
+            self.fetch.status.clear();
+            self.fetch.log.push(("위하고 탭이 답하지 않습니다. 탭을 새로 고친 뒤 다시 눌러 주세요.".into(), true));
+        }
+        if let Some(files) = done {
+            if files.is_empty() {
+                self.fetch.log.push(("받은 파일이 없습니다.".into(), true));
+            } else {
+                self.fetch.log.push((format!("받은 파일 {}개를 넣었습니다.", files.len()), false));
+                self.import(files, None);
+            }
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        self.wehago();
+        self.poll_fetch();
+        // 연결 상태와 받기 진행은 작업 스레드가 알리지 않고 바뀌므로 주기적으로 다시 그린다.
+        ctx.request_repaint_after(Duration::from_millis(if self.fetch.since.is_some() { 300 } else { 1000 }));
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !dropped.is_empty() {
             self.import(dropped, None);
@@ -415,20 +514,28 @@ impl PayrollTab {
                     );
                 });
                 ui.add_space(8.0);
-                let pick_all = egui::Button::new(RichText::new("엑셀 파일 선택").strong().color(Color32::WHITE)).fill(style::ACCENT);
-                if ui.add(pick_all).clicked() {
-                    self.pick(None);
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("파일을 한꺼번에 끌어 놓거나 유형별로 나누어 선택하세요.").small().color(style::MUTED));
-                    let label = if self.show_extension { "위하고에서 받기 안내 접기" } else { "위하고에서 받기(확장 프로그램)" };
-                    if ui.small_button(label).clicked() {
-                        self.show_extension = !self.show_extension;
+                ui.horizontal(|ui| {
+                    let pick_all =
+                        egui::Button::new(RichText::new("엑셀 파일 선택").strong().color(Color32::WHITE)).fill(style::ACCENT);
+                    if ui.add(pick_all).clicked() {
+                        self.pick(None);
+                    }
+                    let busy = self.fetch.since.is_some();
+                    let fetch = egui::Button::new(RichText::new("위하고에서 받기").strong().color(Color32::WHITE)).fill(style::ACCENT);
+                    if ui
+                        .add_enabled(!busy, fetch)
+                        .on_hover_text("크롬에 열어 둔 위하고 T 업체 메인화면에서 급여대장 1~12월·일용직·중도퇴사자·사업·기타·퇴직소득을 받아 바로 넣습니다.")
+                        .clicked()
+                    {
+                        self.start_fetch();
+                    }
+                    if busy {
+                        ui.spinner();
+                        ui.label(RichText::new(&self.fetch.status).color(style::ACCENT));
                     }
                 });
-                if self.show_extension {
-                    self.extension_ui(ui);
-                }
+                ui.label(RichText::new("파일을 한꺼번에 끌어 놓거나 유형별로 나누어 선택하세요.").small().color(style::MUTED));
+                self.extension_ui(ui);
                 ui.add_space(8.0);
                 let mut pick: Option<&'static str> = None;
                 let mut remove: Option<String> = None;
@@ -490,19 +597,52 @@ impl PayrollTab {
             });
     }
 
-    /// 위하고 T에서 원천 엑셀을 받는 크롬 확장 프로그램 안내(카드매출 확장과 같이 한 번만 설치).
+    /// 위하고에서 받기: 크롬 확장 프로그램 연결 상태, 받기 기록, 설치 안내(카드매출 확장과 같이 한 번만 설치).
     fn extension_ui(&mut self, ui: &mut egui::Ui) {
-        let extension = self.extension.get_or_insert_with(|| {
-            let dir = paths::payroll_extension_dir();
-            payroll::extension::write_extension(&dir).map(|()| dir).map_err(|e| e.to_string())
+        let w = self.wehago();
+        let (browser, error, register_error) = (w.link.browser(), w.link.error(), w.register_error.clone());
+        let extension = w.extension.clone();
+        ui.horizontal_wrapped(|ui| {
+            if let Some(e) = error.or(register_error) {
+                ui.label(RichText::new(format!("위하고 확장 프로그램 연결 불가: {e}")).color(style::ERROR).small());
+            } else if let Some(b) = browser {
+                ui.label(RichText::new(format!("● 위하고 확장 프로그램 연결됨 ({b})")).color(style::OK).small());
+            } else {
+                ui.label(
+                    RichText::new("● 위하고 확장 프로그램 연결 안 됨").color(Color32::from_rgb(190, 120, 20)).small(),
+                );
+            }
+            let label = if self.show_extension { "설치 방법 접기" } else { "설치 방법" };
+            if ui.small_button(label).clicked() {
+                self.show_extension = !self.show_extension;
+            }
         });
+        if !self.fetch.log.is_empty() {
+            egui::Frame::new()
+                .fill(Color32::WHITE)
+                .stroke(egui::Stroke::new(1.0, style::LINE))
+                .corner_radius(6.0)
+                .inner_margin(8.0)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    egui::ScrollArea::vertical().max_height(160.0).stick_to_bottom(true).show(ui, |ui| {
+                        for (line, bad) in &self.fetch.log {
+                            let text = RichText::new(line).small();
+                            let text = if *bad { text.color(style::ERROR).strong() } else { text.color(style::INK) };
+                            ui.add(egui::Label::new(text).wrap());
+                        }
+                    });
+                });
+        }
+        if !self.show_extension {
+            return;
+        }
         egui::Frame::new().fill(style::ACCENT_SOFT).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("위하고에서 받기").strong());
             let using = [
-                "위하고 T에서 업체·연도를 열고 메인화면 오른쪽 아래 'Taxass 급여 자료 받기'의 '받기'를 누릅니다.",
-                "급여대장 1~12월(구분 2), 일용직, 중도퇴사자, 사업·기타·퇴직소득을 차례로 받아 다운로드\\Taxass 급여자료\\{업체} {연도} 폴더에 모읍니다. 2분쯤 걸리며 그동안 그 탭을 누르지 않습니다.",
-                "끝나면 그 폴더의 파일을 위 '엑셀 파일 선택'으로 한꺼번에 넣습니다. 빨간 '확인 필요'가 있으면 그 자료만 손으로 받습니다.",
+                "크롬에서 위하고 T에 로그인해 받을 업체·연도를 열고 메인화면에 둔 채 '위하고에서 받기'를 누릅니다.",
+                "급여대장 1~12월(구분 2), 일용직, 중도퇴사자, 사업·기타·퇴직소득을 차례로 받아 다운로드\\Taxass 급여자료\\{업체} {연도} 폴더에 모으고 여기에 바로 넣습니다. 2분쯤 걸리며, 받는 동안 크롬 창이 앞으로 나옵니다(창이 뒤에 있으면 위하고 칸에 글자가 들어가지 않음). 끝날 때까지 크롬을 건드리지 않습니다.",
+                "빨간 줄(확인 필요)이 있으면 그 자료만 위하고에서 손으로 받아 넣습니다.",
             ];
             for s in using {
                 ui.add(egui::Label::new(RichText::new(s).small()).wrap());
@@ -513,7 +653,7 @@ impl PayrollTab {
                 "① 크롬 주소창에 chrome://extensions 를 넣습니다.",
                 "② 오른쪽 위 '개발자 모드'를 켭니다.",
                 "③ '압축해제된 확장 프로그램을 로드합니다'를 누르고 아래 폴더를 고릅니다.",
-                "④ 열려 있던 위하고 탭은 새로 고쳐야(F5) '받기' 창이 뜹니다.",
+                "④ 30초쯤 기다리면 위에 '연결됨'이 뜹니다.",
                 "Taxass를 새 버전으로 바꾼 뒤에는 chrome://extensions의 이 확장 프로그램에서 새로고침(↻)을 누릅니다.",
             ];
             for s in steps {
@@ -521,7 +661,6 @@ impl PayrollTab {
             }
             match extension {
                 Ok(dir) => {
-                    let dir = dir.clone();
                     ui.add(egui::Label::new(RichText::new(dir.display().to_string()).monospace().small()).wrap());
                     ui.horizontal(|ui| {
                         if ui.small_button("폴더 열기").clicked() {

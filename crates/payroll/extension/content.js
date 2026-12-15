@@ -1,9 +1,12 @@
 // 위하고 T 업체 메인화면에서 급여 화면들을 대신 조작해 Taxass 급여 집계에 쓸 엑셀 6가지를 받는 내용 스크립트.
+// Taxass 급여 화면의 '위하고에서 받기'가 배경 스크립트를 거쳐 시작시키고, 진행은 이 탭의 작은 창과 Taxass 화면에 함께 보인다.
 (() => {
-  if (window.__taxassPayroll) return;
-  window.__taxassPayroll = true;
-
   const EXT = typeof chrome !== "undefined" && !!(chrome.runtime && chrome.runtime.id);
+  // 같은 탭에 두 번 붙지 않는다. 확장을 다시 불러와 끊긴(답할 수 없는) 예전 것은 새것으로 바꾼다.
+  const prev = window.__taxassPayroll;
+  if (prev && prev()) return;
+  const rt = EXT ? chrome.runtime : null;
+  window.__taxassPayroll = () => !EXT || !!(rt && rt.id);
   const G_WAGE = "근로소득관리 / 연말정산관리";
   const G_RETIRE = "인사관리 / 퇴직소득관리";
   const G_BIZ = "사업소득관리 / 기타(이자 / 배당)소득관리";
@@ -113,8 +116,15 @@
     b.click();
     await settle(n);
   }
+  // 크롬 창이 뒤에 있으면 위하고 칸이 글자를 받지 않으므로, 앞으로 가져와 달라고 배경 스크립트에 부탁한다.
+  async function front() {
+    if (!EXT || document.hasFocus()) return;
+    await chrome.runtime.sendMessage({ type: "focus" }).catch(() => {});
+    await waitFor(() => document.hasFocus(), 2000, 100);
+  }
   // 입력 칸을 눌러 글자를 넣고 엔터를 친다. 글자가 없으면 엔터만(소득자 칸의 '전체').
   async function typeIn(el, text) {
+    await front();
     el.focus();
     el.click();
     await sleep(250);
@@ -129,6 +139,7 @@
   // 돌려주는 값: "ok"(골랐음), "nomatch"(항목은 있는데 맞는 것이 없음), "empty"(목록이 비었음)
   const optionNodes = () => [...document.querySelectorAll("a > div, li")].filter(vis);
   async function choose(control, match) {
+    await front();
     const wrap = control.closest(".LS_saoinput");
     const opener = wrap.querySelector("button") || control;
     const r = opener.getBoundingClientRect();
@@ -210,17 +221,10 @@
 
   // ---------- 파일 받기 ----------
   let waiter = null;
-  if (EXT)
-    chrome.runtime.onMessage.addListener((msg) => {
-      if (msg && msg.type === "downloaded" && waiter) {
-        const w = waiter;
-        waiter = null;
-        w(msg);
-      }
-    });
   // 저장 경로를 배경 스크립트에 먼저 알리고, 내려받기를 일으킨 뒤 다 받을 때까지 기다린다.
   // 확장 없이 시험할 때는 저장된 파일을 알 수 없으므로 경로를 그대로 돌려준다.
   async function download(path, trigger, doneDialog, timeout = 60000) {
+    await front();
     if (!EXT) {
       await trigger();
       if (doneDialog) {
@@ -446,9 +450,11 @@
   ];
 
   const safe = (s) => s.replace(/[\\/:*?"<>|]/g, "_").trim();
+  const MAIN_TITLE = /^메인화면\((\d{4})\)\s*-\s*(.+)$/;
   let running = false;
+  // 받기를 끝내면 손으로 확인할 자료 이름들을 돌려준다.
   async function run(ui) {
-    const m = /^메인화면\((\d{4})\)\s*-\s*(.+)$/.exec(document.title);
+    const m = MAIN_TITLE.exec(document.title);
     if (!m) throw new Error("위하고 업체 메인화면에서 눌러 주세요.");
     running = true;
     mainHref = location.href;
@@ -498,35 +504,36 @@
       running = false;
       ui.status("끝");
     }
+    return todo;
   }
 
-  // ---------- 화면 패널 ----------
+  // ---------- 진행 창(받는 동안 이 탭에 띄운다) ----------
   function makePanel() {
     const box = document.createElement("div");
     box.id = "taxass-payroll";
     box.style.cssText =
       "position:fixed;right:16px;bottom:16px;z-index:2147483647;width:300px;background:#fff;border:1px solid #2656c5;" +
       "border-radius:8px;padding:10px 12px;font:13px 'Malgun Gothic',sans-serif;color:#222;box-shadow:0 2px 10px rgba(0,0,0,.2)";
-    const title = document.createElement("div");
+    const head = document.createElement("div");
+    head.style.cssText = "display:flex;align-items:center;margin-bottom:6px";
+    const title = document.createElement("span");
     title.textContent = "Taxass 급여 자료 받기";
-    title.style.cssText = "font-weight:bold;color:#2656c5;margin-bottom:6px";
-    const info = document.createElement("div");
-    info.textContent = "급여대장 1~12월(구분 2), 일용직, 중도퇴사자, 사업·기타·퇴직소득을 차례로 받습니다.";
-    info.style.cssText = "font-size:12px;color:#555;margin-bottom:6px";
-    const priorLabel = document.createElement("label");
-    priorLabel.style.cssText = "display:block;font-size:12px;margin-bottom:6px;cursor:pointer";
-    const prior = document.createElement("input");
-    prior.type = "checkbox";
-    priorLabel.append(prior, " 익월지급 업체(전년도 12월 안내)");
-    const go = document.createElement("button");
-    go.textContent = "받기";
-    go.style.cssText = "background:#2656c5;color:#fff;border:0;border-radius:4px;padding:5px 16px;cursor:pointer";
+    title.style.cssText = "font-weight:bold;color:#2656c5;flex:1";
     const state = document.createElement("span");
-    state.style.cssText = "margin-left:8px;font-size:12px;color:#2656c5";
+    state.style.cssText = "font-size:12px;color:#2656c5;margin-right:6px";
+    const close = document.createElement("button");
+    close.textContent = "×";
+    close.title = "닫기";
+    close.style.cssText = "border:0;background:none;font-size:16px;cursor:pointer;color:#888;padding:0 2px";
+    close.addEventListener("click", () => {
+      if (!running) box.remove();
+    });
+    head.append(title, state, close);
     const log = document.createElement("div");
-    log.style.cssText = "margin-top:8px;max-height:220px;overflow:auto;font-size:12px;white-space:pre-wrap";
-    box.append(title, info, priorLabel, go, state, log);
-    const ui = {
+    log.style.cssText = "max-height:220px;overflow:auto;font-size:12px;white-space:pre-wrap";
+    box.append(head, log);
+    document.body.append(box);
+    return {
       status: (t) => (state.textContent = t),
       log: (t, bad) => {
         const line = document.createElement("div");
@@ -535,22 +542,7 @@
         log.append(line);
         log.scrollTop = log.scrollHeight;
       },
-      prior: () => prior.checked,
     };
-    go.addEventListener("click", async () => {
-      if (running) return;
-      go.disabled = true;
-      log.textContent = "";
-      try {
-        await run(ui);
-      } catch (e) {
-        ui.log(e.message);
-      } finally {
-        go.disabled = false;
-      }
-    });
-    document.body.append(box);
-    return box;
   }
 
   if (!EXT) {
@@ -558,10 +550,48 @@
     window.__taxassPayrollRun = (ui) => run(ui);
     return;
   }
-  let panel = null;
-  setInterval(() => {
-    const show = running || isMain();
-    if (show && !panel) panel = makePanel();
-    if (panel) panel.style.display = show ? "block" : "none";
-  }, 1000);
+
+  // 받는 동안 진행을 이 탭의 창과 Taxass(배경 스크립트를 거쳐)에 함께 알린다.
+  function start(prior) {
+    const old = document.getElementById("taxass-payroll");
+    if (old) old.remove();
+    const panel = makePanel();
+    const tell = (msg) => chrome.runtime.sendMessage(msg).catch(() => {});
+    const ui = {
+      status: (t) => {
+        panel.status(t);
+        tell({ type: "status", text: t });
+      },
+      log: (t, bad) => {
+        panel.log(t, bad);
+        tell({ type: "log", text: t, bad: !!bad });
+      },
+      prior: () => prior,
+    };
+    run(ui).then(
+      (todo) => tell({ type: "finished", todo }),
+      (e) => {
+        ui.log(`멈춤 - ${e.message}`, true);
+        tell({ type: "finished", todo: ["전체"] });
+      },
+    );
+  }
+
+  chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    if (!msg) return;
+    if (msg.type === "downloaded" && waiter) {
+      const w = waiter;
+      waiter = null;
+      w(msg);
+    } else if (msg.type === "ping") {
+      reply({ ok: true });
+    } else if (msg.type === "run") {
+      if (running) reply({ started: false, error: "이미 받는 중입니다." });
+      else if (!MAIN_TITLE.test(document.title)) reply({ started: false, error: "위하고 탭을 업체 메인화면으로 돌려 둔 뒤 다시 눌러 주세요." });
+      else {
+        reply({ started: true });
+        start(!!msg.prior);
+      }
+    }
+  });
 })();
