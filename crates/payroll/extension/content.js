@@ -378,6 +378,18 @@
       const f = fields();
       return f[0].endsWith("." + mm) && f[1].startsWith("2.") && /^\d{4}\.\d{2}\.\d{2}/.test(f[2] || "");
     };
+    // 급여가 아예 없는 업체: 복사 창 없이 구분 2, 지급일 빈칸, 표 '데이터가 없습니다'로 끝난다(2026-12-16 사용자 화면).
+    const blank = () => {
+      const f = fields();
+      const g = leftGrid();
+      return (f[0] || "").endsWith("." + mm) && (f[1] || "").startsWith("2.") && !/^\d{4}\.\d{2}\.\d{2}/.test(f[2] || "") && !!g && isEmpty(g);
+    };
+    // 덜 불러온 것과 구별하려고 요청이 잠잠해진 뒤 한 번 더 본다.
+    const stillBlank = async () => {
+      if (!blank()) return false;
+      await quiet(1500);
+      return !copyPrompt() && blank();
+    };
     let emptyCount = 0;
     for (let t = 0; t < 3; t++) {
       try {
@@ -415,13 +427,26 @@
           key(at(), "Enter");
         }
         // 구분 2를 넣으면 그 달 표가 뜨거나, 급여가 없으면 복사할지 묻는 창이 뜬다. 먼저 오는 쪽을 본다.
-        const seen = await waitFor(() => (copyPrompt() ? "copy" : ready() ? "ready" : null), 4000, 100);
+        // 급여가 아예 없는 달은 둘 다 오지 않으므로, 요청이 0.8초 잠잠하고 화면이 비었으면 바로 확인으로 넘어간다.
+        let lastCount = apiCount();
+        let lastAt = Date.now();
+        const seen = await waitFor(() => {
+          if (copyPrompt()) return "copy";
+          if (ready()) return "ready";
+          const c = apiCount();
+          if (c !== lastCount) {
+            lastCount = c;
+            lastAt = Date.now();
+          }
+          return c > n && Date.now() - lastAt > 800 && blank() ? "blank" : null;
+        }, 4000, 100);
         if (seen === "copy") {
           await refuseCopy(0);
           return "none";
         }
         await settle(n);
         if (await refuseCopy(0)) return "none";
+        if (seen !== "ready" && (await stillBlank())) return "none";
       }
       await dismiss(0);
       if (!fields()[0]?.endsWith("." + mm)) return null;
@@ -444,6 +469,7 @@
         await quiet();
         return "ok";
       }
+      if (await stillBlank()) return "none";
       return null;
     }
   }
@@ -523,6 +549,8 @@
   }
 
   async function exits(ctx) {
+    // 중도퇴사자는 급여가 있을 때만 필요하다(사용자). 12개월 모두 급여가 없으면 열지 않는다.
+    if (ctx.empty.length === 12) return "급여가 없어 받지 않음";
     await menu(G_WAGE, "연말정산 근로소득원천징수영수증");
     const b = button("중도");
     if (!b) throw new Error("중도 탭을 찾지 못했습니다.");
