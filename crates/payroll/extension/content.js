@@ -1,0 +1,567 @@
+// 위하고 T 업체 메인화면에서 급여 화면들을 대신 조작해 Taxass 급여 집계에 쓸 엑셀 6가지를 받는 내용 스크립트.
+(() => {
+  if (window.__taxassPayroll) return;
+  window.__taxassPayroll = true;
+
+  const EXT = typeof chrome !== "undefined" && !!(chrome.runtime && chrome.runtime.id);
+  const G_WAGE = "근로소득관리 / 연말정산관리";
+  const G_RETIRE = "인사관리 / 퇴직소득관리";
+  const G_BIZ = "사업소득관리 / 기타(이자 / 배당)소득관리";
+  const SEARCH_BAR_BOTTOM = 220;
+
+  // ---------- 화면 다루기 ----------
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!(e && e.offsetParent);
+  const flat = (s) => s.replace(/\s/g, "");
+  const leafText = (t) =>
+    [...document.querySelectorAll("*")].filter(
+      (e) => vis(e) && e.textContent.trim() === t && ![...e.children].some((c) => c.textContent.trim() === t),
+    );
+  const has = (t) =>
+    [...document.querySelectorAll("*")].find(
+      (e) => vis(e) && e.textContent.includes(t) && ![...e.children].some((c) => c.textContent.includes(t)),
+    );
+  // 조건이 맞을 때까지 기다린다(처음 한 번은 바로 본다).
+  async function waitFor(fn, ms = 15000, step = 200) {
+    const end = Date.now() + ms;
+    for (;;) {
+      const v = fn();
+      if (v) return v;
+      if (Date.now() >= end) return null;
+      await sleep(step);
+    }
+  }
+  function key(el, k, extra = {}) {
+    const code = k === "Enter" ? 13 : k.toUpperCase().charCodeAt(0);
+    const name = /^\d$/.test(k) ? "Digit" + k : k.length === 1 ? "Key" + k.toUpperCase() : k;
+    for (const t of ["keydown", "keypress", "keyup"])
+      el.dispatchEvent(new KeyboardEvent(t, { key: k, code: name, keyCode: code, which: code, bubbles: true, cancelable: true, ...extra }));
+  }
+  function mouse(el, x, y, button, types) {
+    const opt = { bubbles: true, cancelable: true, clientX: x, clientY: y, button, buttons: button === 2 ? 2 : 1, view: window };
+    for (const t of types)
+      el.dispatchEvent(t.startsWith("pointer") ? new PointerEvent(t, { ...opt, pointerType: "mouse" }) : new MouseEvent(t, opt));
+  }
+  // 조회 조건 줄의 입력 칸(왼쪽부터)
+  const controls = () =>
+    [...document.querySelectorAll(".LS_saoinput .fakeinput[tabindex], .LS_saoinput .fake_inputbox[tabindex]")]
+      .filter((e) => vis(e) && e.getBoundingClientRect().top < SEARCH_BAR_BOTTOM)
+      .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+  // 조회 조건 줄에 보이는 값(왼쪽부터)
+  const fields = () =>
+    [...document.querySelectorAll(".LS_saoinput .fakeinput")]
+      .filter((e) => vis(e) && e.getBoundingClientRect().top < SEARCH_BAR_BOTTOM)
+      .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left)
+      .map((e) => flat(e.textContent));
+  // 위하고 서버 요청 수. 브라우저의 요청 기록은 250개에서 차므로 기록 대신 관찰자로 센다.
+  let apiSeen = 0;
+  new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) if (e.name.includes("api.wehago.com/smarta")) apiSeen++;
+  }).observe({ type: "resource" });
+  const apiCount = () => apiSeen;
+  // 위하고 서버 요청이 ms 동안 더 끝나지 않을 때까지 기다린다.
+  // 요청은 끝나야 세어지므로 이것만으로 다 불러왔다고 보지 않고, 화면 값으로 한 번 더 확인한다.
+  async function quiet(ms = 700, limit = 30000) {
+    let n = apiCount();
+    let still = 0;
+    const end = Date.now() + limit;
+    while (Date.now() < end && still < ms) {
+      await sleep(100);
+      const m = apiCount();
+      if (m === n) still += 100;
+      else {
+        n = m;
+        still = 0;
+      }
+    }
+    await sleep(300);
+  }
+  // 요청이 시작되기를 기다렸다가 잠잠해질 때까지 기다린다.
+  async function settle(before, ms = 700) {
+    await waitFor(() => apiCount() > before, 5000);
+    await quiet(ms);
+  }
+  // 확장 없이 시험할 때만 쓴다: window.__taxassFault 목록에 이름을 넣으면 그 자리에서 한 번 일부러 어긋난다.
+  function fault(name) {
+    const f = !EXT && window.__taxassFault;
+    if (!Array.isArray(f) || !f.includes(name)) return false;
+    f.splice(f.indexOf(name), 1);
+    return true;
+  }
+  const button = (t) => [...document.querySelectorAll("button")].find((b) => vis(b) && b.textContent.trim() === t);
+  async function dialogOk(text, ms) {
+    const e = await waitFor(() => has(text), ms);
+    if (!e) return false;
+    let box = e;
+    while (box && !(box.querySelectorAll && [...box.querySelectorAll("button")].some((b) => vis(b) && b.textContent.trim() === "확인")))
+      box = box.parentElement;
+    if (!box) return false;
+    [...box.querySelectorAll("button")].find((b) => vis(b) && b.textContent.trim() === "확인").click();
+    await sleep(400);
+    return true;
+  }
+  // 조회조건 누락 창을 닫는다(칸을 채우는 중에 위하고가 저절로 조회할 때 뜬다). 닫은 수를 돌려준다.
+  async function dismiss(ms = 600) {
+    let n = 0;
+    while (await dialogOk("누락된 부분", ms)) n++;
+    return n;
+  }
+  async function query() {
+    const b = button("조회");
+    if (!b) throw new Error("조회 단추를 찾지 못했습니다.");
+    const n = apiCount();
+    b.click();
+    await settle(n);
+  }
+  // 입력 칸을 눌러 글자를 넣고 엔터를 친다. 글자가 없으면 엔터만(소득자 칸의 '전체').
+  async function typeIn(el, text) {
+    el.focus();
+    el.click();
+    await sleep(250);
+    for (const ch of text) {
+      key(document.activeElement, ch);
+      await sleep(80);
+    }
+    key(document.activeElement, "Enter");
+    await sleep(500);
+  }
+  // 목록 상자를 열어 조건에 맞는 항목을 누른다.
+  // 돌려주는 값: "ok"(골랐음), "nomatch"(항목은 있는데 맞는 것이 없음), "empty"(목록이 비었음)
+  const optionNodes = () => [...document.querySelectorAll("a > div, li")].filter(vis);
+  async function choose(control, match) {
+    const wrap = control.closest(".LS_saoinput");
+    const opener = wrap.querySelector("button") || control;
+    const r = opener.getBoundingClientRect();
+    const before = new Set(optionNodes());
+    mouse(opener, r.left + 3, r.top + 3, 0, ["mousedown", "mouseup", "click"]);
+    const bottom = wrap.getBoundingClientRect().bottom - 2;
+    const fresh = () => optionNodes().filter((e) => !before.has(e) && e.getBoundingClientRect().top >= bottom);
+    const item = await waitFor(() => fresh().find((e) => match(flat(e.textContent))), 3000);
+    if (!item) {
+      const any = fresh().length;
+      mouse(opener, r.left + 3, r.top + 3, 0, ["mousedown", "mouseup", "click"]);
+      await sleep(300);
+      return any ? "nomatch" : "empty";
+    }
+    mouse(item, 0, 0, 0, ["mousedown", "mouseup"]);
+    item.click();
+    await sleep(600);
+    return "ok";
+  }
+  const grids = () => [...document.querySelectorAll("canvas")].filter((c) => vis(c) && c.getBoundingClientRect().height > 40);
+  // 제목 글자 바로 아래의 표(제목이 없으면 맨 위 표)
+  function gridBelow(label) {
+    const l = label ? has(label) : null;
+    const top = l ? l.getBoundingClientRect().bottom - 2 : 0;
+    return grids()
+      .filter((c) => c.getBoundingClientRect().top >= top)
+      .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
+  }
+  const leftGrid = () => grids().sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left)[0];
+  function isEmpty(canvas) {
+    const r = canvas.getBoundingClientRect();
+    return leafText("데이터가 없습니다.").some((e) => {
+      const q = e.getBoundingClientRect();
+      return q.left >= r.left - 5 && q.right <= r.right + 5 && q.top >= r.top - 5 && q.bottom <= r.bottom + 5;
+    });
+  }
+  async function pointAt(canvas, dx, dy) {
+    canvas.scrollIntoView({ block: "center" });
+    await sleep(400);
+    const r = canvas.getBoundingClientRect();
+    const x = r.left + (dx ?? Math.min(r.width / 2, 400));
+    const y = Math.min(r.top + dy, r.bottom - 5);
+    const tgt = document.elementFromPoint(x, y);
+    if (!tgt) throw new Error("표 위치를 찾지 못했습니다.");
+    return { tgt, x, y };
+  }
+
+  // ---------- 메뉴 옮겨 다니기 ----------
+  const isMain = () => document.title.startsWith("메인화면");
+  let mainHref = "";
+  async function menu(group, name) {
+    const find = () => [...document.querySelectorAll("a")].find((a) => vis(a) && a.textContent.trim() === name);
+    let a = find();
+    if (!a) {
+      const g = [...document.querySelectorAll("a")].find((x) => vis(x) && x.textContent.trim() === group);
+      if (!g) throw new Error(`메뉴 묶음을 찾지 못했습니다(${group}).`);
+      g.click();
+      a = await waitFor(find, 5000);
+    }
+    if (!a) throw new Error(`메뉴를 찾지 못했습니다(${name}).`);
+    const n = apiCount();
+    a.click();
+    if (!(await waitFor(() => document.title.startsWith(flat(name)), 15000))) throw new Error(`${name} 화면이 열리지 않았습니다.`);
+    await settle(n);
+  }
+  async function goMain() {
+    for (let i = 0; i < 3 && !isMain(); i++) {
+      if (document.activeElement) document.activeElement.blur();
+      history.back();
+      await waitFor(isMain, 4000);
+    }
+    if (!isMain()) {
+      location.href = mainHref;
+      await waitFor(isMain, 10000);
+    }
+    if (!isMain()) throw new Error("메인화면으로 돌아오지 못했습니다.");
+    await sleep(800);
+  }
+
+  // ---------- 파일 받기 ----------
+  let waiter = null;
+  if (EXT)
+    chrome.runtime.onMessage.addListener((msg) => {
+      if (msg && msg.type === "downloaded" && waiter) {
+        const w = waiter;
+        waiter = null;
+        w(msg);
+      }
+    });
+  // 저장 경로를 배경 스크립트에 먼저 알리고, 내려받기를 일으킨 뒤 다 받을 때까지 기다린다.
+  // 확장 없이 시험할 때는 저장된 파일을 알 수 없으므로 경로를 그대로 돌려준다.
+  async function download(path, trigger, doneDialog, timeout = 60000) {
+    if (!EXT) {
+      await trigger();
+      if (doneDialog) {
+        if (!(await dialogOk("엑셀 내려받기가 완료", 30000))) throw new Error("엑셀 받기 완료 창이 뜨지 않았습니다.");
+      } else await sleep(1000);
+      return path;
+    }
+    const done = new Promise((res) => (waiter = res));
+    await chrome.runtime.sendMessage({ type: "expect", path });
+    await trigger();
+    const r = await Promise.race([done, sleep(timeout).then(() => null)]);
+    if (doneDialog) await dialogOk("엑셀 내려받기가 완료", 5000);
+    if (!r) {
+      waiter = null;
+      await chrome.runtime.sendMessage({ type: "forget" });
+      throw new Error("파일 받기를 기다리다 시간이 지났습니다.");
+    }
+    if (r.error) throw new Error(r.error);
+    if (r.size === 0) throw new Error("받은 파일이 비어 있습니다.");
+    return r.file;
+  }
+  // 표에서 우클릭 → 엑셀변환
+  async function exportGrid(canvas, dy, path) {
+    return download(
+      path,
+      async () => {
+        const { tgt, x, y } = await pointAt(canvas, null, dy);
+        mouse(tgt, x, y, 2, ["pointerdown", "mousedown", "pointerup", "mouseup", "contextmenu"]);
+        const td = await waitFor(() => leafText("엑셀변환").find((e) => e.tagName === "TD"), 3000);
+        if (!td) throw new Error("우클릭 메뉴에 엑셀변환이 없습니다.");
+        td.parentElement.click();
+      },
+      true,
+    );
+  }
+  // 기간 칸 두 개를 1~12월로 채운다.
+  async function fullYear(i) {
+    await typeIn(controls()[i], "01");
+    await dismiss();
+    await typeIn(controls()[i + 1], "12");
+    await dismiss();
+    const f = fields();
+    if (!f[i].endsWith(".01") || !f[i + 1].endsWith(".12")) throw new Error("기간을 1~12월로 넣지 못했습니다.");
+  }
+  async function queryOrFail() {
+    await query();
+    if (await dismiss()) throw new Error("조회 조건이 빠졌다고 나옵니다.");
+  }
+  // 자료가 든 표를 찾는다. 비어 보이면 더 기다려 보고, 다시 조회해 본 뒤에야 비었다고 본다.
+  async function filledGrid(find, again = queryOrFail) {
+    for (let t = 0; t < 3; t++) {
+      if (t === 1) await quiet(2000);
+      if (t === 2) {
+        await again();
+        await quiet(2000);
+      }
+      const g = find();
+      if (g && !isEmpty(g) && !fault("grid")) return g;
+    }
+    return null;
+  }
+  const NONE = "자료 없음(다시 조회해도 없음)";
+
+  // ---------- 자료별 순서 ----------
+  // 그 달을 불러와 귀속연월·구분(2. 급여+상여)·지급일 세 칸이 다 찼는지 본다.
+  // 위하고가 가끔 그 달을 덜 불러와 구분이 빈 채로 멈추므로 세 번까지 다시 넣어 본다.
+  // 돌려주는 값: "ok", "none"(세 번 다 구분 목록이 비어 그 달 급여가 없음), "check"(손으로 확인할 것)
+  async function loadMonth(mm) {
+    const ready = () => {
+      const f = fields();
+      return f[0].endsWith("." + mm) && f[1].startsWith("2.") && /^\d{4}\.\d{2}\.\d{2}/.test(f[2] || "");
+    };
+    let result = "check";
+    for (let t = 0; t < 3; t++) {
+      if (!fault(`month:${mm}`)) {
+        const n = apiCount();
+        await typeIn(controls()[0], mm);
+        await settle(n);
+      }
+      await dismiss(0);
+      if (!fields()[0].endsWith("." + mm)) {
+        result = "check";
+        continue;
+      }
+      // 월을 넣으면 위하고가 그 달을 바로 불러온다. 구분이 2가 아닐 때만 바꾸고 다시 조회한다.
+      if (!fields()[1].startsWith("2.")) {
+        const c = await choose(controls()[1], (x) => x.startsWith("2."));
+        if (c !== "ok") {
+          result = c === "empty" ? "none" : "check";
+          continue;
+        }
+        await queryOrFail();
+      }
+      if (await waitFor(ready, 3000)) {
+        await quiet();
+        return "ok";
+      }
+      result = "check";
+    }
+    return result;
+  }
+
+  async function monthly(ctx) {
+    await menu(G_WAGE, "급여자료입력");
+    const got = [];
+    const none = [];
+    const check = [];
+    for (let m = 1; m <= 12; m++) {
+      const mm = String(m).padStart(2, "0");
+      ctx.status(`월별 급여대장 ${m}월`);
+      let ok = false;
+      let empty = false;
+      // 받은 파일 이름 끝의 연월이 그 달과 다르면 그 달을 다시 불러와 한 번 더 받는다.
+      for (let t = 0; t < 2 && !ok; t++) {
+        const st = await loadMonth(mm);
+        if (st === "none") {
+          empty = true;
+          break;
+        }
+        if (st !== "ok") continue;
+        const g = await filledGrid(leftGrid);
+        if (!g) continue;
+        const want = fields()[0].replace(".", "") + ".xlsx";
+        try {
+          const file = await download(`${ctx.folder}/{name}`, async () => key(document.activeElement || document.body, "g", { ctrlKey: true }), false, 30000);
+          ok = !EXT || file.endsWith(want);
+        } catch (e) {
+          ok = false;
+        }
+      }
+      if (ok) got.push(m);
+      else if (empty) none.push(m);
+      else check.push(m);
+    }
+    return (
+      `${got.length}개월 받음` +
+      (none.length ? `, 자료 없음 ${none.join("·")}월(세 번 확인)` : "") +
+      (check.length ? `, 확인 필요 ${check.join("·")}월(손으로 받아 주세요)` : "")
+    );
+  }
+
+  async function daily(ctx) {
+    await menu(G_WAGE, "일용근로소득지급명세");
+    let hint = "일용근로소득지급명세";
+    if (await waitFor(() => has("'2. 일괄'"), 3000)) {
+      // 인사 환경설정이 '일괄'인 업체: 안내 창의 확인은 인사환경설정 화면으로 옮기기만 하므로 바로 돌아 나온다.
+      await dialogOk("'2. 일괄'", 1000);
+      await waitFor(() => document.title.startsWith("인사환경설정"), 8000);
+      await goMain();
+      await menu(G_WAGE, "일용직 급여일괄입력");
+      const tab = leafText("지급명세서(제출집계표)")[0];
+      if (!tab) throw new Error("지급명세서(제출집계표) 탭을 찾지 못했습니다.");
+      const n = apiCount();
+      tab.click();
+      await settle(n);
+      await dismiss();
+      hint = "일용직 급여일괄입력";
+    }
+    if (!fields()[0].startsWith("2.")) {
+      if ((await choose(controls()[0], (t) => t.startsWith("2.") && t.includes("조회"))) !== "ok") throw new Error("구분을 '2. 조회'로 바꾸지 못했습니다.");
+      await dismiss();
+    }
+    await fullYear(1);
+    await queryOrFail();
+    const g = await filledGrid(() => gridBelow("2.소득자 인적사항"));
+    if (!g) return `${NONE}(${hint})`;
+    await exportGrid(g, 60, `${ctx.folder}/${ctx.company}-일용직-${ctx.year}.xlsx`);
+    return `받음(${hint})`;
+  }
+
+  async function exits(ctx) {
+    await menu(G_WAGE, "연말정산 근로소득원천징수영수증");
+    const b = button("중도");
+    if (!b) throw new Error("중도 탭을 찾지 못했습니다.");
+    const open = async () => {
+      const n = apiCount();
+      button("중도").click();
+      await settle(n);
+      await dismiss();
+    };
+    await open();
+    const g = await filledGrid(leftGrid, open);
+    if (!g) return NONE;
+    if (!has("건 선택됨")) {
+      const { tgt, x, y } = await pointAt(g, 14, 12);
+      mouse(tgt, x, y, 0, ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]);
+      await waitFor(() => has("건 선택됨"), 3000);
+    }
+    if (!has("건 선택됨")) throw new Error("사원을 모두 체크하지 못했습니다.");
+    await exportGrid(g, 40, `${ctx.folder}/${ctx.company}-중도퇴사자-${ctx.year}.xlsx`);
+    return "받음";
+  }
+
+  async function incomeList(ctx, name, kind) {
+    await menu(G_BIZ, name);
+    await fullYear(1);
+    await typeIn(controls()[4], "");
+    await dismiss();
+    await queryOrFail();
+    const g = await filledGrid(() => gridBelow(null));
+    if (!g) return NONE;
+    await exportGrid(g, 40, `${ctx.folder}/${ctx.company}-${kind}-${ctx.year}.xlsx`);
+    return "받음";
+  }
+
+  async function retirement(ctx) {
+    await menu(G_RETIRE, "퇴직금정산조회");
+    await fullYear(0);
+    await queryOrFail();
+    const g = await filledGrid(() => gridBelow(null));
+    if (!g) return NONE;
+    await exportGrid(g, 40, `${ctx.folder}/${ctx.company}-퇴직소득-${ctx.year}.xlsx`);
+    return "받음";
+  }
+
+  const STEPS = [
+    ["월별 급여대장", monthly],
+    ["일용직", daily],
+    ["중도퇴사자", exits],
+    ["사업소득", (c) => incomeList(c, "사업소득조회", "사업소득")],
+    ["기타소득", (c) => incomeList(c, "기타소득조회", "기타소득")],
+    ["퇴직소득", retirement],
+  ];
+
+  const safe = (s) => s.replace(/[\\/:*?"<>|]/g, "_").trim();
+  let running = false;
+  async function run(ui) {
+    const m = /^메인화면\((\d{4})\)\s*-\s*(.+)$/.exec(document.title);
+    if (!m) throw new Error("위하고 업체 메인화면에서 눌러 주세요.");
+    running = true;
+    mainHref = location.href;
+    const ctx = { year: m[1], company: safe(m[2]), status: ui.status };
+    ctx.folder = `Taxass 급여자료/${ctx.company} ${ctx.year}`;
+    ui.log(`${m[2].trim()} ${ctx.year}년 자료를 받습니다. 끝날 때까지 이 탭을 누르지 마세요.`);
+    const started = Date.now();
+    const sec = (t) => `${Math.round((Date.now() - t) / 1000)}초`;
+    const todo = [];
+    try {
+      steps: for (const [label, fn] of STEPS) {
+        const t = Date.now();
+        // 실패하면 메인화면으로 돌아가 그 자료만 한 번 더 받는다.
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          ui.status(attempt === 1 ? label : `${label} 다시`);
+          let text;
+          let failed = false;
+          try {
+            if (fault(`step:${label}`)) throw new Error("시험용 실패");
+            text = await fn(ctx);
+          } catch (e) {
+            text = `실패 - ${e.message}`;
+            failed = true;
+          }
+          try {
+            await goMain();
+          } catch (e) {
+            ui.log(`멈춤 - ${e.message}`, true);
+            todo.push(label);
+            break steps;
+          }
+          if (failed && attempt === 1) {
+            ui.log(`${label}: ${text} → 한 번 더 합니다`);
+            continue;
+          }
+          const bad = failed || text.includes("확인 필요");
+          if (bad) todo.push(label);
+          ui.log(`${label}: ${text} (${sec(t)})`, bad);
+          break;
+        }
+      }
+      ui.log(`모두 ${sec(started)} 걸림`);
+      ui.log(todo.length ? `손으로 확인할 것: ${todo.join(", ")}` : "6가지 모두 확인했습니다.", todo.length > 0);
+      ui.log(EXT ? `저장 폴더: 다운로드\\${ctx.folder.replace("/", "\\")}` : "저장 폴더: 다운로드(확장 없이 시험 실행)");
+      if (ui.prior()) ui.log("익월지급: 전년도 12월 급여대장은 위하고에서 전년도 기수로 바꿔 따로 받으세요.");
+    } finally {
+      running = false;
+      ui.status("끝");
+    }
+  }
+
+  // ---------- 화면 패널 ----------
+  function makePanel() {
+    const box = document.createElement("div");
+    box.id = "taxass-payroll";
+    box.style.cssText =
+      "position:fixed;right:16px;bottom:16px;z-index:2147483647;width:300px;background:#fff;border:1px solid #2656c5;" +
+      "border-radius:8px;padding:10px 12px;font:13px 'Malgun Gothic',sans-serif;color:#222;box-shadow:0 2px 10px rgba(0,0,0,.2)";
+    const title = document.createElement("div");
+    title.textContent = "Taxass 급여 자료 받기";
+    title.style.cssText = "font-weight:bold;color:#2656c5;margin-bottom:6px";
+    const info = document.createElement("div");
+    info.textContent = "급여대장 1~12월(구분 2), 일용직, 중도퇴사자, 사업·기타·퇴직소득을 차례로 받습니다.";
+    info.style.cssText = "font-size:12px;color:#555;margin-bottom:6px";
+    const priorLabel = document.createElement("label");
+    priorLabel.style.cssText = "display:block;font-size:12px;margin-bottom:6px;cursor:pointer";
+    const prior = document.createElement("input");
+    prior.type = "checkbox";
+    priorLabel.append(prior, " 익월지급 업체(전년도 12월 안내)");
+    const go = document.createElement("button");
+    go.textContent = "받기";
+    go.style.cssText = "background:#2656c5;color:#fff;border:0;border-radius:4px;padding:5px 16px;cursor:pointer";
+    const state = document.createElement("span");
+    state.style.cssText = "margin-left:8px;font-size:12px;color:#2656c5";
+    const log = document.createElement("div");
+    log.style.cssText = "margin-top:8px;max-height:220px;overflow:auto;font-size:12px;white-space:pre-wrap";
+    box.append(title, info, priorLabel, go, state, log);
+    const ui = {
+      status: (t) => (state.textContent = t),
+      log: (t, bad) => {
+        const line = document.createElement("div");
+        line.textContent = t;
+        if (bad) line.style.cssText = "color:#c0392b;font-weight:bold";
+        log.append(line);
+        log.scrollTop = log.scrollHeight;
+      },
+      prior: () => prior.checked,
+    };
+    go.addEventListener("click", async () => {
+      if (running) return;
+      go.disabled = true;
+      log.textContent = "";
+      try {
+        await run(ui);
+      } catch (e) {
+        ui.log(e.message);
+      } finally {
+        go.disabled = false;
+      }
+    });
+    document.body.append(box);
+    return box;
+  }
+
+  if (!EXT) {
+    // 확장 없이 페이지에 붙여 시험할 때 쓰는 입구
+    window.__taxassPayrollRun = (ui) => run(ui);
+    return;
+  }
+  let panel = null;
+  setInterval(() => {
+    const show = running || isMain();
+    if (show && !panel) panel = makePanel();
+    if (panel) panel.style.display = show ? "block" : "none";
+  }, 1000);
+})();

@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "Taxass 급여 자료 받기",
+  "version": "0.1.0",
+  "description": "위하고 T(Smart A 10) 업체 메인화면에서 급여대장 1~12월·일용직·중도퇴사자·사업·기타·퇴직소득 엑셀을 차례로 받습니다.",
+  "permissions": ["downloads"],
+  "host_permissions": ["https://smarta.wehagot.com/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://smarta.wehagot.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "minimum_chrome_version": "116"
+}
