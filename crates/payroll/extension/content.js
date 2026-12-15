@@ -119,19 +119,31 @@
     b.click();
     await settle(n);
   }
-  // 크롬 창이 뒤에 있으면 위하고 칸이 글자를 받지 않으므로, 앞으로 가져와 달라고 배경 스크립트에 부탁한다.
-  async function front() {
+  // 연결이 끊겼으면 다음 동작 전에 멈춘다.
+  function front() {
     if (stopped) throw new Error(DISCONNECTED);
-    if (!EXT || document.hasFocus()) return;
-    await chrome.runtime.sendMessage({ type: "focus" }).catch(() => {});
-    await waitFor(() => document.hasFocus(), 2000, 100);
+  }
+  // 크롬 창이 뒤에 있으면 element.focus()가 포커스 이벤트를 일으키지 않는다.
+  // 위하고 칸은 포커스 이벤트로 편집 상태가 되므로 그 이벤트를 직접 보낸다.
+  function fakeFocus(e) {
+    if (!e || document.hasFocus()) return;
+    e.dispatchEvent(new FocusEvent("focus", { bubbles: false }));
+    e.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
   }
   // 입력 칸을 눌러 글자를 넣고 엔터를 친다. 글자가 없으면 엔터만(소득자 칸의 '전체').
   async function typeIn(el, text) {
-    await front();
+    front();
+    const prev = document.activeElement;
+    if (!document.hasFocus() && prev && prev !== document.body && prev !== el) {
+      prev.blur();
+      prev.dispatchEvent(new FocusEvent("blur", { bubbles: false }));
+      prev.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    }
     el.focus();
+    fakeFocus(el);
     el.click();
     await sleep(250);
+    if (document.activeElement !== el) fakeFocus(document.activeElement);
     for (const ch of text) {
       key(document.activeElement, ch);
       await sleep(80);
@@ -143,7 +155,7 @@
   // 돌려주는 값: "ok"(골랐음), "nomatch"(항목은 있는데 맞는 것이 없음), "empty"(목록이 비었음)
   const optionNodes = () => [...document.querySelectorAll("a > div, li")].filter(vis);
   async function choose(control, match) {
-    await front();
+    front();
     const wrap = control.closest(".LS_saoinput");
     const opener = wrap.querySelector("button") || control;
     const r = opener.getBoundingClientRect();
@@ -228,7 +240,7 @@
   // 저장 경로를 배경 스크립트에 먼저 알리고, 내려받기를 일으킨 뒤 다 받을 때까지 기다린다.
   // 확장 없이 시험할 때는 저장된 파일을 알 수 없으므로 경로를 그대로 돌려준다.
   async function download(path, trigger, doneDialog, timeout = 60000, suffix = "") {
-    await front();
+    front();
     if (!EXT) {
       await trigger();
       if (doneDialog) {
@@ -276,13 +288,34 @@
     );
   }
   // 기간 칸 두 개를 1~12월로 채운다.
+  // 사용자 방식: 기간 칸에서 엔터만 치면 위하고가 1~12월을 채운다. 채워졌는지 화면 값으로 보고, 안 됐을 때만 숫자를 넣는다.
   async function fullYear(i) {
-    await typeIn(controls()[i], "01");
-    await dismiss();
-    await typeIn(controls()[i + 1], "12");
-    await dismiss();
-    const f = fields();
-    if (!f[i].endsWith(".01") || !f[i + 1].endsWith(".12")) throw new Error("기간을 1~12월로 넣지 못했습니다.");
+    const ok = () => {
+      const f = fields();
+      return (f[i] || "").endsWith(".01") && (f[i + 1] || "").endsWith(".12");
+    };
+    if (ok()) return;
+    for (const j of [i, i + 1]) {
+      if (ok()) break;
+      const c = controls()[j];
+      if (!c) break;
+      await typeIn(c, "");
+      await dismiss();
+    }
+    if (ok()) return;
+    for (const [j, mm] of [
+      [i, "01"],
+      [i + 1, "12"],
+    ]) {
+      const c = controls()[j];
+      if (!c) break;
+      await typeIn(c, mm);
+      await dismiss();
+    }
+    if (!ok()) {
+      const f = fields();
+      throw new Error(`기간을 1~12월로 넣지 못했습니다(${f[i] || "빈칸"} ~ ${f[i + 1] || "빈칸"}).`);
+    }
   }
   async function queryOrFail() {
     await query();
@@ -474,6 +507,7 @@
     const ctx = { year: m[1], company: safe(m[2]), status: ui.status };
     ctx.folder = `Taxass 급여자료/${ctx.company} ${ctx.year}`;
     ui.log(`${m[2].trim()} ${ctx.year}년 자료를 받습니다. 끝날 때까지 이 탭을 누르지 마세요.`);
+    ui.log(`(크롬 창 ${document.hasFocus() ? "앞" : "뒤"} · 화면 ${document.visibilityState === "visible" ? "보임" : "가려짐"})`);
     const started = Date.now();
     const sec = (t) => `${Math.round((Date.now() - t) / 1000)}초`;
     const todo = [];

@@ -69,7 +69,8 @@ async function startRun(msg) {
     return { type: "refused", message };
   }
   const tab = mains[0];
-  await bringToFront(tab);
+  // 창은 앞으로 가져오지 않는다(백그라운드 받기). 탭만 그 창에서 보이는 탭으로 둔다.
+  await chrome.tabs.update(tab.id, { active: true });
   await ensureContent(tab.id);
   if (job) return { type: "refused", message: "이미 받는 중입니다." };
   job = { tabId: tab.id, files: [], request: null };
@@ -84,12 +85,6 @@ async function startRun(msg) {
     return { type: "refused", message: (r && r.error) || "위하고 탭이 답하지 않습니다. 탭을 새로 고친 뒤 다시 눌러 주세요." };
   }
   return { type: "started" };
-}
-
-// 위하고 입력 칸은 크롬 창이 맨 앞에 있어야 글자를 받는다(창이 뒤에 있으면 칸에 커서가 들어가지 않음).
-async function bringToFront(tab) {
-  await chrome.tabs.update(tab.id, { active: true });
-  await chrome.windows.update(tab.windowId, { focused: true });
 }
 
 // 확장을 설치하기 전부터 열려 있던 탭에는 내용 스크립트가 없으므로 넣어 준다.
@@ -128,12 +123,6 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       job.request = null;
     }
     reply({ ok: true });
-  } else if (msg.type === "focus" && sender.tab) {
-    bringToFront(sender.tab).then(
-      () => reply({ ok: true }),
-      () => reply({ ok: false }),
-    );
-    return true;
   } else if (msg.type === "status" || msg.type === "log") {
     send({ type: msg.type, text: msg.text, bad: !!msg.bad });
   } else if (msg.type === "finished") {
