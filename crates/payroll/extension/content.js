@@ -11,6 +11,8 @@
   const G_RETIRE = "인사관리 / 퇴직소득관리";
   const G_BIZ = "사업소득관리 / 기타(이자 / 배당)소득관리";
   const SEARCH_BAR_BOTTOM = 220;
+  let stopped = false;
+  const DISCONNECTED = "Taxass 연결이 끊겼습니다. 연결 후 다시 받아 주세요.";
 
   // ---------- 화면 다루기 ----------
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -28,6 +30,7 @@
   async function waitFor(fn, ms = 15000, step = 200) {
     const end = Date.now() + ms;
     for (;;) {
+      if (stopped) throw new Error(DISCONNECTED);
       const v = fn();
       if (v) return v;
       if (Date.now() >= end) return null;
@@ -118,6 +121,7 @@
   }
   // 크롬 창이 뒤에 있으면 위하고 칸이 글자를 받지 않으므로, 앞으로 가져와 달라고 배경 스크립트에 부탁한다.
   async function front() {
+    if (stopped) throw new Error(DISCONNECTED);
     if (!EXT || document.hasFocus()) return;
     await chrome.runtime.sendMessage({ type: "focus" }).catch(() => {});
     await waitFor(() => document.hasFocus(), 2000, 100);
@@ -223,7 +227,7 @@
   let waiter = null;
   // 저장 경로를 배경 스크립트에 먼저 알리고, 내려받기를 일으킨 뒤 다 받을 때까지 기다린다.
   // 확장 없이 시험할 때는 저장된 파일을 알 수 없으므로 경로를 그대로 돌려준다.
-  async function download(path, trigger, doneDialog, timeout = 60000) {
+  async function download(path, trigger, doneDialog, timeout = 60000, suffix = "") {
     await front();
     if (!EXT) {
       await trigger();
@@ -232,19 +236,30 @@
       } else await sleep(1000);
       return path;
     }
-    const done = new Promise((res) => (waiter = res));
-    await chrome.runtime.sendMessage({ type: "expect", path });
-    await trigger();
-    const r = await Promise.race([done, sleep(timeout).then(() => null)]);
-    if (doneDialog) await dialogOk("엑셀 내려받기가 완료", 5000);
-    if (!r) {
+    const token = crypto.randomUUID();
+    const done = new Promise((resolve) => (waiter = { token, resolve }));
+    let accept = false;
+    let timer;
+    try {
+      const ready = await chrome.runtime.sendMessage({ type: "expect", token, path, suffix });
+      if (!ready?.ok) {
+        stopped = true;
+        throw new Error(DISCONNECTED);
+      }
+      await trigger();
+      const limit = new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeout); });
+      const r = await Promise.race([done, limit]);
+      if (!r) throw new Error("파일 받기를 기다리다 시간이 지났습니다.");
+      if (r.error) throw new Error(r.error);
+      if (!r.file || !(r.size > 0) || !r.file.endsWith(suffix)) throw new Error("받은 파일을 확인하지 못했습니다.");
+      accept = true;
+      return r.file;
+    } finally {
+      clearTimeout(timer);
       waiter = null;
-      await chrome.runtime.sendMessage({ type: "forget" });
-      throw new Error("파일 받기를 기다리다 시간이 지났습니다.");
+      await chrome.runtime.sendMessage({ type: "forget", token, accept });
+      if (doneDialog && !stopped) await dialogOk("엑셀 내려받기가 완료", 5000);
     }
-    if (r.error) throw new Error(r.error);
-    if (r.size === 0) throw new Error("받은 파일이 비어 있습니다.");
-    return r.file;
   }
   // 표에서 우클릭 → 엑셀변환
   async function exportGrid(canvas, dy, path) {
@@ -282,6 +297,7 @@
         await quiet(2000);
       }
       const g = find();
+      if (!g && t === 2) throw new Error("다시 조회해도 결과 표를 찾지 못했습니다.");
       if (g && !isEmpty(g) && !fault("grid")) return g;
     }
     return null;
@@ -297,7 +313,7 @@
       const f = fields();
       return f[0].endsWith("." + mm) && f[1].startsWith("2.") && /^\d{4}\.\d{2}\.\d{2}/.test(f[2] || "");
     };
-    let result = "check";
+    let emptyCount = 0;
     for (let t = 0; t < 3; t++) {
       if (!fault(`month:${mm}`)) {
         const n = apiCount();
@@ -305,15 +321,12 @@
         await settle(n);
       }
       await dismiss(0);
-      if (!fields()[0].endsWith("." + mm)) {
-        result = "check";
-        continue;
-      }
+      if (!fields()[0]?.endsWith("." + mm)) continue;
       // 월을 넣으면 위하고가 그 달을 바로 불러온다. 구분이 2가 아닐 때만 바꾸고 다시 조회한다.
       if (!fields()[1].startsWith("2.")) {
         const c = await choose(controls()[1], (x) => x.startsWith("2."));
         if (c !== "ok") {
-          result = c === "empty" ? "none" : "check";
+          if (c === "empty") emptyCount++;
           continue;
         }
         await queryOrFail();
@@ -322,9 +335,8 @@
         await quiet();
         return "ok";
       }
-      result = "check";
     }
-    return result;
+    return emptyCount === 3 ? "none" : "check";
   }
 
   async function monthly(ctx) {
@@ -341,18 +353,18 @@
       for (let t = 0; t < 2 && !ok; t++) {
         const st = await loadMonth(mm);
         if (st === "none") {
-          empty = true;
+          empty = t === 0;
           break;
         }
         if (st !== "ok") continue;
-        const g = await filledGrid(leftGrid);
-        if (!g) continue;
-        const want = fields()[0].replace(".", "") + ".xlsx";
         try {
-          const file = await download(`${ctx.folder}/{name}`, async () => key(document.activeElement || document.body, "g", { ctrlKey: true }), false, 30000);
-          ok = !EXT || file.endsWith(want);
+          if (!(await filledGrid(leftGrid))) continue;
+          const want = ctx.year + mm + ".xlsx";
+          if (fields()[0] !== ctx.year + "." + mm) continue;
+          await download(`${ctx.folder}/{name}`, async () => key(document.activeElement || document.body, "g", { ctrlKey: true }), false, 30000, want);
+          ok = true;
         } catch (e) {
-          ok = false;
+          if (stopped) throw e;
         }
       }
       if (ok) got.push(m);
@@ -457,6 +469,7 @@
     const m = MAIN_TITLE.exec(document.title);
     if (!m) throw new Error("위하고 업체 메인화면에서 눌러 주세요.");
     running = true;
+    stopped = false;
     mainHref = location.href;
     const ctx = { year: m[1], company: safe(m[2]), status: ui.status };
     ctx.folder = `Taxass 급여자료/${ctx.company} ${ctx.year}`;
@@ -465,7 +478,7 @@
     const sec = (t) => `${Math.round((Date.now() - t) / 1000)}초`;
     const todo = [];
     try {
-      steps: for (const [label, fn] of STEPS) {
+      steps: for (const [index, [label, fn]] of STEPS.entries()) {
         const t = Date.now();
         // 실패하면 메인화면으로 돌아가 그 자료만 한 번 더 받는다.
         for (let attempt = 1; attempt <= 2; attempt++) {
@@ -479,11 +492,12 @@
             text = `실패 - ${e.message}`;
             failed = true;
           }
+          if (stopped) throw new Error(DISCONNECTED);
           try {
             await goMain();
           } catch (e) {
             ui.log(`멈춤 - ${e.message}`, true);
-            todo.push(label);
+            todo.push(...STEPS.slice(index).map(([name]) => name));
             break steps;
           }
           if (failed && attempt === 1) {
@@ -577,12 +591,17 @@
     );
   }
 
+  window.addEventListener("pagehide", () => {
+    if (running) chrome.runtime.sendMessage({ type: "leaving" }).catch(() => {});
+  });
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (!msg) return;
-    if (msg.type === "downloaded" && waiter) {
-      const w = waiter;
-      waiter = null;
-      w(msg);
+    if (msg.type === "stop") {
+      stopped = true;
+      waiter?.resolve({ error: DISCONNECTED });
+      reply({ ok: true });
+    } else if (msg.type === "downloaded" && waiter && waiter.token === msg.token) {
+      waiter.resolve(msg);
     } else if (msg.type === "ping") {
       reply({ ok: true });
     } else if (msg.type === "run") {

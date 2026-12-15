@@ -281,9 +281,6 @@ fn cell(row: &[Value], i: usize) -> &Value {
 
 fn looks_like_detail(row: &[Value], columns: &ColumnMap) -> bool {
     let at = |name: &str| cell(row, col(columns, name).expect("필수 열"));
-    if ["구분", "거래처", "품명"].iter().any(|c| is_aggregate_caption(at(c))) {
-        return false;
-    }
     let (mapping, _) = column_map(row);
     if has_all(&mapping) {
         return false;
@@ -293,6 +290,10 @@ fn looks_like_detail(row: &[Value], columns: &ColumnMap) -> bool {
     }
     if ["매입/매출 유형", "계정코드", "계정과목"].iter().any(|c| !clean_text(at(c)).is_empty()) {
         return true;
+    }
+    // 품명이 '3건'이어도 매입·매출 구분이나 계정이 있으면 상세 거래다.
+    if ["구분", "거래처", "품명"].iter().any(|c| is_aggregate_caption(at(c))) {
+        return false;
     }
     let has_party = ["거래처", "품명"].iter().any(|c| !clean_text(at(c)).is_empty());
     let has_amount = ["공급가액", "부가세", "합계"].iter().any(|c| !clean_text(at(c)).is_empty());
@@ -512,6 +513,18 @@ mod tests {
         assert!(a(s("1,000원")).unwrap_err().contains("값='1,000원'"));
         assert!(a(Value::Empty).unwrap_err().contains("숫자 또는 천 단위"));
         assert!(a(s(" ")).unwrap_err().contains("값은 비어 있습니다"));
+    }
+
+    #[test]
+    fn missing_date_on_a_sale_is_not_a_count_row() {
+        let header = REQUIRED_COLUMNS.map(|name| s(if name == "계정코드" { "Code" } else { name }));
+        let mut grid = SheetGrid {
+            name: "가상".into(),
+            rows: vec![header.to_vec(), vec![s(""), s(""), s("3건")], vec![s(""), s("누 계")]],
+        };
+        assert!(parse_grids(std::slice::from_ref(&grid)).unwrap().is_empty());
+        grid.rows.push(vec![s("매출"), s(""), s("가상상사"), s("3건"), s("100"), s("10"), s("110"), s("11.과세")]);
+        assert!(parse_grids(&[grid]).unwrap_err().contains("전표일자 누락"));
     }
 
     #[test]

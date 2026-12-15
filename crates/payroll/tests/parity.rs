@@ -295,6 +295,36 @@ fn full_with(extra: Vec<payroll::Sheet>) -> payroll::Ledger {
 }
 
 #[test]
+fn matching_never_overrides_conflicting_codes_or_ambiguous_names() {
+    let exits = exit_list(&[&["999", "가상이"], &["", "가상삼"], &["", "동명이인"], &["", "동명이인"]]);
+    let retirement = retirement_list(&[
+        &["근로", "퇴직", "102", "가상이", "", "", "120"],
+        &["근로", "퇴직", "103", "가상삼", "", "", "230"],
+        &["근로", "퇴직", "991", "동명이인", "", "", "340"],
+    ]);
+    let l = full_with(vec![exits, retirement]);
+    let conflict = l.exits.iter().find(|x| x.code == "999").unwrap();
+    assert_eq!(conflict.employee, None);
+    assert_eq!(conflict.retirement, None);
+    assert_eq!(l.retirement_unmatched.len(), 2);
+    let unique = l.exits.iter().find(|x| x.name == "가상삼").unwrap();
+    assert_eq!(unique.month, Some(8));
+    assert_eq!(unique.retirement, Some([230, 0, 0]));
+}
+
+#[test]
+fn one_uncoded_exit_cannot_collect_two_peoples_retirement_pay() {
+    let exits = exit_list(&[&["", "가상동명"]]);
+    let retirement = retirement_list(&[
+        &["근로", "퇴직", "781", "가상동명", "", "", "100"],
+        &["근로", "퇴직", "782", "가상동명", "", "", "200"],
+    ]);
+    let l = full_with(vec![exits, retirement]);
+    assert_eq!(l.exits[0].retirement, None);
+    assert_eq!(l.retirement_unmatched.len(), 2);
+}
+
+#[test]
 fn exit_list_with_month_and_half_totals_and_retirement_pay() {
     // 가짜 자료의 추정 퇴사: 102 5월, 103 8월, 104 12월. 101은 12월까지 다니므로 목록과 다르다.
     let exits = exit_list(&[

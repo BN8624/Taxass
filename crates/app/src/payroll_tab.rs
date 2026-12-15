@@ -57,6 +57,8 @@ pub struct PayrollTab {
     wehago: Option<Wehago>,
     /// 위하고에서 받기 진행
     fetch: Fetch,
+    /// 이번에 받은 묶음에서 직접 확인해야 하는 자료
+    todo: Vec<String>,
 }
 
 /// 크롬 확장 프로그램과의 연결 준비 결과
@@ -97,6 +99,7 @@ impl Default for PayrollTab {
             show_extension: false,
             wehago: None,
             fetch: Fetch::default(),
+            todo: Vec::new(),
         }
     }
 }
@@ -135,14 +138,17 @@ impl PayrollTab {
 
     /// 새로 고른 파일을 지금 자료에 넣는다. 12개월을 한꺼번에 고르면 새로 시작하되, 먼저 넣은
     /// 같은 업체의 바로 앞 연도 12월 급여대장(익월지급용)은 남긴다.
-    fn merge(files: &BTreeMap<String, Sheet>, list: Vec<Sheet>) -> BTreeMap<String, Sheet> {
+    fn merge(files: &BTreeMap<String, Sheet>, list: Vec<Sheet>, download: bool) -> (BTreeMap<String, Sheet>, bool) {
         let batch = Self::current_months(list.iter());
-        let mut next = if batch.len() == 12 && Self::monthly_count(files) > 0 {
+        // 자동 수신은 한 달만 받아도 새 묶음이다. 이전 자료로 빈 달이나 실패한 유형을 채우지 않는다.
+        let replace = download || (batch.len() == 12 && Self::monthly_count(files) > 0);
+        let mut next = if replace {
             let prior = |s: &&Sheet| {
                 s.kind == payroll::MONTHLY
                     && s.month == 12
-                    && s.payroll_year == batch[0].payroll_year - 1
-                    && s.employer == batch[0].employer
+                    && batch
+                        .first()
+                        .is_some_and(|new| s.payroll_year == new.payroll_year - 1 && s.employer == new.employer)
             };
             files.values().filter(prior).map(|s| (s.slot(), s.clone())).collect()
         } else {
@@ -151,46 +157,69 @@ impl PayrollTab {
         for s in list {
             next.insert(s.slot(), s);
         }
-        next
+        (next, replace)
     }
 
     /// 원본 `Import`: 파일을 읽어 자리(월·유형)에 넣고, 12개월이 모이면 집계한다.
     pub fn import(&mut self, paths: Vec<PathBuf>, expected: Option<&str>) {
-        if paths.is_empty() {
-            return;
+        if let Err(e) = self.try_import(&paths, expected, false) {
+            alert(&e);
         }
-        let list = match paths.iter().map(|p| Sheet::read(p)).collect::<Result<Vec<_>, _>>() {
-            Ok(l) => l,
-            Err(e) => return alert(&e),
-        };
+    }
+
+    fn try_import(&mut self, paths: &[PathBuf], expected: Option<&str>, download: bool) -> Result<(), String> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let list = paths.iter().map(|p| Sheet::read(p)).collect::<Result<Vec<_>, _>>()?;
+        // 확장이 붙인 '업체-유형-연도.xlsx'에만 적용한다. 직접 고른 파일은 머리글을 따른다.
+        if download {
+            for sheet in &list {
+                let stem = sheet.path.file_stem().and_then(|v| v.to_str()).unwrap_or_default();
+                if let Some((prefix, year)) = stem.rsplit_once('-')
+                    && year.len() == 4
+                    && year.bytes().all(|b| b.is_ascii_digit())
+                    && let Some((_, kind)) = prefix.rsplit_once('-')
+                    && payroll::TYPES.contains(&kind)
+                    && kind != payroll::MONTHLY
+                    && kind != sheet.kind
+                {
+                    return Err(format!(
+                        "{kind} 파일의 머리글이 {} 자료입니다. 위하고에서 다시 받아 주세요.",
+                        sheet.kind
+                    ));
+                }
+            }
+        }
         if let Some(kind) = expected
             && list.iter().any(|s| s.kind != kind)
         {
-            return alert(&format!("{kind} 원천 파일을 선택하세요."));
+            return Err(format!("{kind} 원천 파일을 선택하세요."));
         }
         let mut slots: Vec<String> = list.iter().map(Sheet::slot).collect();
         slots.sort();
         slots.dedup();
         if slots.len() != list.len() {
-            return alert("같은 월의 급여대장 또는 같은 유형의 집계 파일을 중복 선택했습니다.");
+            return Err("같은 월의 급여대장 또는 같은 유형의 집계 파일을 중복 선택했습니다.".into());
         }
-        let next = Self::merge(&self.files, list);
+        let (next, replace) = Self::merge(&self.files, list, download);
         let result = if Self::monthly_count(&next) == 12 {
             let sources: Vec<Sheet> = next.values().cloned().collect();
-            match Ledger::build(&sources) {
-                Ok(l) => Some(l),
-                Err(e) => return alert(&e),
-            }
+            Some(Ledger::build(&sources)?)
         } else {
             None
         };
+        if replace {
+            self.todo.clear();
+        } else {
+            self.todo.retain(|kind| if kind == payroll::MONTHLY { result.is_none() } else { !slots.contains(kind) });
+        }
         self.files = next;
         self.ledger = result;
         self.fill_employer();
         self.update_status();
-        if self.ledger.is_some() {
-            self.view = View::Summary;
-        }
+        self.view = if self.ledger.is_some() { View::Summary } else { View::Sources };
+        Ok(())
     }
 
     /// 상태 줄: 넣은 파일과 집계 결과에서 만든다(파일을 넣거나 뺄 때마다).
@@ -353,8 +382,11 @@ impl PayrollTab {
     /// 확장 프로그램이 알려 온 것을 반영한다. 다 받으면 받은 파일을 바로 넣는다.
     fn poll_fetch(&mut self) {
         let Some(w) = &self.wehago else { return };
-        let mut done: Option<Vec<PathBuf>> = None;
+        let mut done = None;
         for e in w.link.take_events() {
+            if self.fetch.since.is_none() {
+                break;
+            }
             match e {
                 Event::Started => {
                     self.fetch.started = true;
@@ -367,10 +399,10 @@ impl PayrollTab {
                 }
                 Event::Status(t) => self.fetch.status = t,
                 Event::Log { text, bad } => self.fetch.log.push((text, bad)),
-                Event::Done { files, .. } => {
+                Event::Done { files, todo } => {
                     self.fetch.since = None;
                     self.fetch.status.clear();
-                    done = Some(files);
+                    done = Some((files, todo));
                 }
             }
         }
@@ -383,12 +415,17 @@ impl PayrollTab {
             self.fetch.status.clear();
             self.fetch.log.push(("위하고 탭이 답하지 않습니다. 탭을 새로 고친 뒤 다시 눌러 주세요.".into(), true));
         }
-        if let Some(files) = done {
+        if let Some((files, todo)) = done {
             if files.is_empty() {
-                self.fetch.log.push(("받은 파일이 없습니다.".into(), true));
+                self.fetch.log.push(("받은 파일이 없어 기존 자료를 유지했습니다.".into(), true));
+            } else if let Err(e) = self.try_import(&files, None, true) {
+                self.fetch.log.push((format!("받은 파일을 넣지 못해 기존 자료를 유지했습니다. {e}"), true));
             } else {
+                self.todo = todo;
+                if !self.todo.is_empty() {
+                    self.fetch.log.push((format!("직접 확인할 자료 · {}", self.todo.join(", ")), true));
+                }
                 self.fetch.log.push((format!("받은 파일 {}개를 넣었습니다.", files.len()), false));
-                self.import(files, None);
             }
         }
     }
@@ -414,6 +451,12 @@ impl PayrollTab {
             _ => self.status.clone(),
         };
         ui.label(RichText::new(status).color(style::MUTED));
+        if !self.todo.is_empty() {
+            ui.colored_label(
+                style::ERROR,
+                format!("위하고에서 받지 못한 자료를 확인하세요 · {}", self.todo.join(", ")),
+            );
+        }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.view, View::Sources, RichText::new("원천 파일").strong());
@@ -761,6 +804,66 @@ impl PayrollTab {
 mod tests {
     use super::*;
 
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/fixtures/full").join(name)
+    }
+
+    fn receive(tab: &mut PayrollTab, files: Vec<PathBuf>, todo: &[&str]) {
+        tab.fetch = Fetch { since: Some(Instant::now()), ..Fetch::default() };
+        let done = Event::Done { files, todo: todo.iter().map(|s| s.to_string()).collect() };
+        tab.wehago = Some(Wehago {
+            link: Arc::new(Link::with_events(vec![Event::Started, done])),
+            extension: Ok(PathBuf::new()),
+            register_error: None,
+        });
+        tab.poll_fetch();
+    }
+
+    #[test]
+    fn download_never_fills_gaps_from_previous_run() {
+        let mut tab = PayrollTab::default();
+        let months: Vec<_> = (1..=12).map(|m| fixture(&format!("가상상사-2024{m:02}.xlsx"))).collect();
+        receive(&mut tab, months.clone(), &[]);
+        assert!(tab.ledger.is_some());
+        receive(&mut tab, vec![fixture("일용직급여.xlsx")], &[payroll::MONTHLY]);
+        assert!(tab.ledger.is_none());
+        assert_eq!(tab.files.len(), 1);
+        receive(&mut tab, months.clone(), &[payroll::DAILY]);
+        assert!(!tab.ledger.as_ref().unwrap().has_daily);
+        assert_eq!(tab.todo, [payroll::DAILY]);
+        tab.import(vec![fixture("일용직급여.xlsx")], None);
+        assert!(tab.todo.is_empty());
+        assert!(tab.ledger.as_ref().unwrap().has_daily);
+        receive(&mut tab, months[..11].to_vec(), &[payroll::MONTHLY]);
+        assert!(tab.ledger.is_none());
+        tab.import(vec![months[11].clone()], None);
+        assert!(tab.ledger.is_some());
+        receive(&mut tab, months.clone(), &[payroll::OTHER]);
+        tab.import(months, None);
+        assert!(tab.todo.is_empty());
+    }
+
+    #[test]
+    fn download_checks_type_in_generated_filename_only() {
+        let mut tab = PayrollTab::default();
+        let path = std::env::temp_dir().join(format!("가상-{}-사업소득-2024.xlsx", std::process::id()));
+        std::fs::copy(fixture("일용직급여.xlsx"), &path).unwrap();
+        receive(&mut tab, vec![path.clone()], &[]);
+        let rejected = tab.files.is_empty() && tab.fetch.log.iter().any(|(_, bad)| *bad);
+        tab.import(vec![path.clone()], None);
+        std::fs::remove_file(path).unwrap();
+        assert!(rejected);
+        assert!(tab.files.contains_key(payroll::DAILY));
+    }
+
+    #[test]
+    fn download_read_error_is_not_reported_as_imported() {
+        let mut tab = PayrollTab::default();
+        receive(&mut tab, vec![fixture("missing.xlsx")], &[]);
+        assert!(tab.files.is_empty());
+        assert!(matches!(tab.fetch.log.as_slice(), [(_, true)]));
+    }
+
     fn month(employer: &str, year: i32, month: u32) -> Sheet {
         Sheet {
             path: PathBuf::from(format!("{employer}-{year}{month:02}.xlsx")),
@@ -783,8 +886,8 @@ mod tests {
 
     #[test]
     fn prior_december_added_first_survives_the_twelve_months() {
-        let files = PayrollTab::merge(&BTreeMap::new(), vec![month("가나", 2023, 12)]);
-        let files = PayrollTab::merge(&files, year("가나", 2024));
+        let (files, _) = PayrollTab::merge(&BTreeMap::new(), vec![month("가나", 2023, 12)], false);
+        let (files, _) = PayrollTab::merge(&files, year("가나", 2024), true);
         assert_eq!(files.len(), 13);
         assert!(PayrollTab::has_prior_december(&files));
     }
@@ -793,8 +896,8 @@ mod tests {
     fn reloading_the_twelve_months_keeps_the_prior_december() {
         let mut first = year("가나", 2024);
         first.push(month("가나", 2023, 12));
-        let files = PayrollTab::merge(&BTreeMap::new(), first);
-        let files = PayrollTab::merge(&files, year("가나", 2024));
+        let (files, _) = PayrollTab::merge(&BTreeMap::new(), first, false);
+        let (files, _) = PayrollTab::merge(&files, year("가나", 2024), false);
         assert_eq!(files.len(), 13);
         assert!(PayrollTab::has_prior_december(&files));
     }
@@ -803,14 +906,14 @@ mod tests {
     fn other_employer_or_distant_year_starts_fresh() {
         let mut first = year("가나", 2024);
         first.push(month("가나", 2023, 12));
-        let base = PayrollTab::merge(&BTreeMap::new(), first);
+        let (base, _) = PayrollTab::merge(&BTreeMap::new(), first, false);
         // 다음 해로 넘어가면 같은 업체의 그해 12월이 새 연도의 전년도 12월로 남는다.
-        let next_year = PayrollTab::merge(&base, year("가나", 2025));
+        let (next_year, _) = PayrollTab::merge(&base, year("가나", 2025), false);
         let expected: Vec<_> = std::iter::once((2024, 12)).chain((1..=12).map(|m| (2025, m))).collect();
         assert_eq!(slots(&next_year), expected);
-        let two_years_later = PayrollTab::merge(&base, year("가나", 2026));
+        let (two_years_later, _) = PayrollTab::merge(&base, year("가나", 2026), false);
         assert_eq!(slots(&two_years_later), (1..=12).map(|m| (2026, m)).collect::<Vec<_>>());
-        let other_employer = PayrollTab::merge(&base, year("다라", 2024));
+        let (other_employer, _) = PayrollTab::merge(&base, year("다라", 2024), false);
         assert_eq!(slots(&other_employer), (1..=12).map(|m| (2024, m)).collect::<Vec<_>>());
     }
 }

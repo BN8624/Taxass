@@ -66,7 +66,8 @@ fn num(s: &str) -> i64 {
 
 /// 엑셀 일련번호를 날짜로 바꾼다(1899-12-30 기준, 시각은 버린다).
 pub fn serial_to_date(serial: f64) -> Option<NaiveDate> {
-    if !serial.is_finite() {
+    // 엑셀이 표시할 수 있는 마지막 날짜는 9999-12-31이다.
+    if !(0.0..2_958_466.0).contains(&serial) {
         return None;
     }
     const BASE_MS: f64 = -2_209_161_600_000.0; // Date.UTC(1899, 11, 30)
@@ -90,6 +91,10 @@ fn cell_text(cell: &Cell) -> Option<String> {
 pub fn parse_date(cell: &Cell, order: DateOrder) -> Option<NaiveDate> {
     let raw = match cell {
         Cell::Empty => return None,
+        Cell::Number(v) if v.fract() == 0.0 && (10_000_000.0..100_000_000.0).contains(v) => {
+            let n = *v as i64;
+            return make_valid_date(n / 10000, n / 100 % 100, n % 100);
+        }
         Cell::Number(v) | Cell::Date(v) => return serial_to_date(*v),
         Cell::Text(s) if s.is_empty() => return None,
         other => cell_text(other)?,
@@ -248,6 +253,14 @@ mod tests {
         assert_eq!(pd("2024.13.01"), None);
         // JS Date는 0–99년을 1900년대로 바꾸므로 무효
         assert_eq!(pd("0024.01.05"), None);
+    }
+
+    #[test]
+    fn numeric_yyyymmdd_is_a_calendar_date() {
+        let parse = |n| ymd(parse_date(&Cell::Number(n), DateOrder::Mdy));
+        assert_eq!(parse(20260115.0), some("2026-01-15"));
+        assert_eq!(parse(20260229.0), None);
+        assert_eq!(parse(20240229.0), some("2024-02-29"));
     }
 
     #[test]

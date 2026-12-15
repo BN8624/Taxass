@@ -71,7 +71,11 @@ fn to_cell(d: &Data) -> Cell {
         Data::Empty | Data::Error(_) => Cell::Empty,
         Data::Int(i) => Cell::Number(*i as f64),
         Data::Float(f) => Cell::Number(*f),
-        Data::DateTime(dt) => Cell::Date(dt.as_f64()),
+        // 통합 문서의 기준일(1900·1904)을 반영한 날짜를 공통 일련번호로 바꾼다.
+        Data::DateTime(dt) => {
+            let epoch = chrono::NaiveDate::from_ymd_opt(1899, 12, 30).unwrap();
+            Cell::Date(dt.as_datetime().map_or(f64::NAN, |date| (date.date() - epoch).num_days() as f64))
+        }
         Data::String(s) | Data::DateTimeIso(s) | Data::DurationIso(s) => Cell::Text(s.clone()),
         Data::Bool(b) => Cell::Bool(*b),
     }
@@ -118,6 +122,18 @@ mod tests {
 
     fn t(s: &str) -> Cell {
         Cell::Text(s.into())
+    }
+
+    #[test]
+    fn excel_date_respects_the_workbook_epoch() {
+        use crate::parse::{DateOrder, parse_date};
+        use calamine::{ExcelDateTime, ExcelDateTimeType};
+        // 2024-01-05를 기준일이 다른 두 통합 문서에서 읽는다.
+        for (serial, is_1904) in [(45296.75, false), (43834.75, true)] {
+            let date = ExcelDateTime::new(serial, ExcelDateTimeType::DateTime, is_1904);
+            let cell = to_cell(&Data::DateTime(date));
+            assert_eq!(parse_date(&cell, DateOrder::Mdy).unwrap().to_string(), "2024-01-05");
+        }
     }
 
     #[test]

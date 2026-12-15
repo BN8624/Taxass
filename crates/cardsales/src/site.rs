@@ -1,7 +1,7 @@
 // 여신금융협회 카드매출 사이트(cardsales.or.kr)의 조회·엑셀 요청 주소를 만들고 응답을 해석하는 모듈
 use anyhow::{Context, Result, bail};
 use chrono::NaiveDate;
-use regex::Regex;
+use scraper::{Html, Selector};
 use serde::Deserialize;
 
 use crate::period::DaySummary;
@@ -84,25 +84,42 @@ fn comma(n: i64) -> String {
 
 /// 조회 결과 HTML에서 매입일자별 체크박스 값과 건수(tcnt)·금액(amt)을 읽는다.
 pub fn parse_term_page(html: &str, expected_start: &str) -> Result<Vec<DaySummary>> {
-    if !html.contains("id=\"searchForm\"") {
+    let page = Html::parse_document(html);
+    let selector = |css| Selector::parse(css).expect("static selector");
+    if page.select(&selector("form#searchForm")).next().is_none() {
         bail!("조회 화면이 아닙니다 (로그인이 풀렸을 수 있습니다)");
     }
-    let old_start = Regex::new(r#"id="oldSearchStrDate"\s+value="([^"]*)""#)?;
-    match old_start.captures(html) {
-        Some(c) if &c[1] == expected_start => {}
-        Some(c) => bail!("조회 시작일이 요청({expected_start})과 다릅니다: {}", &c[1]),
-        None => bail!("조회 결과에서 조회 기간을 찾지 못했습니다"),
+    let start = page
+        .select(&selector("#oldSearchStrDate"))
+        .next()
+        .and_then(|e| e.attr("value"))
+        .context("조회 결과에서 조회 기간을 찾지 못했습니다")?;
+    if start != expected_start {
+        bail!("조회 시작일이 요청({expected_start})과 다릅니다: {start}");
     }
-    let chk = Regex::new(r#"name="chkArrBase"[^>]*\bvalue="(\d{8})""#)?;
-    let amt = Regex::new(r#"name="amt"[^>]*\bvalue="(-?\d+)""#)?;
-    let cnt = Regex::new(r#"name="tcnt"[^>]*\bvalue="(\d+)""#)?;
+    let body = page.select(&selector("tbody#tbodyMain")).next().context("조회 결과 표를 찾지 못했습니다")?;
+    let date_col = selector("input[name=chkArrBase]");
+    let amount_col = selector("input[name=amt]");
+    let count_col = selector("input[name=tcnt]");
     let mut out = Vec::new();
-    for row in html.split("id=\"mainHistoryTr\"").skip(1) {
-        let row = row.split("</tr>").next().unwrap_or_default();
-        let date = chk.captures(row).context("조회 결과 행에서 매입일자를 찾지 못했습니다")?[1].to_string();
-        let amount = amt.captures(row).context("조회 결과 행에서 금액을 찾지 못했습니다")?[1].parse()?;
-        let count = cnt.captures(row).context("조회 결과 행에서 건수를 찾지 못했습니다")?[1].parse()?;
-        out.push(DaySummary { date, count, amount });
+    for row in body.select(&selector("tr")) {
+        let value = |col: &Selector| row.select(col).next().and_then(|e| e.attr("value"));
+        let Some(date) = value(&date_col) else {
+            let text = row.text().collect::<String>();
+            if out.is_empty()
+                && matches!(
+                    text.trim().trim_end_matches('.'),
+                    "조회된 내역이 없습니다" | "조회된 데이터가 없습니다" | "조회 결과가 없습니다"
+                )
+            {
+                continue;
+            }
+            bail!("조회 결과 행에서 매입일자를 찾지 못했습니다");
+        };
+        NaiveDate::parse_from_str(date, "%Y%m%d").context("매입일자가 올바르지 않습니다")?;
+        let amount = value(&amount_col).context("조회 결과 행에서 금액을 찾지 못했습니다")?.parse()?;
+        let count = value(&count_col).context("조회 결과 행에서 건수를 찾지 못했습니다")?.parse()?;
+        out.push(DaySummary { date: date.to_owned(), count, amount });
     }
     Ok(out)
 }
@@ -146,6 +163,17 @@ mod tests {
                 DaySummary { date: "20261103".into(), count: 7, amount: -5000 },
             ]
         );
+    }
+
+    #[test]
+    fn handles_html_formatting_without_silently_dropping_days() {
+        let start = "2026-11-01";
+        let html = page(&[("20261101", 410000, 2), ("20261102", 0, 1)], start);
+        let quoted = html.replacen(r#"id="mainHistoryTr""#, "id='mainHistoryTr'", 1);
+        assert_eq!(parse_term_page(&quoted, start).unwrap().len(), 2);
+        let changed = html.replacen("mainHistoryTr", "unknown", 1).replacen("chkArrBase", "unknown", 1);
+        assert!(parse_term_page(&changed, start).is_err());
+        assert!(parse_term_page(&page(&[], start).replace("tbodyMain", "unknown"), start).is_err());
     }
 
     #[test]

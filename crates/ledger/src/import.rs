@@ -322,7 +322,8 @@ fn scan_sections(book: &RawBook, year: i32, magnitude: &mut u64) -> Result<Vec<S
             let date_cell = &row[cols.date];
             let money = |column| won(&row[column]).with_context(at);
             if cell_text(date_cell).trim().is_empty() {
-                if compact(&memo) == "전기이월" {
+                let caption = compact(&memo);
+                if caption == "전기이월" {
                     sections.extend(active.take());
                     active = Some(Section {
                         label: heading.take(),
@@ -334,6 +335,10 @@ fn scan_sections(book: &RawBook, year: i32, magnitude: &mut u64) -> Result<Vec<S
                         }),
                         transactions: vec![],
                     });
+                } else if !matches!(caption.trim_matches(['[', ']']), "계" | "월계" | "누계" | "합계" | "소계" | "총계")
+                    && (money(cols.debit)? != 0 || money(cols.credit)? != 0)
+                {
+                    bail!("{}: 차변·대변 금액이 있지만 거래일이 비어 있습니다.", at());
                 }
                 continue;
             }
@@ -703,6 +708,23 @@ mod tests {
         let report = crate::output::Report::from(input);
         let supplier = report.rows.iter().find(|row| row.vendor.account.key() == "987").unwrap();
         assert_eq!(supplier.balance, 230);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_date_on_last_posting_is_not_a_subtotal() -> Result<()> {
+        let [_, openings] = crate::fixture::books("가상상사")?;
+        let mut ledger = Workbook::new();
+        let sheet = ledger.add_worksheet();
+        sheet.write_string(0, 0, "2026.01.01 ~ 2026.11.30")?;
+        sheet.write_string(1, 6, "계정과목 : [112] 공사미수금")?;
+        sheet.write_row(2, 0, ["날짜", "적요", "코드", "거래처", "차변", "대변", "잔액"])?;
+        sheet.write_row(3, 0, ["11-01", "판매", "000001", "가상상사", "100", "", "100"])?;
+        sheet.write_row(4, 0, ["", "[ 월 계 ]", "", "", "100", "", "100"])?;
+        parse([ledger.save_to_buffer()?, openings.clone()])?;
+        ledger.worksheet_from_index(0)?.write_row(5, 0, ["", "판매", "000001", "가상상사", "200", "", "300"])?;
+        let error = parse([ledger.save_to_buffer()?, openings]).err().unwrap();
+        assert!(error.to_string().contains("6행"));
         Ok(())
     }
 

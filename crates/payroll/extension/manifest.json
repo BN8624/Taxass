@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Taxass 급여 자료 받기",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Taxass 급여 화면의 '위하고에서 받기'를 누르면, 로그인해 둔 위하고 T 업체 메인화면 탭에서 급여대장 1~12월·일용직·중도퇴사자·사업·기타·퇴직소득 엑셀을 차례로 받습니다.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvP06VhQCU6zkbnPtJMx/dI7aweqLY2KSI4kWvpIQqDZId6ZCgoBL7YT2RAI0EhMdr3mTxdKGq09w4VgCTarsnhTrl+RT8H1Xm4fGRzpU9ikvW7vY34D/DH/RPq8LUbkH37GmJMuw7eUVuLIOWWb5S+gS85cwgotsDZoQjWnL0PGP8K4nyWbtpeZWW5LgEuouiqR7PmzRIrW+PNbszKvpnkU3vDsd0sqtZhBq7qog77AG8mccWtgL7J+sJcOIWq8yQAOJjnZ/YXfijq7oJu6CpluXtAsIBJoxgslimmeHdr0g2CVt3ZL6x06OY6OBmB6htDTOTJsGKwpM/Mg1v7cP+QIDAQAB",
   "permissions": [

@@ -122,7 +122,13 @@ fn halves_of(items: &[(usize, u8, Moved)]) -> Halves {
 
 /// 같은 사원코드인지(앞의 0은 보지 않는다)
 fn same_code(a: &str, b: &str) -> bool {
-    a == b || (!a.is_empty() && a.trim_start_matches('0') == b.trim_start_matches('0'))
+    !a.is_empty() && !b.is_empty() && a.trim_start_matches('0') == b.trim_start_matches('0')
+}
+
+/// 코드가 없는 쪽을 성명으로 대조할 때는 후보가 한 명이어야 한다.
+fn unique<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -355,11 +361,11 @@ impl Ledger {
             if code.is_empty() && name.is_empty() {
                 continue;
             }
-            let found = self
-                .employees
-                .iter()
-                .find(|e| !code.is_empty() && same_code(&e.code, &code))
-                .or_else(|| self.employees.iter().find(|e| e.name == name));
+            let found = unique(
+                self.employees
+                    .iter()
+                    .filter(|e| if code.is_empty() { e.name == name } else { same_code(&e.code, &code) }),
+            );
             let month = found
                 .and_then(|e| e.inferred_exit.or_else(|| (1..=12u32).rev().find(|&m| e.months[m as usize].is_some())));
             let employee = found.map(|e| e.code.clone());
@@ -377,20 +383,38 @@ impl Ledger {
         let code_col = s.need(1, "Code")?;
         let name_col = s.need(1, "사원명")?;
         let cols = [s.need(1, "퇴직금")?, s.need(1, "소득세")?, s.need(1, "지방소득세")?];
-        for row in s.rows_after(1) {
+        let rows = s.rows_after(1);
+        // 같은 이름으로 서로 다른 사원코드가 들어오면 성명만으로 금액을 합치지 않는다.
+        let mut codes_by_name: HashMap<&str, HashSet<&str>> = HashMap::new();
+        for &row in &rows {
+            let code = s.at(row, code_col);
+            if !code.is_empty() {
+                codes_by_name.entry(s.at(row, name_col)).or_default().insert(code.trim_start_matches('0'));
+            }
+        }
+        for row in rows {
             let code = s.at(row, code_col).to_string();
             let name = s.at(row, name_col).to_string();
             if code.is_empty() {
                 continue;
             }
             let values = [s.money(row, cols[0], false)?, s.money(row, cols[1], false)?, s.money(row, cols[2], false)?];
-            let found = self
-                .exits
-                .iter_mut()
-                .position(|x| same_code(&x.code, &code))
-                .or_else(|| self.exits.iter().position(|x| !name.is_empty() && x.name == name));
+            let mut codes = self.exits.iter().enumerate().filter(|(_, x)| same_code(&x.code, &code)).peekable();
+            let found = if codes.peek().is_some() {
+                unique(codes)
+            } else if !name.is_empty() && codes_by_name[name.as_str()].len() == 1 {
+                unique(self.exits.iter().enumerate().filter(|(_, x)| x.name == name)).filter(|(_, x)| {
+                    x.code.is_empty()
+                        && match &x.employee {
+                            Some(c) => same_code(c, &code),
+                            None => !self.employees.iter().any(|e| e.name == name),
+                        }
+                })
+            } else {
+                None
+            };
             match found {
-                Some(i) => {
+                Some((i, _)) => {
                     let total = self.exits[i].retirement.get_or_insert([0; 3]);
                     for (t, v) in total.iter_mut().zip(values) {
                         *t += v;

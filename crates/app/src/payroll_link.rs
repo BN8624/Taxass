@@ -6,7 +6,9 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use serde_json::{Value, json};
+#[cfg(any(windows, test))]
+use serde_json::Value;
+use serde_json::json;
 
 /// 확장 프로그램이 찾는 연결 도우미 이름 (crates/payroll/extension/background.js 의 HOST와 같아야 함).
 pub const HOST_NAME: &str = "com.taxass.payroll";
@@ -32,6 +34,7 @@ pub fn register() -> anyhow::Result<PathBuf> {
 
 /// 확장 프로그램이 알려 온 것.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub enum Event {
     /// 위하고 탭이 받기를 시작했다.
     Started,
@@ -48,6 +51,7 @@ pub enum Event {
 }
 
 /// 확장 프로그램이 보낸 한 줄을 읽는다. hello(브라우저 이름)는 따로 돌려준다.
+#[cfg(any(windows, test))]
 fn parse(line: &str) -> Option<Result<Event, String>> {
     let v: Value = serde_json::from_str(line).ok()?;
     let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
@@ -74,6 +78,17 @@ struct State {
     /// 파이프를 열지 못한 이유 (예: Taxass가 이미 하나 더 켜져 있음).
     error: Option<String>,
     next_id: u64,
+    waiting: bool,
+}
+
+#[cfg(any(windows, test))]
+impl State {
+    fn disconnect(&mut self) {
+        self.client = None;
+        if std::mem::take(&mut self.waiting) {
+            self.events.push(Event::Failed("크롬 연결이 끊겨 받기를 중단했습니다. 연결되면 다시 눌러 주세요.".into()));
+        }
+    }
 }
 
 #[derive(Default)]
@@ -106,6 +121,11 @@ pub fn start() -> Arc<Link> {
 }
 
 impl Link {
+    #[cfg(test)]
+    pub fn with_events(events: Vec<Event>) -> Self {
+        Self { state: Mutex::new(State { events, ..State::default() }) }
+    }
+
     /// 붙어 있는 브라우저 이름(없으면 None).
     pub fn browser(&self) -> Option<String> {
         self.state.lock().unwrap().client.as_ref().map(|c| c.1.clone())
@@ -124,7 +144,9 @@ impl Link {
             return Err("크롬 확장 프로그램과 연결되지 않았습니다. 확장 프로그램을 설치했는지, 크롬이 켜져 있는지 확인해 주세요(크롬을 켠 뒤 30초쯤 걸릴 수 있습니다).".into());
         };
         tx.send(json!({"type": "run", "prior": prior, "id": id}).to_string())
-            .map_err(|_| "크롬 연결이 끊겼습니다. 잠시 뒤 다시 눌러 주세요.".to_string())
+            .map_err(|_| "크롬 연결이 끊겼습니다. 잠시 뒤 다시 눌러 주세요.".to_string())?;
+        s.waiting = true;
+        Ok(())
     }
 
     /// 쌓인 소식을 꺼낸다.
@@ -133,6 +155,7 @@ impl Link {
     }
 
     /// 연결 하나: 앱의 요청을 보내고, 받은 줄을 소식으로 쌓는다. 연결이 끊기면 돌아온다.
+    #[cfg(any(windows, test))]
     async fn handle<S>(&self, id: u64, conn: S)
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -141,7 +164,11 @@ impl Link {
         let (r, mut w) = tokio::io::split(conn);
         let mut lines = BufReader::new(r).lines();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-        self.state.lock().unwrap().client = Some((id, "브라우저".into(), tx));
+        {
+            let mut s = self.state.lock().unwrap();
+            s.disconnect();
+            s.client = Some((id, "브라우저".into(), tx));
+        }
         loop {
             tokio::select! {
                 out = rx.recv() => {
@@ -153,21 +180,29 @@ impl Link {
                 line = lines.next_line() => {
                     let Ok(Some(line)) = line else { break };
                     let mut s = self.state.lock().unwrap();
+                    if s.client.as_ref().is_none_or(|c| c.0 != id) {
+                        break;
+                    }
                     match parse(&line) {
-                        Some(Ok(e)) => s.events.push(e),
+                        Some(Ok(e)) if s.waiting => {
+                            if matches!(e, Event::Done { .. } | Event::Refused(_) | Event::Failed(_)) {
+                                s.waiting = false;
+                            }
+                            s.events.push(e);
+                        }
                         Some(Err(browser)) => {
-                            if let Some(c) = s.client.as_mut().filter(|c| c.0 == id) {
+                            if let Some(c) = s.client.as_mut() {
                                 c.1 = browser;
                             }
                         }
-                        None => {}
+                        _ => {}
                     }
                 }
             }
         }
         let mut s = self.state.lock().unwrap();
         if s.client.as_ref().is_some_and(|c| c.0 == id) {
-            s.client = None;
+            s.disconnect();
         }
     }
 }
@@ -237,6 +272,24 @@ mod tests {
         assert_eq!(id, EXTENSION_ID);
         assert_ne!(EXTENSION_ID, cardsales::native_host::EXTENSION_ID);
         assert_ne!(pipe_name(), cardsales::bridge::pipe_name());
+    }
+
+    #[tokio::test]
+    async fn disconnect_after_start_reports_failure() {
+        let link = Arc::new(Link::default());
+        let (app, mut ext) = tokio::io::duplex(4096);
+        let l = link.clone();
+        let task = tokio::spawn(async move { l.handle(1, app).await });
+        while link.browser().is_none() {
+            tokio::task::yield_now().await;
+        }
+        link.run(false).unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut ext).read_line(&mut line).await.unwrap();
+        ext.write_all(b"{\"id\":1,\"type\":\"started\"}\n").await.unwrap();
+        drop(ext);
+        task.await.unwrap();
+        assert!(matches!(link.take_events().as_slice(), [Event::Started, Event::Failed(_)]));
     }
 
     #[tokio::test]

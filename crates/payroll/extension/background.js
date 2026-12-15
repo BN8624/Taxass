@@ -6,12 +6,6 @@ let port = null;
 // 지금 받는 일: 위하고 탭과 받은 파일(전체 경로)
 let job = null;
 
-// 화면이 곧 받을 파일의 저장 경로(다운로드 폴더 기준). 먼저 알린 순서대로 짝짓는다.
-const pending = [];
-// 받는 중인 파일: 다운로드 번호 → 알린 탭
-const active = new Map();
-const FRESH_MS = 60000;
-
 function browserName() {
   const ua = navigator.userAgent;
   if (ua.includes("Edg/")) return "Edge";
@@ -37,6 +31,8 @@ function connect() {
     );
   });
   port.onDisconnect.addListener(() => {
+    if (job) chrome.tabs.sendMessage(job.tabId, { type: "stop" }).catch(() => {});
+    job = null;
     void chrome.runtime.lastError;
     port = null;
   });
@@ -75,6 +71,8 @@ async function startRun(msg) {
   const tab = mains[0];
   await bringToFront(tab);
   await ensureContent(tab.id);
+  if (job) return { type: "refused", message: "이미 받는 중입니다." };
+  job = { tabId: tab.id, files: [], request: null };
   let r = null;
   try {
     r = await chrome.tabs.sendMessage(tab.id, { type: "run", prior: !!msg.prior });
@@ -82,9 +80,9 @@ async function startRun(msg) {
     r = null;
   }
   if (!r || !r.started) {
+    job = null;
     return { type: "refused", message: (r && r.error) || "위하고 탭이 답하지 않습니다. 탭을 새로 고친 뒤 다시 눌러 주세요." };
   }
-  job = { tabId: tab.id, files: [] };
   return { type: "started" };
 }
 
@@ -115,12 +113,20 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // ---------- 위하고 탭(content.js)이 알리는 것 ----------
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const tabId = sender.tab && sender.tab.id;
-  if (msg.type === "expect" && tabId !== undefined) {
-    pending.push({ tabId, path: msg.path, at: Date.now() });
+  if (!job || job.tabId !== tabId) {
+    reply({ ok: false });
+    return;
+  }
+  if (msg.type === "expect") {
+    // 위하고는 한 번에 한 파일만 받는다. 예약은 이번 받기에만 속한다.
+    job.request = { token: msg.token, path: msg.path, suffix: msg.suffix, at: Date.now() };
     reply({ ok: true });
-  } else if (msg.type === "forget" && tabId !== undefined) {
-    // 받기가 일어나지 않은 경로는 버린다(다음 파일이 그 이름을 가져가지 않게).
-    for (let i = pending.length - 1; i >= 0; i--) if (pending[i].tabId === tabId) pending.splice(i, 1);
+  } else if (msg.type === "forget") {
+    const request = job.request;
+    if (request && request.token === msg.token) {
+      if (msg.accept && request.file && !job.files.includes(request.file)) job.files.push(request.file);
+      job.request = null;
+    }
     reply({ ok: true });
   } else if (msg.type === "focus" && sender.tab) {
     bringToFront(sender.tab).then(
@@ -131,44 +137,60 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   } else if (msg.type === "status" || msg.type === "log") {
     send({ type: msg.type, text: msg.text, bad: !!msg.bad });
   } else if (msg.type === "finished") {
-    const files = job && job.tabId === tabId ? job.files : [];
+    const files = job.files;
     job = null;
     send({ type: "done", files, todo: msg.todo || [] });
+  } else if (msg.type === "leaving") {
+    job = null;
+    send({ type: "failed", message: "위하고 화면이 닫히거나 새로고침되었습니다. 다시 받아 주세요." });
   }
 });
 
 // ---------- 받은 파일 이름·위치 ----------
 function fromWehago(item) {
-  const url = item.finalUrl || item.url || "";
-  return url.startsWith("blob:") || url.startsWith("data:") || /wehago/.test(url) || /wehago/.test(item.referrer || "");
+  try {
+    const url = new URL(item.finalUrl || item.url);
+    // blob은 생성한 사이트를 확인한다. data 파일은 출처가 따로 확인될 때만 받는다.
+    if (url.protocol === "blob:") return url.origin === "https://smarta.wehagot.com";
+    if (url.protocol === "data:") return new URL(item.referrer).origin === "https://smarta.wehagot.com";
+    return url.protocol === "https:" && /(^|\.)wehagot?\.com$/.test(url.hostname);
+  } catch {
+    return false;
+  }
 }
 
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
-  while (pending.length && Date.now() - pending[0].at > FRESH_MS) pending.shift();
-  if (!pending.length || !fromWehago(item)) {
+  const request = job?.request;
+  const original = (item.filename || "").split(/[\\/]/).pop();
+  if (!request || request.id !== undefined || Date.now() - request.at > 60000 ||
+      !fromWehago(item) || !/\.xlsx$/i.test(original) || (request.suffix && !original.endsWith(request.suffix))) {
     suggest();
     return;
   }
-  const p = pending.shift();
-  const original = (item.filename || "").split(/[\\/]/).pop();
-  const filename = p.path.replace("{name}", original);
-  active.set(item.id, p.tabId);
-  suggest({ filename, conflictAction: "overwrite" });
+  request.id = item.id;
+  request.filename = request.path.replace("{name}", () => original);
+  suggest({ filename: request.filename, conflictAction: "overwrite" });
 });
 
 chrome.downloads.onChanged.addListener((delta) => {
-  const tabId = active.get(delta.id);
-  if (tabId === undefined || !delta.state) return;
+  const request = job?.request;
+  if (!request || request.id !== delta.id || !delta.state) return;
+  function notify(result) {
+    if (job?.request !== request) return;
+    chrome.tabs.sendMessage(job.tabId, { type: "downloaded", token: request.token, ...result }).catch(() => {});
+  }
   if (delta.state.current === "complete") {
-    active.delete(delta.id);
     chrome.downloads.search({ id: delta.id }, (items) => {
-      const it = items && items[0];
-      const file = it ? it.filename : "";
-      if (file && job && job.tabId === tabId && !job.files.includes(file)) job.files.push(file);
-      chrome.tabs.sendMessage(tabId, { type: "downloaded", file, size: it ? it.fileSize : 0 });
+      const it = items?.[0];
+      const path = it?.filename?.replaceAll("\\", "/");
+      if (!path || (path !== request.filename && !path.endsWith("/" + request.filename)) || !(it.fileSize > 0)) {
+        notify({ error: "받은 파일의 경로나 크기를 확인하지 못했습니다." });
+        return;
+      }
+      request.file = it.filename;
+      notify({ file: it.filename, size: it.fileSize });
     });
   } else if (delta.state.current === "interrupted") {
-    active.delete(delta.id);
-    chrome.tabs.sendMessage(tabId, { type: "downloaded", error: "파일 받기가 중간에 끊겼습니다." });
+    notify({ error: "파일 받기가 중간에 끊겼습니다." });
   }
 });

@@ -6,7 +6,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use calamine::{Data, Reader, open_workbook_auto_from_rs};
+use calamine::{Data, DataType, Reader, open_workbook_auto_from_rs};
+use chrono::NaiveDate;
 use encoding_rs::{EUC_KR, UTF_16BE, UTF_16LE};
 use rust_xlsxwriter::{Color, Format, Workbook, Worksheet};
 use scraper::{Html, Selector};
@@ -26,13 +27,28 @@ fn key(value: &str) -> String {
     value.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
 }
 
+fn date_column(headers: &[String]) -> Option<usize> {
+    // 취소 거래의 원승인일보다 조회 기준인 거래일을 먼저 쓴다.
+    ["거래일", "결제일", "승인일", "이용일"]
+        .iter()
+        .find_map(|prefix| headers.iter().position(|h| matches!(key(h).strip_prefix(prefix), Some("" | "시" | "자"))))
+}
+
+fn transaction_date(cell: &Data) -> Option<NaiveDate> {
+    if matches!(cell, Data::DateTime(_) | Data::DateTimeIso(_)) {
+        return cell.as_date();
+    }
+    let text = label(cell);
+    let day = text.split([' ', 'T']).next()?;
+    ["%Y-%m-%d", "%Y.%m.%d", "%Y/%m/%d", "%Y%m%d"].iter().find_map(|format| NaiveDate::parse_from_str(day, format).ok())
+}
+
 fn recognizable(rows: &[Vec<Data>]) -> Option<usize> {
     rows.iter().take(30).position(|row| {
         let fields: Vec<_> = row.iter().map(|cell| key(&label(cell))).collect();
-        let date = fields.iter().any(|s| ["거래일", "결제일", "승인일", "이용일"].iter().any(|k| s.contains(k)));
         let transaction =
             fields.iter().any(|s| ["금액", "번호", "가맹점", "결제수단", "거래상태"].iter().any(|k| s.contains(k)));
-        date && transaction
+        transaction && date_column(&fields).is_some()
     })
 }
 
@@ -149,21 +165,21 @@ fn read(path: &Path, period: Option<Period>) -> Result<Table> {
             ) && !values.iter().zip(&headers).all(|(value, header)| key(value) == key(header))
         })
         .collect();
+    ensure!(!rows.is_empty(), "다운로드 파일에 결제내역 행이 없습니다. 조회 결과를 확인해 주세요.");
+    let date_col = date_column(&headers).context("거래일 열을 찾지 못했습니다.")?;
     for row in &mut rows {
+        if let Some(period) = period {
+            let date = row.get(date_col).and_then(transaction_date).context("거래일을 읽을 수 없습니다.")?;
+            ensure!((period.from..=period.to).contains(&date), "요청한 기간 밖의 거래가 들어 있습니다.");
+        }
         for (i, value) in row.iter_mut().enumerate() {
             let header = key(&headers[i]);
-            if header.ends_with("금액") || header.ends_with("수수료") || header.ends_with("환급금") {
-                if let Data::String(text) = value
-                    && let Ok(number) = text.replace([',', ' '], "").parse::<f64>()
-                    && number.is_finite()
-                {
-                    *value = Data::Float(number);
-                }
-            } else if let Some(period) = period
-                && ["거래일", "거래일시", "결제일", "결제일시"].contains(&header.as_str())
-                && let Some(date) = label(value).get(..10).and_then(|text| text.parse().ok())
+            if (header.ends_with("금액") || header.ends_with("수수료") || header.ends_with("환급금"))
+                && let Data::String(text) = value
+                && let Ok(number) = text.replace([',', ' '], "").parse::<f64>()
+                && number.is_finite()
             {
-                ensure!((period.from..=period.to).contains(&date), "요청한 기간 밖의 거래가 들어 있습니다.");
+                *value = Data::Float(number);
             }
         }
     }
@@ -308,6 +324,47 @@ mod tests {
         assert_eq!(result[(1, 1)], Data::Float(3100.0));
         assert_eq!(result[(2, 2)], Data::String("000002".into()));
         assert_eq!(book.worksheet_range("조회 범위")?.height(), 5);
+        Ok(())
+    }
+
+    #[test]
+    fn separates_export_columns_and_checks_transaction_dates() -> Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let period = Period::from_months("2026-01", "2026-01")?;
+        for sep in ["\t", ";", ","] {
+            fs::write(file.path(), format!("거래일{sep}결제금액\n2026-01-31{sep}100\n"))?;
+            let table = read(file.path(), Some(period))?;
+            assert_eq!(table.headers, ["거래일", "결제금액"]);
+            assert_eq!(table.rows[0][1], Data::Float(100.0));
+            fs::write(file.path(), format!("거래일{sep}결제금액\n2026-02-01{sep}100\n"))?;
+            assert!(validate_period(file.path(), period).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn checks_approval_and_use_dates() -> Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let period = Period::from_months("2026-01", "2026-01")?;
+        for header in ["승인일", "이용일시", "거래일자", "결제일"] {
+            fs::write(file.path(), format!("{header},결제금액\n2026-01-01,100\n"))?;
+            validate_period(file.path(), period)?;
+            for date in ["2026-02-01", "20260201", "확인불가", ""] {
+                fs::write(file.path(), format!("{header},결제금액\n{date},100\n"))?;
+                assert!(validate_period(file.path(), period).is_err(), "{header} {date}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_missing_transactions_after_filtering() -> Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let period = Period::from_months("2026-01", "2026-01")?;
+        for body in ["", "합계,0", "조회된 내역이 없습니다."] {
+            fs::write(file.path(), format!("거래일,결제금액\n{body}\n"))?;
+            assert!(validate_period(file.path(), period).is_err());
+        }
         Ok(())
     }
 

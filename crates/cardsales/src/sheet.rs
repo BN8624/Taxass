@@ -160,7 +160,15 @@ pub fn write_xlsx(path: &Path, records: &[Record]) -> Result<()> {
         // 승인번호처럼 숫자로 된 글자 칸에 엑셀이 경고 표시를 띄우지 않게 한다.
         ws.ignore_error_range(1, 0, records.len() as u32, 8, IgnoreError::NumberStoredAsText)?;
     }
-    wb.save(path).with_context(|| format!("{} 저장 실패 (엑셀에서 열려 있으면 닫아 주세요)", path.display()))?;
+    let temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    wb.save(temp.path())?;
+    if records.is_empty() {
+        temp.persist_noclobber(path)
+            .context("받은 내역이 없어 기존 파일을 덮어쓰지 않았습니다. 저장 폴더를 확인해 주세요")?;
+    } else {
+        temp.persist(path)
+            .with_context(|| format!("{} 저장 실패 (엑셀에서 열려 있으면 닫아 주세요)", path.display()))?;
+    }
     Ok(())
 }
 
@@ -283,6 +291,19 @@ mod tests {
         assert_eq!(normalize_date(" 2026.11.03 "), "2026-11-03");
         assert_eq!(normalize_date("-"), "-");
         assert_eq!(normalize_date(""), "");
+    }
+
+    #[test]
+    fn empty_export_preserves_previous_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.xlsx");
+        write_xlsx(&path, &[]).unwrap();
+        write_xlsx(&path, &records_from_range(&site_range()).unwrap()).unwrap();
+        let previous = std::fs::read(&path).unwrap();
+        let result = write_xlsx(&path, &[]);
+        let current = std::fs::read(&path).unwrap();
+        assert!(result.is_err());
+        assert_eq!(current, previous);
     }
 
     #[test]
