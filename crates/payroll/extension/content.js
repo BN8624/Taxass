@@ -13,6 +13,13 @@
   const SEARCH_BAR_BOTTOM = 220;
   let stopped = false;
   const DISCONNECTED = "Taxass 연결이 끊겼습니다. 연결 후 다시 받아 주세요.";
+  // 멈춘 이유. 연결이 끊긴 것이 아니라 일부러 멈춘 때(복사 창을 못 닫음)는 그 이유를 그대로 알린다.
+  let stopReason = DISCONNECTED;
+  function halt(reason) {
+    stopped = true;
+    stopReason = reason;
+    throw new Error(reason);
+  }
 
   // ---------- 화면 다루기 ----------
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -30,7 +37,7 @@
   async function waitFor(fn, ms = 15000, step = 200) {
     const end = Date.now() + ms;
     for (;;) {
-      if (stopped) throw new Error(DISCONNECTED);
+      if (stopped) throw new Error(stopReason);
       const v = fn();
       if (v) return v;
       if (Date.now() >= end) return null;
@@ -130,16 +137,10 @@
     let box = e;
     while (box && !(box.querySelectorAll && [...box.querySelectorAll("button")].some(no) && [...box.querySelectorAll("button")].some(yes)))
       box = box.parentElement;
-    if (!box) {
-      stopped = true;
-      throw new Error("자료 복사를 묻는 창을 닫지 못해 멈췄습니다. 위하고에서 직접 '아니오'를 눌러 주세요.");
-    }
+    if (!box) halt("자료 복사를 묻는 창을 닫지 못해 멈췄습니다. 위하고에서 직접 '아니오'를 눌러 주세요.");
     [...box.querySelectorAll("button")].find(no).click();
     await sleep(400);
-    if (copyPrompt()) {
-      stopped = true;
-      throw new Error("자료 복사를 묻는 창이 닫히지 않아 멈췄습니다. 위하고에서 직접 '아니오'를 눌러 주세요.");
-    }
+    if (copyPrompt()) halt("자료 복사를 묻는 창이 닫히지 않아 멈췄습니다. 위하고에서 직접 '아니오'를 눌러 주세요.");
     return true;
   }
   // 조회조건 누락 창을 닫는다(칸을 채우는 중에 위하고가 저절로 조회할 때 뜬다). 닫은 수를 돌려준다.
@@ -157,7 +158,7 @@
   }
   // 연결이 끊겼으면 다음 동작 전에 멈춘다.
   function front() {
-    if (stopped) throw new Error(DISCONNECTED);
+    if (stopped) throw new Error(stopReason);
   }
   // 크롬 창이 뒤에 있으면 element.focus()가 포커스 이벤트를 일으키지 않는다.
   // 위하고 칸은 포커스 이벤트로 편집 상태가 되므로 그 이벤트를 직접 보낸다.
@@ -291,10 +292,7 @@
     let timer;
     try {
       const ready = await chrome.runtime.sendMessage({ type: "expect", token, path, suffix });
-      if (!ready?.ok) {
-        stopped = true;
-        throw new Error(DISCONNECTED);
-      }
+      if (!ready?.ok) halt(DISCONNECTED);
       await trigger();
       const limit = new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeout); });
       const r = await Promise.race([done, limit]);
@@ -620,6 +618,7 @@
     if (!m) throw new Error("위하고 업체 메인화면에서 눌러 주세요.");
     running = true;
     stopped = false;
+    stopReason = DISCONNECTED;
     mainHref = location.href;
     const ctx = { year: m[1], company: safe(m[2]), status: ui.status, empty: [] };
     ctx.folder = `Taxass 급여자료/${ctx.company} ${ctx.year}`;
@@ -646,7 +645,7 @@
             text = `실패 - ${e.message}`;
             failed = true;
           }
-          if (stopped) throw new Error(DISCONNECTED);
+          if (stopped) throw new Error(stopReason);
           try {
             await goMain();
           } catch (e) {
@@ -753,6 +752,7 @@
     if (!msg) return;
     if (msg.type === "stop") {
       stopped = true;
+      stopReason = DISCONNECTED;
       waiter?.resolve({ error: DISCONNECTED });
       reply({ ok: true });
     } else if (msg.type === "downloaded" && waiter && waiter.token === msg.token) {

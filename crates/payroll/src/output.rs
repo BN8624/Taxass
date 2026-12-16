@@ -996,10 +996,19 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
             .collect();
         line("월 열", format!("행의 월이 왼쪽과 다른 묶음 앞에 월 열을 넣었습니다. {}의 월입니다.", parts.join(", ")));
     }
+    // 급여 없는 달로 0을 넣은 달은 급여대장이 없으므로 세지 않고 따로 적는다.
+    let monthly = match ledger.no_pay.len() {
+        0 => "월별 급여대장 12개".to_string(),
+        12 => "월별 급여대장 없음(1~12월 급여 없음)".to_string(),
+        n => {
+            let list: Vec<String> = ledger.no_pay.iter().map(|m| format!("{m}월")).collect();
+            format!("월별 급여대장 {}개(급여 없는 달 {})", 12 - n, list.join("·"))
+        }
+    };
     line(
         "입력 내역",
         format!(
-            "{}년 월별 급여대장 12개{} · 일용직 {} · 사업소득 {} · 기타소득 {}",
+            "{}년 {monthly}{} · 일용직 {} · 사업소득 {} · 기타소득 {}",
             ledger.year,
             if layout.deferred && ledger.has_prior_december() {
                 format!(" + {}년 12월", ledger.year - 1)

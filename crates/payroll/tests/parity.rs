@@ -529,7 +529,7 @@ fn deferred_pay_lays_out_salary_by_attribution_month() {
     assert!(!part(&bytes, "xl/workbook.xml").contains("Print_Titles"));
     let guide = payroll::guide_lines(&l);
     assert!(guide.iter().any(|(k, v)| k == "지급 시기" && v.contains("4행 전년도 12월")), "{guide:?}");
-    assert!(guide.iter().any(|(k, v)| k == "입력 내역" && v.contains("+ 2023년 12월")), "{guide:?}");
+    assert!(guide.iter().any(|(k, v)| k == "입력 내역" && v.contains("월별 급여대장 12개 + 2023년 12월")), "{guide:?}");
 }
 
 #[test]
@@ -788,6 +788,11 @@ fn months_without_pay_are_zero_and_must_not_overlap_the_ledgers() {
     assert_eq!(ledger.net[3], [Some(0), Some(0)]);
     assert!(ledger.notes.iter().any(|n| n.contains("3월은 급여가 없는 달")));
     assert!(payroll::workbook_bytes(&ledger).is_ok());
+    let guide = payroll::guide_lines(&ledger);
+    assert!(
+        guide.iter().any(|(k, v)| k == "입력 내역" && v.starts_with("2024년 월별 급여대장 11개(급여 없는 달 3월) · ")),
+        "{guide:?}"
+    );
 }
 
 #[test]
@@ -806,6 +811,12 @@ fn without_any_payroll_the_year_comes_from_the_downloaded_name() {
     assert_eq!(ledger.annual(3), 0, "급여는 0");
     assert!(ledger.notes.iter().any(|n| n.contains("급여대장이 없는 업체로 보고")));
     assert!(payroll::workbook_bytes(&ledger).is_ok());
+    // 작성 안내도 급여대장이 없었다고 적는다(예전에는 '12개'로 적어 아래 메모와 어긋났다).
+    let guide = payroll::guide_lines(&ledger);
+    assert!(
+        guide.iter().any(|(k, v)| k == "입력 내역" && v.starts_with("2024년 월별 급여대장 없음(1~12월 급여 없음) · ")),
+        "{guide:?}"
+    );
 
     let unnamed = payroll::Sheet::read(&fixtures().join("full/일용직급여.xlsx")).unwrap();
     let err = payroll::Ledger::build_with_no_pay(&[unnamed], &all).unwrap_err();

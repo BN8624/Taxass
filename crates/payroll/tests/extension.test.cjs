@@ -69,7 +69,10 @@ async function browser() {
       try {
         return { result: await refuseCopy(50), clicked, stopped };
       } catch (e) {
-        return { error: e.message, clicked, stopped };
+        // 멈춘 뒤 다음 동작이 알리는 이유(받기 단계가 끝날 때 이 문구로 멈춤을 알린다).
+        let next = "";
+        try { front(); } catch (f) { next = f.message; }
+        return { error: e.message, clicked, stopped, next };
       }
     };
   })();`), env);
@@ -175,6 +178,9 @@ test("복사할지 묻는 창은 예를 누르지 않고 닫으며, 닫을 단�
   assert.match(stuck.error, /멈췄습니다/);
   assert.equal(stuck.clicked.length, 0);
   assert.equal(stuck.stopped, true);
+  // 연결이 끊긴 것이 아니므로 '연결이 끊겼습니다'가 아니라 직접 '아니오'를 누르라고 알린다.
+  assert.match(stuck.next, /복사를 묻는 창.*직접 '아니오'/);
+  assert.doesNotMatch(stuck.next, /연결이 끊겼/);
 });
 
 test("조회 표를 못 찾은 경우와 빈 표를 구분한다", async () => {
