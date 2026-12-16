@@ -1,5 +1,10 @@
-// 위하고 급여 확장의 배경 스크립트: Taxass 급여 화면과 이어져 위하고 메인화면 탭에 받기를 시키고, 받은 엑셀을 업체·연도 폴더에 저장해 앱에 알린다.
-// 로그인·설정은 건드리지 않는다. 앱이 부탁할 때만 위하고 탭을 움직인다.
+// Taxass 도우미의 배경 스크립트(급여 부분): Taxass 급여 화면과 이어져 위하고 메인화면 탭에 받기를 시키고, 받은 엑셀을 업체·연도 폴더에 저장해 앱에 알린다.
+// 로그인·설정은 건드리지 않는다. 앱이 부탁할 때만 위하고 탭을 움직인다. 카드매출 부분은 card.js에 따로 있다.
+try {
+  if (typeof importScripts === "function") importScripts("card.js");
+} catch (e) {
+  console.error("카드매출 부분을 읽지 못했습니다", e);
+}
 const HOST = "com.taxass.payroll";
 const SITE = "https://smarta.wehagot.com/*";
 let port = null;
@@ -36,7 +41,8 @@ function connect() {
     void chrome.runtime.lastError;
     port = null;
   });
-  send({ type: "hello", browser: browserName(), version: chrome.runtime.getManifest().version });
+  // part: 연결 도우미가 이 인사말을 보고 급여 파이프에 붙는다(카드매출 부분과 같은 확장이라 ID로는 못 가린다).
+  send({ type: "hello", part: "payroll", browser: browserName(), version: chrome.runtime.getManifest().version });
 }
 
 function send(msg) {

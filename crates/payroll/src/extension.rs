@@ -1,13 +1,15 @@
-//! 위하고 T에서 원천 엑셀을 받는 크롬 확장 프로그램. 실행 파일에 담아 두었다가 폴더에 풀어
-//! 크롬에 '압축해제된 확장 프로그램'으로 한 번 설치하게 한다(카드매출 확장과 같은 방식).
+//! Taxass 도우미 크롬 확장 프로그램: 급여(위하고 T에서 원천 엑셀 받기)와 카드매출(cardsales.or.kr 탭에서
+//! 요청 대신 보내기)을 함께 맡는다. 실행 파일에 담아 두었다가 폴더에 풀어 크롬에 '압축해제된 확장
+//! 프로그램'으로 한 번 설치하게 한다. 급여 화면과 카드매출 화면이 같은 폴더에 푼다.
 
 use std::path::Path;
 
 /// 확장 프로그램 파일(이름, 내용)
-pub const EXTENSION_FILES: [(&str, &str); 3] = [
+pub const EXTENSION_FILES: [(&str, &str); 4] = [
     ("manifest.json", include_str!("../extension/manifest.json")),
     ("background.js", include_str!("../extension/background.js")),
     ("content.js", include_str!("../extension/content.js")),
+    ("card.js", include_str!("../extension/card.js")),
 ];
 
 /// 확장 프로그램 파일을 `dir`에 푼다. 내용이 같은 파일은 다시 쓰지 않는다.
@@ -34,6 +36,10 @@ mod tests {
             assert!(manifest.contains(&format!("\"{script}\"")), "manifest에 {script}가 없음");
             assert!(EXTENSION_FILES.iter().any(|(n, _)| *n == script), "{script}가 담겨 있지 않음");
         }
+        // 카드매출 부분은 배경 스크립트가 importScripts로 부른다.
+        assert!(EXTENSION_FILES[1].1.contains("importScripts(\"card.js\")"));
+        assert!(EXTENSION_FILES.iter().any(|(n, _)| *n == "card.js"));
+        assert!(manifest.contains("https://www.cardsales.or.kr/*"), "카드매출 사이트 권한");
     }
 
     #[test]

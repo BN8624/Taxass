@@ -474,7 +474,7 @@ impl PayrollTab {
     /// 처음 한 번: 크롬이 Taxass를 급여 연결 도우미로 찾게 등록하고, 확장 프로그램 파일을 풀고, 파이프를 연다.
     fn wehago(&mut self) -> &Wehago {
         self.wehago.get_or_insert_with(|| {
-            let dir = paths::payroll_extension_dir();
+            let dir = paths::extension_dir();
             Wehago {
                 link: payroll_link::start(),
                 extension: payroll::extension::write_extension(&dir).map(|()| dir).map_err(|e| e.to_string()),
@@ -796,7 +796,7 @@ impl PayrollTab {
             });
     }
 
-    /// 위하고에서 받기: 크롬 확장 프로그램 연결 상태, 받기 기록, 설치 안내(카드매출 확장과 같이 한 번만 설치).
+    /// 위하고에서 받기: 크롬 확장 프로그램 연결 상태, 받기 기록, 설치 안내('Taxass 도우미' 하나를 카드매출과 같이 쓴다).
     fn extension_ui(&mut self, ui: &mut egui::Ui) {
         let w = self.wehago();
         let (browser, error, register_error) = (w.link.browser(), w.link.error(), w.register_error.clone());
@@ -847,7 +847,7 @@ impl PayrollTab {
                 ui.add(egui::Label::new(RichText::new(s).small()).wrap());
             }
             ui.add_space(4.0);
-            ui.label(RichText::new("확장 프로그램 설치(한 번만)").strong());
+            ui.label(RichText::new("'Taxass 도우미' 확장 프로그램 설치(한 번만, 카드매출과 같은 확장)").strong());
             let steps = [
                 "① 크롬 주소창에 chrome://extensions 를 넣습니다.",
                 "② 오른쪽 위 '개발자 모드'를 켭니다.",

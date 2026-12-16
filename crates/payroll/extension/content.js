@@ -685,7 +685,7 @@
     const head = document.createElement("div");
     head.style.cssText = "display:flex;align-items:center;margin-bottom:6px";
     const title = document.createElement("span");
-    title.textContent = "Taxass 급여 자료 받기";
+    title.textContent = "Taxass 급여 받기";
     title.style.cssText = "font-weight:bold;color:#2656c5;flex:1";
     const state = document.createElement("span");
     state.style.cssText = "font-size:12px;color:#2656c5;margin-right:6px";

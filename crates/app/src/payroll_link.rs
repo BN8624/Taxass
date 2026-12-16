@@ -22,12 +22,23 @@ pub fn pipe_name() -> String {
     format!(r"\\.\pipe\taxass_payroll_bridge_{user}")
 }
 
+/// 연결 도우미가 붙을 파이프. 'Taxass 도우미'는 급여·카드매출 두 부분이 각자 이어지며 인사말에 부분을 적는다.
+/// 인사말에 부분이 없으면(예전 확장) 띄운 확장의 ID로 가린다: 예전 카드매출 도우미면 카드매출, 아니면 급여.
+pub fn pipe_for(extension_id: &str, first: &[u8]) -> String {
+    match cardsales::native_host::hello_part(first).as_deref() {
+        Some("card") => cardsales::bridge::pipe_name(),
+        Some(_) => pipe_name(),
+        None if extension_id == cardsales::native_host::EXTENSION_ID => cardsales::bridge::pipe_name(),
+        None => pipe_name(),
+    }
+}
+
 /// 이 실행 파일을 크롬·엣지의 급여 연결 도우미로 등록한다 (켤 때마다 다시 써서 실행 파일을 옮겨도 맞춘다).
 pub fn register() -> anyhow::Result<PathBuf> {
     cardsales::native_host::register_host(
         HOST_NAME,
         "Taxass 급여(위하고) 연결 도우미",
-        EXTENSION_ID,
+        &[EXTENSION_ID],
         &crate::paths::payroll_host_dir(),
     )
 }
@@ -283,6 +294,22 @@ mod tests {
         assert_eq!(id, EXTENSION_ID);
         assert_ne!(EXTENSION_ID, cardsales::native_host::EXTENSION_ID);
         assert_ne!(pipe_name(), cardsales::bridge::pipe_name());
+        // 같은 확장의 카드매출 부분은 카드매출 도우미를 찾고, 인사말에 부분을 적는다.
+        let card = include_str!("../../payroll/extension/card.js");
+        assert!(card.contains(&format!("const HOST = \"{}\"", cardsales::native_host::HOST_NAME)));
+        assert!(card.contains(r#"type: "hello", part: "card""#));
+        assert!(js.contains(r#"type: "hello", part: "payroll""#));
+    }
+
+    #[test]
+    fn the_helper_picks_the_pipe_from_the_hello() {
+        let (card, pay) = (cardsales::bridge::pipe_name(), pipe_name());
+        let old_card = cardsales::native_host::EXTENSION_ID;
+        assert_eq!(pipe_for(EXTENSION_ID, br#"{"type":"hello","part":"card","browser":"Chrome"}"#), card);
+        assert_eq!(pipe_for(EXTENSION_ID, br#"{"type":"hello","part":"payroll","browser":"Chrome"}"#), pay);
+        // 예전 확장(부분 없음)은 ID로 가린다.
+        assert_eq!(pipe_for(old_card, br#"{"type":"hello","browser":"Chrome"}"#), card);
+        assert_eq!(pipe_for(EXTENSION_ID, br#"{"type":"hello","browser":"Chrome"}"#), pay);
     }
 
     #[tokio::test]

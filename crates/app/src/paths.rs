@@ -60,9 +60,10 @@ pub fn payroll_employers_file() -> PathBuf {
     settings_file("payroll_employers.json")
 }
 
-/// 위하고 급여 자료 받기 확장 프로그램을 풀어 둘 폴더(크롬에 이 폴더를 설치한다).
+/// 'Taxass 도우미' 확장 프로그램(급여·카드매출)을 풀어 둘 폴더(크롬에 이 폴더를 설치한다).
 /// 설정과 달리 실행 파일이 다시 풀어 쓰는 파일이므로 `%LOCALAPPDATA%\Taxass` 아래에 둔다.
-pub fn payroll_extension_dir() -> PathBuf {
+/// 급여 확장만 있던 때의 폴더 이름을 그대로 써서, 이미 설치한 PC는 새로고침만 하면 된다.
+pub fn extension_dir() -> PathBuf {
     match std::env::var_os("LOCALAPPDATA") {
         Some(local) if cfg!(windows) => PathBuf::from(local).join("Taxass").join("payroll_extension"),
         _ => app_data_dir().join("payroll_extension"),

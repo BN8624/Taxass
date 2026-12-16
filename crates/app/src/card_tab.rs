@@ -123,11 +123,13 @@ impl CardTab {
             }
         };
         // 크롬·엣지가 Taxass를 연결 도우미로 찾을 수 있게 등록한다(실행 파일을 옮겨도 맞도록 켤 때마다).
-        match native_host::register() {
+        match native_host::register(crate::payroll_link::EXTENSION_ID) {
             Ok(f) => self.log.push(format!("크롬·엣지 연결 도우미 등록: {}", f.display())),
             Err(e) => self.log.push(format!("크롬·엣지 연결 도우미 등록 실패: {e:#}")),
         }
-        let extension = native_host::install_extension().map_err(|e| format!("{e:#}"));
+        // 급여와 같은 'Taxass 도우미' 확장을 같은 폴더에 푼다.
+        let dir = crate::paths::extension_dir();
+        let extension = payroll::extension::write_extension(&dir).map(|()| dir).map_err(|e| e.to_string());
         let launchers = Launcher::ALL.into_iter().map(|l| (l, l.find())).collect();
         self.ready = Some(Ready { bridge: bridge::start(), store, settings, extension, launchers });
         // 브라우저에 먼저 로그인해 두고 여는 방식이므로 열자마자 로그인된 계정을 확인한다.
@@ -426,13 +428,14 @@ impl CardTab {
         }
         egui::Frame::new().fill(style::ACCENT_SOFT).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("확장 프로그램 설치(한 번만)").strong());
+            ui.label(RichText::new("'Taxass 도우미' 확장 프로그램 설치(한 번만, 급여와 같은 확장)").strong());
             let steps = [
                 "① 크롬은 주소창에 chrome://extensions, 엣지는 edge://extensions 를 넣습니다.",
                 "② '개발자 모드'를 켭니다(크롬은 오른쪽 위, 엣지는 왼쪽 메뉴).",
                 "③ '압축해제된 확장 프로그램을 로드합니다'(엣지: '압축을 푼 항목 로드')를 누르고 아래 폴더를 고릅니다.",
                 "④ 브라우저를 껐다 켜거나 30초쯤 기다리면 위에 '연결됨'이 뜹니다.",
-                "예전 카드매출 앱에서 이미 설치했다면 다시 설치하지 않아도 됩니다.",
+                "급여 화면에서 이미 설치했다면 확장 목록에서 'Taxass 도우미'의 새로고침(↻)만 누릅니다.",
+                "예전 'Taxass 카드매출 도우미'는 이제 필요 없으니 확장 목록에서 삭제해도 됩니다.",
             ];
             for s in steps {
                 ui.add(egui::Label::new(RichText::new(s).small()).wrap());
