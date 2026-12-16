@@ -342,7 +342,7 @@ pub fn parse_won(text: &str) -> Option<i64> {
     if !frac.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    if !int_part.starts_with(|c: char| c.is_ascii_digit()) && !(int_part.is_empty() && !frac.is_empty()) {
+    if !(int_part.starts_with(|c: char| c.is_ascii_digit()) || int_part.is_empty() && !frac.is_empty()) {
         return None;
     }
     if !int_part.chars().all(|c| c.is_ascii_digit() || c == ',') {

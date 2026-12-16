@@ -1,0 +1,872 @@
+//! 로컬 급여 장부. 원본 엑셀, 주민번호, 브라우저 인증 정보는 저장하지 않는다.
+//! 신고기간은 지급 기준, 화면·엑셀의 행은 귀속 기준이다. 두 기준은 여기에서만 변환한다.
+
+use crate::source::Row;
+use crate::{Halves, Ledger, MONTHLY, Sheet, TYPES};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Status {
+    #[default]
+    Missing,
+    Empty,
+    Data,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Period {
+    #[default]
+    All,
+    First,
+    Second,
+    Month(u8),
+}
+
+impl Period {
+    pub fn label(self) -> String {
+        match self {
+            Self::All => "전체".into(),
+            Self::First => "상반기".into(),
+            Self::Second => "하반기".into(),
+            Self::Month(m) => format!("{m}월"),
+        }
+    }
+
+    fn contains(self, month: usize) -> bool {
+        match self {
+            Self::All => true,
+            Self::First => month <= 6,
+            Self::Second => (7..=12).contains(&month),
+            Self::Month(m) => month == usize::from(m),
+        }
+    }
+}
+
+/// 다음 달이 추가될 때 퇴사 추정과 누적 급여를 재계산할 최소 열만 보관한다.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Salary {
+    rows: BTreeMap<u32, Row>,
+}
+
+impl Salary {
+    fn extract(s: &Sheet) -> Self {
+        let mut columns = vec![s.header(1, "사원코드"), s.header(1, "사원명")];
+        for key in [
+            "지급액계",
+            "소득세",
+            "지방소득세",
+            "식대",
+            "자가운전",
+            "자가운전보조비",
+            "기타비과세",
+            "연말정산소득세",
+            "연말정산지방소득세",
+        ] {
+            columns.push(s.header(2, key));
+        }
+        let mut rows = s.rows.clone();
+        for cells in rows.values_mut() {
+            cells.retain(|(c, _)| *c > 0 && columns.contains(c));
+        }
+        Self { rows }
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Data {
+    ledger: Ledger,
+    // TYPES 순서로 저장한다. 0행은 전년도 이월분이다.
+    status: [[Status; 13]; 6],
+    salary: BTreeMap<usize, Salary>,
+    rows: [[i64; 13]; 3],
+    // 예전 원천 파일도 결과 저장으로 덮어쓰지 않도록 경로를 보존한다.
+    sources: Vec<PathBuf>,
+}
+
+impl Data {
+    fn new(name: &str, year: i32, semiannual: bool, deferred: bool) -> Self {
+        let mut ledger = Ledger::empty();
+        ledger.year = year;
+        ledger.employer = name.into();
+        ledger.semiannual = semiannual;
+        ledger.deferred = semiannual && deferred;
+        Self {
+            ledger,
+            status: [[Status::Missing; 13]; 6],
+            salary: BTreeMap::new(),
+            sources: vec![],
+            rows: [[0; 13]; 3],
+        }
+    }
+
+    fn column_month(&self, kind: usize, m: usize) -> usize {
+        if !self.ledger.semiannual {
+            return m.max(1);
+        }
+        let halves = match kind {
+            0 | 4 | 5 if self.ledger.deferred => Halves::NEXT_MONTH,
+            2 | 3 => self.ledger.paid_later[kind - 2].as_ref().map(|p| p.halves).unwrap_or(Halves::SAME_MONTH),
+            _ => Halves::SAME_MONTH,
+        };
+        match halves.half(m) {
+            1 => 6,
+            2 => 12,
+            _ => 13,
+        }
+    }
+
+    fn rebuild(&mut self, mask: &Mask) -> Result<()> {
+        let l = &mut self.ledger;
+        let mut fresh = Ledger::empty();
+        fresh.year = l.year;
+        let sheet = |m: usize, v: &Salary| Sheet {
+            path: PathBuf::from(format!("{}월 급여대장", if m == 0 { "전년도 12".to_string() } else { m.to_string() })),
+            employer: l.employer.clone(),
+            kind: MONTHLY,
+            month: if m == 0 { 12 } else { m as u32 },
+            payroll_year: l.year - i32::from(m == 0),
+            date1904: false,
+            rows: v.rows.clone(),
+        };
+        let months: Vec<Sheet> = self.salary.range(1..).map(|(&m, v)| sheet(m, v)).collect();
+        let through = (1..=12).rev().find(|&m| self.status[0][m] != Status::Missing).unwrap_or(0);
+        fresh.read_months(&months.iter().collect::<Vec<_>>(), through)?;
+        if let Some(prior) = self.salary.get(&0) {
+            fresh.read_prior_december(&sheet(0, prior))?;
+        }
+        l.no_pay.clear();
+        for m in 0..=12 {
+            if self.status[0][m] == Status::Empty {
+                if m != 0 {
+                    l.no_pay.push(m as u32);
+                }
+                for c in [2, 3, 5, 6, 7, 8, 9, 10, 11, 12] {
+                    fresh.v[m][c] = Some(0);
+                }
+                fresh.net[m] = [Some(0); 2];
+            }
+            if mask[0][m] {
+                l.v[m][2..=12].copy_from_slice(&fresh.v[m][2..=12]);
+                l.net[m] = fresh.net[m];
+            }
+        }
+        // 다음 신고기간의 새 대장이 앞 기간의 퇴사 판정을 바꾸지 않게 한다.
+        let prior: std::collections::HashMap<_, _> = l.employees.iter().map(|e| (&e.code, e.inferred_exit)).collect();
+        for e in &mut fresh.employees {
+            let old = prior.get(&e.code).copied().flatten();
+            if old.into_iter().chain(e.inferred_exit).any(|m| !mask[0][m as usize]) {
+                e.inferred_exit = old;
+            }
+        }
+        l.employees = fresh.employees;
+        l.continuing_meals = fresh.continuing_meals;
+        l.continuing_taxable_pay = fresh.continuing_taxable_pay;
+        l.extra = fresh.extra;
+        l.notes.retain(|s| s.starts_with("일용직") || s.starts_with("사업소득") || s.starts_with("기타소득"));
+        l.notes.extend(fresh.notes);
+        if l.no_pay.len() == 12 {
+            l.notes.push("급여대장이 없는 업체로 보고 1~12월 급여를 0으로 집계했습니다.".into());
+        } else if !l.no_pay.is_empty() {
+            l.notes.push(format!(
+                "{}은 급여가 없는 달로 보고 급여를 0으로 집계했습니다.",
+                l.no_pay.iter().map(|m| format!("{m}월")).collect::<Vec<_>>().join("·")
+            ));
+        }
+        Ok(())
+    }
+
+    /// 연간 파일은 한 번 검산하고 허용한 월만 교체한다. 인적 식별번호는 이 함수 밖에 남지 않는다.
+    fn annual(&mut self, k: usize, sheet: Option<&Sheet>, scope: &Scope) -> Result<()> {
+        let mut fresh = Ledger::empty();
+        fresh.year = self.ledger.year;
+        let counts = match sheet {
+            Some(s) if k == 1 => fresh.daily(s)?,
+            Some(s) => fresh.income(s, k == 3)?,
+            None => [0; 13],
+        };
+        if k >= 2 {
+            let old = &self.ledger.paid_later[k - 2];
+            let new = &fresh.paid_later[k - 2];
+            let boundary = |d: &Option<crate::PaidLater>| d.as_ref().map_or(Halves::SAME_MONTH, |v| v.halves);
+            if sheet.is_some() && boundary(old) != boundary(new) && scope.locked.iter().any(|x| *x) {
+                return Err(format!(
+                    "{}의 지급 반기 경계가 마감 당시와 다릅니다. 원천의 지급일을 확인하세요.",
+                    TYPES[k]
+                ));
+            }
+            if sheet.is_some() {
+                self.ledger.paid_later[k - 2] = new.clone();
+            }
+        }
+        let mask = scope.mask(self);
+        let c = 13 + 4 * (k - 1);
+        for m in 0..=12 {
+            if !mask[k][m] || (k == 1 && m == 0) {
+                continue;
+            }
+            self.rows[k - 1][m] = counts[m];
+            self.status[k][m] = if fresh.v[m][c].unwrap_or_default() > 0 { Status::Data } else { Status::Empty };
+            for j in c..c + 4 {
+                self.ledger.v[m][j] = fresh.v[m][j].or_else(|| (m != 0).then_some(0));
+            }
+        }
+        let l = &mut self.ledger;
+        l.notes.retain(|n| !n.starts_with(TYPES[k]));
+        l.notes.extend(fresh.notes);
+        let n = self.rows[k - 1].iter().sum();
+        let partial = mask[k][1..].contains(&false);
+        match k {
+            1 => {
+                l.has_daily = true;
+                l.day_records = if partial { n } else { fresh.day_records };
+            }
+            2 => {
+                l.has_business = true;
+                l.biz_records = if partial { n } else { fresh.biz_records };
+            }
+            _ => {
+                l.has_other = true;
+                l.other_records = if partial { n } else { fresh.other_records };
+            }
+        }
+        Ok(())
+    }
+
+    fn leavers(&mut self, mask: &Mask, inputs: &[Option<&Sheet>; 6], touched: &[bool; 6]) -> Result<()> {
+        let l = &mut self.ledger;
+        let mut fresh = Ledger::empty();
+        fresh.employees = l.employees.clone();
+        if let Some(s) = inputs[4] {
+            fresh.read_exits(s)?;
+        } else if !touched[4] {
+            fresh.exits = l.exits.clone();
+        }
+        if fresh.exits.iter().any(|e| e.month.is_none()) {
+            return Err("중도퇴사자를 급여대장 귀속월에 연결할 수 없습니다. 급여대장을 먼저 채우세요.".into());
+        }
+        for e in &mut fresh.exits {
+            e.retirement = if touched[5] {
+                None
+            } else {
+                l.exits
+                    .iter()
+                    .find(|old| old.code == e.code && old.name == e.name && old.month == e.month)
+                    .and_then(|old| old.retirement)
+            };
+        }
+        if let Some(s) = inputs[5] {
+            fresh.read_retirement(s)?;
+            if !fresh.retirement_unmatched.is_empty() {
+                return Err("퇴직소득을 연결할 중도퇴사자와 급여대장을 먼저 등록하세요.".into());
+            }
+        }
+        let eligible = |e: &crate::Exit| e.month.is_some_and(|m| mask[4][m as usize]);
+        if touched[4]
+            && !touched[5]
+            && l.exits.iter().filter(|e| eligible(e) && e.retirement.is_some()).any(|old| !fresh.exits.contains(old))
+        {
+            return Err("이미 연결된 퇴직소득이 있습니다. 중도퇴사자와 퇴직소득을 함께 갱신하세요.".into());
+        }
+        l.exits.retain(|e| !eligible(e));
+        l.exits.extend(fresh.exits.into_iter().filter(eligible));
+        l.exits.sort_by_key(|e| e.month);
+        let mut unique = HashSet::new();
+        if l.exits.iter().filter_map(|e| e.employee.as_ref()).any(|id| !unique.insert(id)) {
+            return Err("같은 사원의 퇴사월이 다른 신고기간과 겹칩니다.".into());
+        }
+        l.exits_given |= touched[4];
+        for k in 4..=5 {
+            if !touched[k] {
+                continue;
+            }
+            for m in 1..=12 {
+                if mask[k][m] {
+                    self.status[k][m] =
+                        if l.exits.iter().any(|e| e.month == Some(m as u32) && (k == 4 || e.retirement.is_some())) {
+                            Status::Data
+                        } else {
+                            Status::Empty
+                        };
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn import(&mut self, scope: &Scope, batch: Batch<'_>) -> Result<()> {
+        let mask = scope.mask(self);
+        let mut inputs = [None; 6];
+        let mut touched = [false; 6];
+        let mut salary = [false; 13];
+        for &k in batch.empty_types {
+            if !(1..=5).contains(&k) || touched[k] {
+                return Err("자료 없음 유형을 확인하세요.".into());
+            }
+            touched[k] = true;
+        }
+        for s in batch.files {
+            let k = TYPES.iter().position(|kind| *kind == s.kind).ok_or("원천 유형을 확인하세요.")?;
+            let prior = k == 0 && self.ledger.deferred && s.month == 12 && s.payroll_year == self.ledger.year - 1;
+            if (!s.employer.is_empty()
+                && s.employer != self.ledger.employer
+                && !(batch.mapped && s.employer == safe_name(&self.ledger.employer)))
+                || (!prior && s.payroll_year != self.ledger.year && s.payroll_year != 0)
+                || ((s.employer.is_empty() || s.payroll_year == 0) && (!batch.mapped || k == 0))
+            {
+                return Err("원천 파일의 업체·연도가 다르거나 확인되지 않았습니다.".into());
+            }
+            if k == 0 {
+                if !(1..=12).contains(&s.month) {
+                    return Err("급여 귀속월을 확인하세요.".into());
+                }
+                let m = if prior { 0 } else { s.month as usize };
+                if !mask[0][m] || salary[m] {
+                    return Err(
+                        "마감·범위 밖·중복 급여가 있습니다. 해당 월을 제외하거나 수정 모드를 선택하세요.".into()
+                    );
+                }
+                self.salary.insert(m, Salary::extract(s));
+                self.status[0][m] = Status::Data;
+                salary[m] = true;
+            } else {
+                if touched[k] {
+                    return Err("같은 유형의 자료를 한 번씩만 선택하세요.".into());
+                }
+                inputs[k] = Some(s);
+            }
+            touched[k] = true;
+            if !self.sources.contains(&s.path) {
+                self.sources.push(s.path.clone());
+            }
+        }
+        for &m in batch.empty_pay {
+            let m = m as usize;
+            if m > 12 || !mask[0][m] || salary[m] {
+                return Err("급여 없음 확인 대상 월이 중복되었거나 마감된 달입니다.".into());
+            }
+            self.salary.remove(&m);
+            self.status[0][m] = Status::Empty;
+            salary[m] = true;
+        }
+        for k in 1..6 {
+            if touched[k] && !mask[k][1..].contains(&true) {
+                return Err(format!("{}에 반영할 수 있는 열린 기간이 없습니다.", TYPES[k]));
+            }
+        }
+        if salary.contains(&true) {
+            self.rebuild(&mask)?;
+        }
+        for k in 1..=3 {
+            if touched[k] {
+                self.annual(k, inputs[k], scope)?;
+            }
+        }
+        if touched[4] || touched[5] {
+            self.leavers(&mask, &inputs, &touched)?;
+        }
+        Ok(())
+    }
+}
+
+fn safe_name(name: &str) -> String {
+    name.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_")
+}
+
+type Mask = [[bool; 13]; 6];
+
+#[derive(Clone)]
+struct Scope {
+    period: Period,
+    locked: [bool; 14],
+    correcting: bool,
+}
+
+impl Scope {
+    fn mask(&self, data: &Data) -> Mask {
+        std::array::from_fn(|k| {
+            std::array::from_fn(|m| {
+                let p = data.column_month(k, m);
+                (m != 0 || (k == 0 && data.ledger.deferred) || (k == 2 || k == 3))
+                    && self.period.contains(p)
+                    && self.locked[p] == self.correcting
+                    && (!self.correcting || p <= 12)
+            })
+        })
+    }
+}
+
+/// mapped는 사용자가 업체 매핑을 확인한 경우만 허용한다. 수동 미표기 연간 파일 또는
+/// 위하고의 원래 회사명과 탭을 재검증한 뒤 받은 파일명의 금지문자 치환에 한정한다.
+#[derive(Default)]
+pub struct Batch<'a> {
+    pub files: &'a [Sheet],
+    pub empty_pay: &'a [u32],
+    pub empty_types: &'a [usize],
+    pub mapped: bool,
+}
+
+/// 회사 이름은 식별자가 아니다. 사무실에서 쓰는 업체 코드에 명시적으로 연결한다.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Office {
+    pub code: String,
+    pub name: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Draft {
+    period: Period,
+    data: Data,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Book {
+    office: Office,
+    version: i64,
+    current: Data,
+    original: Option<Ledger>,
+    /// 각 기간을 처음 마감한 시점의 연말정산 집계 재구성용. 열린 기간은 현재 자료와 합친다.
+    frozen_salary: BTreeMap<usize, Salary>,
+    carry_bound: bool,
+    draft: Option<Draft>,
+    locked: [bool; 14],
+    // 신고와 정정본 확정은 별개. 신고 기록은 해당 확정본의 버전을 참조한다.
+    pending: BTreeMap<i64, Period>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Version(String, i32, i64);
+
+/// 미리보기 생성을 통과한 장부에서만 발급한다. 수신용 Version만으로는 마감할 수 없다.
+#[derive(Clone)]
+pub struct Review(Version);
+
+impl Review {
+    pub fn matches(&self, book: &Book) -> bool {
+        self.0 == book.version()
+    }
+}
+
+impl Book {
+    pub fn office(&self) -> &Office {
+        &self.office
+    }
+    pub fn version(&self) -> Version {
+        Version(self.office.code.clone(), self.current.ledger.year, self.version)
+    }
+    pub fn pending(&self) -> &BTreeMap<i64, Period> {
+        &self.pending
+    }
+    fn active(&self) -> &Data {
+        self.draft.as_ref().map_or(&self.current, |d| &d.data)
+    }
+    pub fn ledger(&self) -> &Ledger {
+        &self.active().ledger
+    }
+    pub fn draft(&self) -> Option<Period> {
+        self.draft.as_ref().map(|d| d.period)
+    }
+    pub fn status(&self) -> &[[Status; 13]; 6] {
+        &self.active().status
+    }
+    pub fn sources(&self) -> Vec<Sheet> {
+        self.active()
+            .sources
+            .iter()
+            .map(|path| Sheet {
+                path: path.clone(),
+                kind: MONTHLY,
+                month: 0,
+                payroll_year: 0,
+                employer: String::new(),
+                rows: BTreeMap::new(),
+                date1904: false,
+            })
+            .collect()
+    }
+
+    pub fn periods(&self) -> Vec<Period> {
+        if self.ledger().semiannual {
+            vec![Period::First, Period::Second]
+        } else {
+            (1..=12).map(Period::Month).collect()
+        }
+    }
+
+    pub fn locked(&self, p: Period) -> bool {
+        (1..=12).filter(|m| p.contains(*m)).all(|m| self.locked[m])
+    }
+
+    fn scope(&self, period: Period) -> Result<Scope> {
+        if matches!(period, Period::Month(_)) && !self.periods().contains(&period) {
+            return Err("신고 주기와 기간을 확인하세요.".into());
+        }
+        if self.draft().is_some_and(|p| p != period) {
+            return Err("정정 중인 기간만 수정할 수 있습니다.".into());
+        }
+        if self.draft.is_none()
+            && self.locked(period)
+            && !(period == Period::All && self.ledger().deferred && !self.locked[13])
+        {
+            return Err("마감된 기간입니다. 수정 버튼으로 들어가세요.".into());
+        }
+        Ok(Scope { period, locked: self.locked, correcting: self.draft.is_some() })
+    }
+
+    pub fn allowed(&self, p: Period) -> bool {
+        self.scope(p).is_ok()
+    }
+    pub fn accepts(&self, period: Period, k: usize) -> bool {
+        k < 6 && self.scope(period).is_ok_and(|s| s.mask(self.active())[k][1..].contains(&true))
+    }
+
+    pub fn months(&self, p: Period) -> Result<Vec<u32>> {
+        let mask = self.scope(p)?.mask(self.active());
+        Ok((1..=12).filter(|&m| mask[0][m as usize]).collect())
+    }
+    pub fn missing(&self, p: Period) -> Result<Vec<u32>> {
+        let mask = self.scope(p)?.mask(self.active());
+        Ok((0..=12).filter(|&m| mask[0][m] && self.status()[0][m] == Status::Missing).map(|m| m as u32).collect())
+    }
+
+    /// 열린 월은 현재값을 그대로 쓰고, 마감한 월만 당초 신고분을 씌운다.
+    pub fn original(&self) -> Result<Ledger> {
+        let mut out = self.ledger().clone();
+        if let Some(old) = &self.original {
+            let mask = Scope { period: Period::All, locked: self.locked, correcting: true }.mask(self.active());
+            for m in 0..=12 {
+                if mask[0][m] {
+                    out.v[m][2..=12].copy_from_slice(&old.v[m][2..=12]);
+                    out.net[m] = old.net[m];
+                }
+                for k in 1..=3 {
+                    if mask[k][m] {
+                        let c = 13 + (k - 1) * 4;
+                        out.v[m][c..c + 4].copy_from_slice(&old.v[m][c..c + 4]);
+                    }
+                }
+            }
+            let is_locked = |e: &crate::Exit| e.month.is_some_and(|m| mask[4][m as usize]);
+            out.exits.retain(|e| !is_locked(e));
+            out.exits.extend(old.exits.iter().filter(|e| is_locked(e)).cloned());
+            out.exits.sort_by_key(|e| e.month);
+        }
+        if self.original.is_some() {
+            let mut yearly = self.active().clone();
+            for m in 1..=12 {
+                if self.locked[yearly.column_month(0, m)] {
+                    if let Some(v) = self.frozen_salary.get(&m) {
+                        yearly.salary.insert(m, v.clone());
+                        yearly.status[0][m] = Status::Data;
+                    } else {
+                        yearly.salary.remove(&m);
+                        yearly.status[0][m] = Status::Empty;
+                    }
+                }
+            }
+            yearly.rebuild(&[[false; 13]; 6])?;
+            out.extra = yearly.ledger.extra;
+            out.continuing_meals = yearly.ledger.continuing_meals;
+            out.continuing_taxable_pay = yearly.ledger.continuing_taxable_pay;
+            out.no_pay = yearly.ledger.no_pay;
+        }
+        Ok(out)
+    }
+
+    pub fn output_pair(&self, display_name: &str) -> Result<(Ledger, Ledger)> {
+        let mut current = self.ledger().clone();
+        let mut original = self.original()?;
+        if !display_name.trim().is_empty() {
+            current.employer = display_name.trim().to_string();
+            original.employer = current.employer.clone();
+        }
+        Ok((current, original))
+    }
+
+    pub fn review(&self, display_name: &str) -> Result<(Review, crate::output::Preview)> {
+        let (l, o) = self.output_pair(display_name)?;
+        let cells = crate::output::preview(&crate::output::review_bytes(&l, &o)?)?;
+        if cells.is_empty() {
+            return Err("결과 엑셀에 표시할 행이 없습니다.".into());
+        }
+        Ok((Review(self.version()), cells))
+    }
+
+    fn reviewed(&self, version: &Review) -> Result<()> {
+        if !version.matches(self) {
+            return Err("자료가 달라졌습니다. 최신 결과 엑셀을 다시 확인하세요.".into());
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, cmd: Change<'_>) -> Result<(&'static str, Period, Option<i64>)> {
+        let mut reference = None;
+        let (event, p) = match cmd {
+            Change::Import(p, batch) => {
+                let scope = self.scope(p)?;
+                let target = match &mut self.draft {
+                    Some(d) => &mut d.data,
+                    None => &mut self.current,
+                };
+                if self.carry_bound
+                    && !scope.correcting
+                    && (batch.empty_pay.contains(&0)
+                        || batch.files.iter().any(|s| s.kind == MONTHLY && s.payroll_year == target.ledger.year - 1))
+                {
+                    return Err("전년도에서 이미 연결한 12월입니다. 전년도 장부에서 먼저 갱신하세요.".into());
+                }
+                target.import(&scope, batch)?;
+                ("import", p)
+            }
+            Change::Close(p, version) => {
+                self.reviewed(version)?;
+                if self.draft.is_some() || !self.periods().contains(&p) || self.locked(p) {
+                    return Err("마감할 수 없는 기간입니다.".into());
+                }
+                if !self.missing(p)?.is_empty() {
+                    return Err("미입력된 급여가 있습니다. 원천을 넣거나 급여 없음을 확인하세요.".into());
+                }
+                let mask = self.scope(p)?.mask(&self.current);
+                for k in 1..6 {
+                    if (1..=12).any(|m| mask[k][m] && self.current.status[k][m] == Status::Missing) {
+                        return Err(format!(
+                            "{} 미입력: 자료를 넣거나 해당 기간에 자료가 없음을 확인하세요.",
+                            TYPES[k]
+                        ));
+                    }
+                }
+                self.original = Some(self.original()?);
+                for (&m, s) in &self.current.salary {
+                    if mask[0][m] {
+                        self.frozen_salary.insert(m, s.clone());
+                    }
+                }
+                for m in 1..=12 {
+                    self.locked[m] |= p.contains(m);
+                }
+                ("close", p)
+            }
+            Change::Correct(p) => {
+                if self.draft.is_some() || !self.periods().contains(&p) || !self.locked(p) {
+                    return Err("마감한 신고기간을 선택하세요.".into());
+                }
+                self.draft = Some(Draft { period: p, data: self.current.clone() });
+                ("draft", p)
+            }
+            Change::Cancel => {
+                let d = self.draft.take().ok_or("정정 중이 아닙니다.")?;
+                ("cancel", d.period)
+            }
+            Change::Confirm(version) => {
+                self.reviewed(version)?;
+                let d = self.draft.take().ok_or("정정 중이 아닙니다.")?;
+                if d.data.ledger == self.current.ledger && d.data.status == self.current.status {
+                    return Err("변경된 값이 없습니다.".into());
+                }
+                self.current = d.data;
+                self.pending.insert(self.version + 1, d.period);
+                ("revision", d.period)
+            }
+            Change::Filed(v) => {
+                let p = self.pending.remove(&v).ok_or("수정신고를 기록할 정정본을 찾지 못했습니다.")?;
+                reference = Some(v);
+                ("filed", p)
+            }
+        };
+        Ok((event, p, reference))
+    }
+}
+
+pub enum Change<'a> {
+    Import(Period, Batch<'a>),
+    Close(Period, &'a Review),
+    Correct(Period),
+    Cancel,
+    Confirm(&'a Review),
+    Filed(i64),
+}
+
+pub struct Store(Connection);
+fn db_error(e: rusqlite::Error) -> String {
+    format!("급여 DB 작업을 완료하지 못했습니다: {e}")
+}
+fn codec(e: serde_json::Error) -> String {
+    format!("급여 장부 형식을 확인하세요: {e}")
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        let c = Connection::open(path).map_err(db_error)?;
+        c.busy_timeout(std::time::Duration::from_secs(3)).map_err(db_error)?;
+        c.execute_batch(
+            "PRAGMA foreign_keys=ON;
+            CREATE TABLE IF NOT EXISTS office(code TEXT PRIMARY KEY,name TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS book(code TEXT REFERENCES office(code),year INTEGER,version INTEGER NOT NULL,
+              state TEXT NOT NULL,PRIMARY KEY(code,year));
+            CREATE TABLE IF NOT EXISTS history(code TEXT,year INTEGER,version INTEGER,event TEXT,period TEXT,
+              filed_version INTEGER,snapshot TEXT,created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              PRIMARY KEY(code,year,version),FOREIGN KEY(code,year) REFERENCES book(code,year));
+            CREATE TRIGGER IF NOT EXISTS history_no_edit BEFORE UPDATE ON history
+              BEGIN SELECT RAISE(ABORT,'immutable'); END;
+            CREATE TRIGGER IF NOT EXISTS history_no_delete BEFORE DELETE ON history
+              BEGIN SELECT RAISE(ABORT,'immutable'); END;",
+        )
+        .map_err(db_error)?;
+        Ok(Self(c))
+    }
+    pub fn registered(&self, office: &Office, year: i32) -> Result<bool> {
+        self.0
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM book JOIN office USING(code) WHERE code=?1 AND name=?2 AND year=?3)",
+                params![office.code, office.name, year],
+                |r| r.get(0),
+            )
+            .map_err(db_error)
+    }
+
+    pub fn offices(&self) -> Result<Vec<Office>> {
+        self.0
+            .prepare("SELECT code,name FROM office ORDER BY name,code")
+            .map_err(db_error)?
+            .query_map([], |r| Ok(Office { code: r.get(0)?, name: r.get(1)? }))
+            .map_err(db_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_error)
+    }
+    fn read(c: &Connection, code: &str, year: i32) -> Result<Option<Book>> {
+        let row: Option<(i64, String)> = c
+            .query_row("SELECT version,state FROM book WHERE code=?1 AND year=?2", params![code, year], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+            .map_err(db_error)?;
+        let Some((version, state)) = row else { return Ok(None) };
+        let b: Book = serde_json::from_str(&state).map_err(codec)?;
+        if b.version != version || b.office.code != code || b.ledger().year != year {
+            return Err("급여 장부의 키가 일치하지 않습니다.".into());
+        }
+        Ok(Some(b))
+    }
+    fn persist(c: &Connection, b: &mut Book, event: &str, period: Period, reference: Option<i64>) -> Result<()> {
+        let old = b.version;
+        b.version += 1;
+        let code = &b.office.code;
+        let year = b.ledger().year;
+        let json = serde_json::to_string(b).map_err(codec)?;
+        let n = c
+            .execute(
+                "INSERT INTO book(code,year,version,state) VALUES(?1,?2,?3,?4)
+            ON CONFLICT(code,year) DO UPDATE SET version=excluded.version,state=excluded.state WHERE book.version=?5",
+                params![code, year, b.version, json, old],
+            )
+            .map_err(db_error)?;
+        if n != 1 {
+            return Err("다른 창에서 장부를 변경했습니다. 다시 불러오세요.".into());
+        }
+        let snapshot = matches!(event, "close" | "revision").then_some(&json);
+        c.execute(
+            "INSERT INTO history(code,year,version,event,period,filed_version,snapshot) VALUES(?,?,?,?,?,?,?)",
+            params![code, year, b.version, event, period.label(), reference, snapshot],
+        )
+        .map_err(db_error)?;
+        Ok(())
+    }
+
+    /// 다음 연도 장부가 열려 있어도 확정값과 정정 초안은 건드리지 않는다.
+    fn rollover(c: &Connection, b: &mut Book) -> Result<()> {
+        if !b.ledger().deferred {
+            return Ok(());
+        }
+        let y = b.ledger().year;
+        let code = &b.office.code;
+        b.locked[13] = Self::read(c, code, y + 1)?.is_some_and(|next| next.locked[1] && next.ledger().deferred);
+        if b.locked[1] || b.draft.is_some() {
+            return Ok(());
+        }
+        let Some(prev) = Self::read(c, code, y - 1)? else { return Ok(()) };
+        if !prev.current.ledger.deferred {
+            return Ok(());
+        }
+        let data = &mut b.current;
+        let incoming = prev.current.status[0][12];
+        b.carry_bound = incoming != Status::Missing;
+        if incoming == Status::Missing
+            || (data.status[0][0] == incoming && data.salary.get(&0) == prev.current.salary.get(&12))
+        {
+            return Ok(());
+        }
+        data.status[0][0] = incoming;
+        if let Some(value) = prev.current.salary.get(&12) {
+            data.salary.insert(0, value.clone());
+        } else {
+            data.salary.remove(&0);
+        }
+        for path in prev
+            .current
+            .sources
+            .iter()
+            .filter(|p| p.file_stem().is_some_and(|s| s.to_string_lossy().ends_with(&format!("{}12", y - 1))))
+        {
+            if !data.sources.contains(path) {
+                data.sources.push(path.clone());
+            }
+        }
+        let mut mask = [[false; 13]; 6];
+        mask[0][0] = true;
+        data.rebuild(&mask)?;
+        Self::persist(c, b, "rollover", Period::First, None)
+    }
+
+    pub fn load(&mut self, office: Office, year: i32, semiannual: bool, deferred: bool) -> Result<Book> {
+        if office.code.trim().is_empty() || office.name.trim().is_empty() || !(1900..=9999).contains(&year) {
+            return Err("업체 코드, 업체명, 연도를 확인하세요.".into());
+        }
+        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        tx.execute("INSERT OR IGNORE INTO office VALUES(?,?)", params![office.code, office.name]).map_err(db_error)?;
+        let name: String = tx
+            .query_row("SELECT name FROM office WHERE code=?", params![office.code], |r| r.get(0))
+            .map_err(db_error)?;
+        if name != office.name {
+            return Err("다른 업체에 연결된 코드입니다. 업체를 직접 선택하세요.".into());
+        }
+        let mut book = if let Some(found) = Self::read(&tx, &office.code, year)? {
+            found
+        } else {
+            let mut b = Book {
+                current: Data::new(&name, year, semiannual, deferred),
+                office,
+                version: 0,
+                original: None,
+                frozen_salary: BTreeMap::new(),
+                carry_bound: false,
+                draft: None,
+                locked: [false; 14],
+                pending: BTreeMap::new(),
+            };
+            Self::persist(&tx, &mut b, "new", Period::All, None)?;
+            b
+        };
+        Self::rollover(&tx, &mut book)?;
+        tx.commit().map_err(db_error)?;
+        Ok(book)
+    }
+
+    /// 한 다운로드 묶음/정정/마감이 한 거래다. 같은 회사의 다른 연도와도 이월 직전에 대조한다.
+    pub fn change(&mut self, book: &mut Book, cmd: Change<'_>) -> Result<()> {
+        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        let mut b = Self::read(&tx, &book.office.code, book.ledger().year)?.ok_or("장부를 찾지 못했습니다.")?;
+        Self::rollover(&tx, &mut b)?;
+        if b.version != book.version || b.locked[13] != book.locked[13] {
+            return Err("장부 또는 이월분이 변경됐습니다. 다시 불러오세요.".into());
+        }
+        let (event, p, reference) = b.apply(cmd)?;
+        Self::persist(&tx, &mut b, event, p, reference)?;
+        tx.commit().map_err(db_error)?;
+        *book = b;
+        Ok(())
+    }
+}

@@ -12,6 +12,10 @@
   const G_BIZ = "사업소득관리 / 기타(이자 / 배당)소득관리";
   const SEARCH_BAR_BOTTOM = 220;
   let stopped = false;
+  let confirmed = null;
+  let scope = null;
+  const CHANGED = "위하고 업체·연도 또는 화면이 바뀌었습니다. 다시 확인해 주세요.";
+  const tell = (msg) => chrome.runtime.sendMessage({ ...msg, nonce: scope?.nonce });
   const DISCONNECTED = "Taxass 연결이 끊겼습니다. 연결 후 다시 받아 주세요.";
   // 멈춘 이유. 연결이 끊긴 것이 아니라 일부러 멈춘 때(복사 창을 못 닫음)는 그 이유를 그대로 알린다.
   let stopReason = DISCONNECTED;
@@ -37,7 +41,7 @@
   async function waitFor(fn, ms = 15000, step = 200) {
     const end = Date.now() + ms;
     for (;;) {
-      if (stopped) throw new Error(stopReason);
+      front();
       const v = fn();
       if (v) return v;
       if (Date.now() >= end) return null;
@@ -56,6 +60,7 @@
   }
   // 키 하나가 그 창의 '예'를 눌러 위하고에 자료가 생기지 않도록, 그 창이 떠 있으면 어떤 키도 보내지 않는다.
   function key(el, k, extra = {}) {
+    front();
     if (copyPrompt()) throw new Error(COPY_OPEN);
     const code = k === "Enter" ? 13 : k.toUpperCase().charCodeAt(0);
     const name = /^\d$/.test(k) ? "Digit" + k : k.length === 1 ? "Key" + k.toUpperCase() : k;
@@ -63,6 +68,7 @@
       el.dispatchEvent(new KeyboardEvent(t, { key: k, code: name, keyCode: code, which: code, bubbles: true, cancelable: true, ...extra }));
   }
   function mouse(el, x, y, button, types) {
+    front();
     const opt = { bubbles: true, cancelable: true, clientX: x, clientY: y, button, buttons: button === 2 ? 2 : 1, view: window };
     for (const t of types)
       el.dispatchEvent(t.startsWith("pointer") ? new PointerEvent(t, { ...opt, pointerType: "mouse" }) : new MouseEvent(t, opt));
@@ -150,15 +156,26 @@
     return n;
   }
   async function query() {
+    front();
     const b = button("조회");
     if (!b) throw new Error("조회 단추를 찾지 못했습니다.");
     const n = apiCount();
     b.click();
     await settle(n);
   }
-  // 연결이 끊겼으면 다음 동작 전에 멈춘다.
+  // 메뉴를 이동하는 동안에도 제목에 표시된 업체·기수가 달라지면 더 진행하지 않는다.
   function front() {
     if (stopped) throw new Error(stopReason);
+    if (!scope) return;
+    const title = document.title;
+    const main = MAIN_TITLE.exec(title);
+    if (title.startsWith("메인화면")) {
+      if (!main || +main[1] !== scope.year || main[2].trim() !== scope.company) halt(CHANGED);
+    } else {
+      const info = /^[^(]*?(?:\((\d{4})\))?\s*-\s*(.+)$/.exec(title);
+      if (info && ((info[1] && +info[1] !== scope.year) || info[2].trim() !== scope.company)) halt(CHANGED);
+      if (title.startsWith("로그인")) halt(CHANGED);
+    }
   }
   // 크롬 창이 뒤에 있으면 element.focus()가 포커스 이벤트를 일으키지 않는다.
   // 위하고 칸은 포커스 이벤트로 편집 상태가 되므로 그 이벤트를 직접 보낸다.
@@ -225,7 +242,7 @@
   const leftGrid = () => grids().sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left)[0];
   function isEmpty(canvas) {
     const r = canvas.getBoundingClientRect();
-    return leafText("데이터가 없습니다.").some((e) => {
+    return [...leafText("데이터가 없습니다."), ...leafText("데이터가 없습니다")].some((e) => {
       const q = e.getBoundingClientRect();
       return q.left >= r.left - 5 && q.right <= r.right + 5 && q.top >= r.top - 5 && q.bottom <= r.bottom + 5;
     });
@@ -245,6 +262,8 @@
   const isMain = () => document.title.startsWith("메인화면");
   let mainHref = "";
   async function menu(group, name) {
+    front();
+    if (scope && !isMain()) halt(CHANGED);
     const find = () => [...document.querySelectorAll("a")].find((a) => vis(a) && a.textContent.trim() === name);
     let a = find();
     if (!a) {
@@ -260,6 +279,7 @@
     await settle(n);
   }
   async function goMain() {
+    front();
     for (let i = 0; i < 3 && !isMain(); i++) {
       if (document.activeElement) document.activeElement.blur();
       history.back();
@@ -271,6 +291,8 @@
     }
     if (!isMain()) throw new Error("메인화면으로 돌아오지 못했습니다.");
     await sleep(800);
+    front();
+    if (scope && !isMain()) halt(CHANGED);
   }
 
   // ---------- 파일 받기 ----------
@@ -291,20 +313,22 @@
     let accept = false;
     let timer;
     try {
-      const ready = await chrome.runtime.sendMessage({ type: "expect", token, path, suffix });
+      const ready = await tell({ type: "expect", token, path, suffix });
       if (!ready?.ok) halt(DISCONNECTED);
+      front();
       await trigger();
       const limit = new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeout); });
       const r = await Promise.race([done, limit]);
       if (!r) throw new Error("파일 받기를 기다리다 시간이 지났습니다.");
       if (r.error) throw new Error(r.error);
       if (!r.file || !(r.size > 0) || !r.file.endsWith(suffix)) throw new Error("받은 파일을 확인하지 못했습니다.");
+      front();
       accept = true;
       return r.file;
     } finally {
       clearTimeout(timer);
       waiter = null;
-      await chrome.runtime.sendMessage({ type: "forget", token, accept });
+      await tell({ type: "forget", token, accept });
       if (doneDialog && !stopped) await dialogOk("엑셀 내려받기가 완료", 5000);
     }
   }
@@ -327,7 +351,8 @@
   async function fullYear(i) {
     const ok = () => {
       const f = fields();
-      return (f[i] || "").endsWith(".01") && (f[i + 1] || "").endsWith(".12");
+      return scope ? f[i] === scope.year + ".01" && f[i + 1] === scope.year + ".12"
+        : (f[i] || "").endsWith(".01") && (f[i + 1] || "").endsWith(".12");
     };
     if (ok()) return;
     for (const j of [i, i + 1]) {
@@ -485,7 +510,8 @@
     const got = [];
     const none = [];
     const check = [];
-    for (let m = 1; m <= 12; m++) {
+    for (const m of ctx.months) {
+      front();
       const mm = String(m).padStart(2, "0");
       ctx.status(`월별 급여대장 ${m}월`);
       let ok = false;
@@ -494,7 +520,7 @@
       for (let t = 0; t < 2 && !ok; t++) {
         const st = await loadMonth(mm);
         if (st === "none") {
-          empty = t === 0;
+          empty = t === 0 && fields()[0] === ctx.year + "." + mm;
           break;
         }
         if (st !== "ok") continue;
@@ -598,7 +624,7 @@
     return "받음";
   }
 
-  // [이름, 함수, 앱이 고르는 키]. 앱이 kinds를 보내지 않으면(예전 앱) 모두 받는다.
+  // [이름, 함수, 앱이 고르는 키]. 급여대장만 귀속월을 순회하고 나머지는 연간 한 번이다.
   const STEPS = [
     ["월별 급여대장", monthly, "monthly"],
     ["일용직", daily, "daily"],
@@ -607,7 +633,8 @@
     ["기타소득", (c) => incomeList(c, "기타소득조회", "기타소득"), "other"],
     ["퇴직소득", retirement, "retirement"],
   ];
-  const chosenSteps = (kinds) => (Array.isArray(kinds) ? STEPS.filter((s) => kinds.includes(s[2])) : STEPS);
+  const chosenSteps = (kinds, months) =>
+    STEPS.filter(([, , key]) => (!kinds || kinds.includes(key)) && (key !== "monthly" || months.length));
 
   const safe = (s) => s.replace(/[\\/:*?"<>|]/g, "_").trim();
   const MAIN_TITLE = /^메인화면\((\d{4})\)\s*-\s*(.+)$/;
@@ -616,22 +643,25 @@
   async function run(ui) {
     const m = MAIN_TITLE.exec(document.title);
     if (!m) throw new Error("위하고 업체 메인화면에서 눌러 주세요.");
+    // 월 생략 시 12개월 전체 수집은 확장이 없는 개발용 시험에서만 허용한다.
+    const months = EXT ? scope.months : ui.months?.() ?? Array.from({ length: 12 }, (_, i) => i + 1);
+    const steps = chosenSteps(ui.kinds?.(), months);
+    if (!steps.length) throw new Error("받을 자료를 고르지 않았습니다.");
     running = true;
     stopped = false;
     stopReason = DISCONNECTED;
     mainHref = location.href;
-    const ctx = { year: m[1], company: safe(m[2]), status: ui.status, empty: [] };
+    const ctx = { year: m[1], company: safe(m[2]), status: ui.status, months, empty: [] };
     ctx.folder = `Taxass 급여자료/${ctx.company} ${ctx.year}`;
     ui.log(`${m[2].trim()} ${ctx.year}년 자료를 받습니다. 끝날 때까지 이 탭을 누르지 마세요.`);
     ui.log(`(크롬 창 ${document.hasFocus() ? "앞" : "뒤"} · 화면 ${document.visibilityState === "visible" ? "보임" : "가려짐"})`);
     const started = Date.now();
     const sec = (t) => `${Math.round((Date.now() - t) / 1000)}초`;
     const todo = [];
-    const steps = chosenSteps(ui.kinds && ui.kinds());
-    if (!steps.length) throw new Error("받을 자료를 고르지 않았습니다.");
+    const emptyKinds = [];
     if (steps.length < STEPS.length) ui.log(`받을 자료: ${steps.map((s) => s[0]).join(", ")}`);
     try {
-      steps: for (const [index, [label, fn]] of steps.entries()) {
+      steps: for (const [index, [label, fn, kind]] of steps.entries()) {
         const t = Date.now();
         // 실패하면 메인화면으로 돌아가 그 자료만 한 번 더 받는다.
         for (let attempt = 1; attempt <= 2; attempt++) {
@@ -649,6 +679,7 @@
           try {
             await goMain();
           } catch (e) {
+            if (stopped) throw new Error(stopReason);
             ui.log(`멈춤 - ${e.message}`, true);
             todo.push(...steps.slice(index).map(([name]) => name));
             break steps;
@@ -659,6 +690,7 @@
           }
           const bad = failed || text.includes("확인 필요");
           if (bad) todo.push(label);
+          else if (text.startsWith(NONE) || (kind === "exits" && ctx.empty.length === 12)) emptyKinds.push(kind);
           ui.log(`${label}: ${text} (${sec(t)})`, bad);
           break;
         }
@@ -666,12 +698,12 @@
       ui.log(`모두 ${sec(started)} 걸림`);
       ui.log(todo.length ? `손으로 확인할 것: ${todo.join(", ")}` : `${steps.length}가지 모두 확인했습니다.`, todo.length > 0);
       ui.log(EXT ? `저장 폴더: 다운로드\\${ctx.folder.replace("/", "\\")}` : "저장 폴더: 다운로드(확장 없이 시험 실행)");
-      if (ui.prior()) ui.log("익월지급: 전년도 12월 급여대장은 위하고에서 전년도 기수로 바꿔 따로 받으세요.");
+      if (ui.prior()) ui.log("익월지급: 전년도 12월 이월 자료가 없다면 전년도 기수에서 해당 월을 받아 주세요.");
     } finally {
       running = false;
       ui.status("끝");
     }
-    return { todo, empty: ctx.empty };
+    return { todo, empty: ctx.empty, emptyKinds };
   }
 
   // ---------- 진행 창(받는 동안 이 탭에 띄운다) ----------
@@ -719,53 +751,80 @@
   }
 
   // 받는 동안 진행을 이 탭의 창과 Taxass(배경 스크립트를 거쳐)에 함께 알린다.
-  function start(prior, kinds) {
+  function start({ prior, kinds, nonce }) {
     const old = document.getElementById("taxass-payroll");
     if (old) old.remove();
     const panel = makePanel();
-    const tell = (msg) => chrome.runtime.sendMessage(msg).catch(() => {});
+    const inform = (msg) => tell(msg).catch(() => {});
     const ui = {
       status: (t) => {
         panel.status(t);
-        tell({ type: "status", text: t });
+        inform({ type: "status", text: t });
       },
       log: (t, bad) => {
         panel.log(t, bad);
-        tell({ type: "log", text: t, bad: !!bad });
+        inform({ type: "log", text: t, bad: !!bad });
       },
       prior: () => prior,
       kinds: () => kinds,
     };
     run(ui).then(
-      (r) => tell({ type: "finished", todo: r.todo, empty: r.empty }),
+      (r) => inform({ type: "finished", ...r }),
       (e) => {
         ui.log(`멈춤 - ${e.message}`, true);
-        tell({ type: "finished", todo: ["전체"] });
+        if (e.message === CHANGED) inform({ type: "siteChanged" });
+        else inform({ type: "finished", todo: ["전체"] });
       },
-    );
+    ).finally(() => { if (scope?.nonce === nonce) scope = null; });
   }
 
   window.addEventListener("pagehide", () => {
-    if (running) chrome.runtime.sendMessage({ type: "leaving" }).catch(() => {});
+    confirmed = null;
+    if (running) {
+      stopped = true;
+      stopReason = CHANGED;
+      waiter?.resolve({ error: CHANGED });
+      tell({ type: "leaving" }).catch(() => {});
+    }
   });
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (!msg) return;
-    if (msg.type === "stop") {
+    if (msg.type === "stop" && (!scope || scope.nonce === msg.nonce)) {
       stopped = true;
-      stopReason = DISCONNECTED;
-      waiter?.resolve({ error: DISCONNECTED });
+      stopReason = msg.message || DISCONNECTED;
+      waiter?.resolve({ error: stopReason });
       reply({ ok: true });
     } else if (msg.type === "downloaded" && waiter && waiter.token === msg.token) {
       waiter.resolve(msg);
     } else if (msg.type === "ping") {
-      reply({ ok: true });
-    } else if (msg.type === "run") {
-      if (running) reply({ started: false, error: "이미 받는 중입니다." });
-      else if (!MAIN_TITLE.test(document.title)) reply({ started: false, error: "위하고 탭을 업체 메인화면으로 돌려 둔 뒤 다시 눌러 주세요." });
-      else {
-        reply({ started: true });
-        start(!!msg.prior, msg.kinds);
+      reply({ ok: true, nonce: scope?.nonce });
+    } else if (msg.type === "probe") {
+      // DOM 변경·클릭·업체 정보 저장 없이 현재 문서만 확인한다.
+      const m = MAIN_TITLE.exec(document.title);
+      if (running || !m || !m[2].trim() || location.origin !== "https://smarta.wehagot.com") {
+        confirmed = null;
+        return reply({ ok: false });
       }
+      const nonce = crypto.randomUUID();
+      confirmed = { nonce, href: location.href, title: document.title };
+      reply({ nonce, year: Number(m[1]), company: m[2].trim() });
+    } else if (msg.type === "runScoped") {
+      const token = confirmed;
+      confirmed = null;
+      const m = MAIN_TITLE.exec(document.title);
+      if (running) return reply({ started: false, error: "이미 받는 중입니다." });
+      if (!token || token.nonce !== msg.nonce || token.href !== location.href || token.title !== document.title ||
+          !m || +m[1] !== msg.year || m[2].trim() !== msg.company) {
+        return reply({ started: false, error: CHANGED });
+      }
+      if (!Array.isArray(msg.months) || !msg.months.every((n) => Number.isInteger(n) && n >= 1 && n <= 12) ||
+          new Set(msg.months).size !== msg.months.length || !Array.isArray(msg.kinds) ||
+          !chosenSteps(msg.kinds, msg.months).length) {
+        return reply({ started: false, error: "받을 자료와 급여 귀속월을 확인해 주세요." });
+      }
+      scope = msg;
+      start(msg);
+      reply({ started: true });
     }
   });
 })();

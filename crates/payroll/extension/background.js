@@ -10,6 +10,12 @@ const SITE = "https://smarta.wehagot.com/*";
 let port = null;
 // 지금 받는 일: 위하고 탭과 받은 파일(전체 경로)
 let job = null;
+// 확인한 탭은 같은 연결에서 다음 요청 한 번에만 유효하다. 새로고침되면 문서 안의 확인 번호도 사라진다.
+let prepared = null;
+let pending = null;
+const SITE_CHANGED = "위하고 업체·연도 또는 탭이 바뀌었습니다. 메인화면에서 다시 확인해 주세요.";
+const MAIN_TITLE = /^메인화면\((\d{4})\)\s*-\s*(.+)$/;
+const KINDS = ["monthly", "exits", "daily", "business", "other", "retirement"];
 
 function browserName() {
   const ua = navigator.userAgent;
@@ -28,18 +34,39 @@ function connect() {
     port = null;
     return;
   }
-  port.onMessage.addListener((msg) => {
-    if (msg.type !== "run") return send({ id: msg.id, type: "refused", message: "알 수 없는 요청: " + msg.type });
-    startRun(msg).then(
-      (reply) => send({ id: msg.id, ...reply }),
-      (e) => send({ id: msg.id, type: "refused", message: String((e && e.message) || e) }),
+  const owner = port;
+  owner.onMessage.addListener((msg) => {
+    if (owner !== port) return;
+    if (msg.type === "cancel") {
+      if (pending?.id === msg.id) pending = null;
+      if (prepared?.id === msg.id) prepared = null;
+      if (job?.id === msg.id) failJob("위하고 응답 시간이 지나 중단했습니다. 다시 확인해 주세요.");
+      return;
+    }
+    if (job || pending) return send({ id: msg.id, type: "refused", message: "이미 위하고 요청을 처리 중입니다." });
+    if (!["probe", "runScoped"].includes(msg.type)) {
+      return send({ id: msg.id, type: "refused", message: "Taxass를 업데이트한 뒤 위하고 업체를 다시 확인해 주세요." });
+    }
+    pending = msg;
+    const previous = prepared;
+    prepared = null;
+    prepare(msg, previous).then(
+      (reply) => {
+        if (pending !== msg) return;
+        pending = null;
+        if (reply) send({ id: msg.id, ...reply });
+      },
+      (e) => {
+        if (pending !== msg) return;
+        pending = null;
+        if (job?.id === msg.id) return failJob("위하고 탭과의 연결이 끊겼습니다. 다시 확인해 주세요.");
+        send({ id: msg.id, type: "refused", message: String((e && e.message) || e) });
+      },
     );
   });
-  port.onDisconnect.addListener(() => {
-    if (job) chrome.tabs.sendMessage(job.tabId, { type: "stop" }).catch(() => {});
-    job = null;
+  owner.onDisconnect.addListener(() => {
+    if (owner === port) disconnect();
     void chrome.runtime.lastError;
-    port = null;
   });
   // part: 연결 도우미가 이 인사말을 보고 급여 파이프에 붙는다(카드매출 부분과 같은 확장이라 ID로는 못 가린다).
   send({ type: "hello", part: "payroll", browser: browserName(), version: chrome.runtime.getManifest().version });
@@ -50,8 +77,20 @@ function send(msg) {
   try {
     port.postMessage(msg);
   } catch (e) {
-    port = null;
+    disconnect();
   }
+}
+
+function disconnect() {
+  port = pending = prepared = null;
+  if (job) failJob("Taxass 연결이 끊겼습니다. 연결 후 다시 받아 주세요.");
+}
+
+function failJob(message) {
+  const { id, tabId, nonce } = job;
+  job = null; // 진행 중이었던 다운로드 예약과 부분 파일 목록도 함께 버린다.
+  chrome.tabs.sendMessage(tabId, { type: "stop", nonce, message }).catch(() => {});
+  send({ id, type: "failed", message });
 }
 
 // 연결이 끊겼으면 30초마다 다시 잇는다.
@@ -61,34 +100,60 @@ chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(connect);
 connect();
 
-// ---------- 받기 시작 ----------
-async function startRun(msg) {
-  if (job) return { type: "refused", message: "이미 받는 중입니다." };
+// ---------- 읽기 전용 확인 → 마감되지 않은 월만 받기 ----------
+function sameSite(a, b) {
+  return a && b && a.tabId === b.tabId && a.company === b.company && a.year === b.year;
+}
+
+function identity(tabId, title) {
+  const match = MAIN_TITLE.exec(title);
+  if (match && match[2].trim()) return { tabId, company: match[2].trim(), year: Number(match[1]) };
+}
+
+function validScope({ kinds, months }) {
+  return Array.isArray(kinds) && kinds.every((k) => KINDS.includes(k)) && new Set(kinds).size === kinds.length &&
+    Array.isArray(months) && months.every((m) => Number.isInteger(m) && m >= 1 && m <= 12) &&
+    new Set(months).size === months.length && kinds.some((k) => k !== "monthly" || months.length);
+}
+
+async function prepare(msg, previous) {
+  if (msg.type === "runScoped") {
+    if (!sameSite(previous, msg)) throw Error(SITE_CHANGED);
+    if (!validScope(msg)) throw Error("받을 자료와 급여 귀속월을 다시 선택해 주세요.");
+  }
   const tabs = await chrome.tabs.query({ url: SITE });
-  const mains = tabs
-    .filter((t) => (t.title || "").startsWith("메인화면"))
-    .sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+  const mains = tabs.filter((t) => (t.title || "").startsWith("메인화면"));
   if (!mains.length) {
-    const message = tabs.length
+    throw Error(tabs.length
       ? "위하고 탭을 업체 메인화면으로 돌려 둔 뒤 다시 눌러 주세요."
-      : "크롬에 위하고 T 업체 화면이 없습니다. 받을 업체·연도를 열어 메인화면에 둔 뒤 다시 눌러 주세요.";
-    return { type: "refused", message };
+      : "크롬에 위하고 T 업체 화면이 없습니다. 받을 업체·연도를 열어 메인화면에 둔 뒤 다시 눌러 주세요.");
   }
+  if (mains.length > 1) throw Error("위하고 메인화면이 여러 개입니다. 받을 업체의 메인화면 하나만 남겨 주세요.");
   const tab = mains[0];
-  // 창은 앞으로 가져오지 않는다(백그라운드 받기). 탭만 그 창에서 보이는 탭으로 둔다.
-  await chrome.tabs.update(tab.id, { active: true });
-  await ensureContent(tab.id);
-  if (job) return { type: "refused", message: "이미 받는 중입니다." };
-  job = { tabId: tab.id, files: [], request: null };
-  let r = null;
-  try {
-    r = await chrome.tabs.sendMessage(tab.id, { type: "run", prior: !!msg.prior, kinds: msg.kinds });
-  } catch (e) {
-    r = null;
+  const site = identity(tab.id, tab.title);
+  if (!site || tab.status === "loading") throw Error("위하고 업체와 연도가 표시되면 다시 확인해 주세요.");
+  if (pending !== msg) return;
+  if (msg.type === "probe") {
+    await ensureContent(tab.id);
+    if (pending !== msg) return;
+    const answer = await chrome.tabs.sendMessage(tab.id, { type: "probe" });
+    if (pending !== msg) return;
+    if (!answer?.nonce || answer.company !== site.company || answer.year !== site.year) throw Error(SITE_CHANGED);
+    prepared = { ...site, nonce: answer.nonce, id: msg.id };
+    return { type: "site", ...site };
   }
-  if (!r || !r.started) {
+
+  if (!sameSite(site, msg)) throw Error(SITE_CHANGED);
+  // 확인 단계에서는 탭 활성화도 하지 않는다. 실제 요청 시에도 창은 앞으로 가져오지 않는다.
+  await chrome.tabs.update(tab.id, { active: true });
+  if (pending !== msg) return;
+  const current = { ...previous, id: msg.id, months: msg.months, kinds: msg.kinds, files: [], request: null };
+  job = current;
+  const reply = await chrome.tabs.sendMessage(tab.id, { ...msg, nonce: current.nonce });
+  if (job !== current) return;
+  if (!reply?.started) {
     job = null;
-    return { type: "refused", message: (r && r.error) || "위하고 탭이 답하지 않습니다. 탭을 새로 고친 뒤 다시 눌러 주세요." };
+    throw Error(reply?.error || SITE_CHANGED);
   }
   return { type: "started" };
 }
@@ -105,21 +170,44 @@ async function ensureContent(tabId) {
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  if (job && job.tabId === tabId) {
-    job = null;
-    send({ type: "failed", message: "받는 중에 위하고 탭이 닫혔습니다." });
+  if (prepared?.tabId === tabId) prepared = null;
+  if (job?.tabId === tabId) failJob("받는 중에 위하고 탭이 닫혔습니다.");
+});
+
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  const reload = change.status === "loading";
+  if (prepared?.tabId === tabId && (reload || (change.title && !sameSite(prepared, identity(tabId, change.title))))) {
+    prepared = null;
+  }
+  if (job?.tabId !== tabId) return;
+  if (change.title?.startsWith("메인화면") && !sameSite(job, identity(tabId, change.title))) {
+    failJob(SITE_CHANGED);
+  } else if (change.status === "complete") {
+    // 같은 문서 안에서 메뉴를 바꿔도 탭 상태가 바뀔 수 있다. 실제 문서가 바뀌었는지 확인한다.
+    const current = job;
+    chrome.tabs.sendMessage(tabId, { type: "ping" }).catch(() => null).then((reply) => {
+      if (job === current && reply?.nonce !== current.nonce) {
+        failJob("위하고 화면이 새로고침되었습니다. 다시 받아 주세요.");
+      }
+    });
   }
 });
 
 // ---------- 위하고 탭(content.js)이 알리는 것 ----------
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const tabId = sender.tab && sender.tab.id;
-  if (!job || job.tabId !== tabId) {
+  if (!job || job.tabId !== tabId || job.nonce !== msg.nonce) {
     reply({ ok: false });
     return;
   }
   if (msg.type === "expect") {
     // 위하고는 한 번에 한 파일만 받는다. 예약은 이번 받기에만 속한다.
+    if (job.request || (msg.suffix && (!job.kinds.includes("monthly") ||
+        !job.months.some((m) => msg.suffix === String(job.year) + String(m).padStart(2, "0") + ".xlsx")))) {
+      reply({ ok: false });
+      failJob("선택한 급여 귀속월과 일치하지 않아 중단했습니다.");
+      return;
+    }
     job.request = { token: msg.token, path: msg.path, suffix: msg.suffix, at: Date.now() };
     reply({ ok: true });
   } else if (msg.type === "forget") {
@@ -130,14 +218,15 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     }
     reply({ ok: true });
   } else if (msg.type === "status" || msg.type === "log") {
-    send({ type: msg.type, text: msg.text, bad: !!msg.bad });
+    send({ id: job.id, type: msg.type, text: msg.text, bad: !!msg.bad });
   } else if (msg.type === "finished") {
-    const files = job.files;
+    const { id, files } = job;
     job = null;
-    send({ type: "done", files, todo: msg.todo || [], empty: msg.empty || [] });
+    send({ id, type: "done", files, todo: msg.todo || [], empty: msg.empty || [], emptyKinds: msg.emptyKinds || [] });
   } else if (msg.type === "leaving") {
-    job = null;
-    send({ type: "failed", message: "위하고 화면이 닫히거나 새로고침되었습니다. 다시 받아 주세요." });
+    failJob("위하고 화면이 닫히거나 새로고침되었습니다. 다시 받아 주세요.");
+  } else if (msg.type === "siteChanged") {
+    failJob(SITE_CHANGED);
   }
 });
 
@@ -159,6 +248,12 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   const original = (item.filename || "").split(/[\\/]/).pop();
   if (!request || request.id !== undefined || Date.now() - request.at > 60000 ||
       !fromWehago(item) || !/\.xlsx$/i.test(original) || (request.suffix && !original.endsWith(request.suffix))) {
+    suggest();
+    return;
+  }
+  // 같은 사이트의 다른 업체에서 동시에 받은 같은 달 급여대장이 예약을 가로채지 않게 한다.
+  const company = job.company.replace(/[\\/:*?"<>|]/g, "_");
+  if (request.suffix && original !== company + "-" + request.suffix) {
     suggest();
     return;
   }

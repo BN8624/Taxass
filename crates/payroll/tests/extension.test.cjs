@@ -9,19 +9,28 @@ const event = () => ({ addListener(fn) { this.emit = fn; } });
 const site = "blob:https://smarta.wehagot.com/test";
 
 // 두 스크립트 사이의 메시지와 다운로드 이벤트만 흉내 낸다. 실제 파일이나 사이트는 쓰지 않는다.
-async function browser() {
+const scoped = {
+  type: "runScoped", id: 2, company: "가상상사", year: 2026, tabId: 7,
+  kinds: ["monthly", "exits", "daily"], months: Array.from({ length: 12 }, (_, n) => n + 1),
+};
+async function browser(manual = false) {
   const sent = [], items = [];
   const tab = { id: 7, windowId: 1, title: "메인화면(2026) - 가상상사" };
   const port = { onMessage: event(), onDisconnect: event(), postMessage: (m) => sent.push(m) };
   const receive = event();
+  const tabs = [tab], activated = [], runs = [];
+  let nonce = null;
   const chrome = {
     runtime: { connectNative: () => port, getManifest: () => ({}), onMessage: event(), onInstalled: event(), onStartup: event() },
     tabs: {
-      query: async () => [tab], update() {}, onRemoved: event(),
+      query: async () => tabs, update: (id) => activated.push(id), onRemoved: event(), onUpdated: event(),
       async sendMessage(id, m) {
-        if (m.type === "run") return { started: true };
-        if (m.type === "ping") return { ok: true };
-        receive.emit(m, {}, () => {});
+        if (m.type === "runScoped" && !manual) { runs.push(m); return { started: true }; }
+        let reply;
+        receive.emit(m, {}, (r) => { reply = r; });
+        if (m.type === "probe") nonce = reply?.nonce;
+        if (m.type === "runScoped" && reply?.started) runs.push(m);
+        return reply;
       },
     },
     windows: { update() {} },
@@ -29,22 +38,41 @@ async function browser() {
     downloads: { onDeterminingFilename: event(), onChanged: event(), search: ({ id }, cb) => cb([items[id]]) },
   };
   vm.runInNewContext(script("background.js"), { chrome, navigator: { userAgent: "Chrome" }, URL, crypto });
-  port.onMessage.emit({ type: "run", id: 1 });
-  await new Promise(setImmediate);
-  assert.equal(sent.at(-1).type, "started");
+  async function send(msg) {
+    port.onMessage.emit(msg);
+    await new Promise(setImmediate);
+    return sent.at(-1);
+  }
   function message(m) {
     let result;
-    chrome.runtime.onMessage.emit(m, { tab }, (r) => { result = r; });
+    chrome.runtime.onMessage.emit({ ...m, nonce: m.nonce ?? nonce }, { tab }, (r) => { result = r; });
     return Promise.resolve(result);
   }
   const env = {
     chrome: { runtime: { id: "test", onMessage: receive, sendMessage: message } },
-    window: { addEventListener() {} }, document: { hasFocus: () => true }, crypto, setTimeout, clearTimeout,
+    window: { addEventListener(type, callback) { this[type] = callback; } },
+    document: { title: tab.title, hasFocus: () => true, getElementById: () => null },
+    location: new URL("https://smarta.wehagot.com/"), crypto, setTimeout, clearTimeout,
     PerformanceObserver: class { observe() {} },
   };
   // 닫힌 함수에 시험용 화면만 연결한다.
   vm.runInNewContext(script("content.js").replace(/\}\)\(\);\s*$/, `
     window.download = download;
+    window.scenario = () => {
+      const fetched = [], entered = [];
+      let mm;
+      makePanel = () => ({ log() {}, status() {} });
+      menu = async (_, menu) => entered.push(menu);
+      goMain = async () => {};
+      loadMonth = async (m) => { mm = m; return "ok"; };
+      filledGrid = async () => ({});
+      download = async (p, trigger, dialog, timeout, suffix) => { fetched.push(suffix); };
+      document.querySelectorAll = () => [{ offsetParent: 1, textContent: "2026." + mm, getBoundingClientRect: () => ({ left: 0, top: 0 }) }];
+      for (const step of STEPS) {
+        if (step[2] !== "monthly") step[1] = async () => { entered.push(step[2]); return NONE; };
+      }
+      return { fetched, entered };
+    };
     window.grid = (canvas) => {
       quiet = async () => {};
       isEmpty = (grid) => grid.empty;
@@ -81,7 +109,17 @@ async function browser() {
     chrome.downloads.onDeterminingFilename.emit({ id, url, filename }, (s) => items.push({ ...s, fileSize }));
     return { ...items[id], complete: () => chrome.downloads.onChanged.emit({ id, state: { current: "complete" } }) };
   }
+  if (!manual) {
+    assert.equal((await send({ type: "probe", id: 1 })).type, "site");
+    assert.equal((await send(scoped)).type, "started");
+  }
   return {
+    tabs, activated, runs, sent, send, message, env,
+    reload: async () => {
+      chrome.tabs.onUpdated.emit(tab.id, { status: "loading" });
+      chrome.tabs.onUpdated.emit(tab.id, { status: "complete" });
+      await new Promise(setImmediate);
+    },
     disconnect: () => port.onDisconnect.emit(),
     get: (name, trigger, suffix) => env.window.download(name, trigger, false, 80, suffix),
     month: env.window.month,
@@ -117,8 +155,8 @@ test("정상 실행은 급여대장 12개월과 나머지 5종을 한 번씩 전
   const files = [];
   for (let month = 1; month <= 12; month++) {
     const suffix = "2026" + String(month).padStart(2, "0") + ".xlsx";
-    await b.get("pay/{name}", () => b.offer("가상-" + suffix).complete(), suffix);
-    files.push("pay/가상-" + suffix);
+    await b.get("pay/{name}", () => b.offer("가상상사-" + suffix).complete(), suffix);
+    files.push("pay/가상상사-" + suffix);
   }
   for (const kind of ["일용직", "중도퇴사자", "사업소득", "기타소득", "퇴직소득"]) {
     const path = "pay/가상-" + kind + "-2026.xlsx";
@@ -155,10 +193,11 @@ test("이전 요청의 늦은 완료와 빈 파일은 목록에 넣지 않는다
 test("다른 달의 급여대장을 이번 달 경로에 저장하거나 완료 목록에 넣지 않는다", async () => {
   const b = await browser();
   await b.get("pay/{name}", () => {
-    assert.equal(b.offer("가상-202602.xlsx").filename, undefined);
-    b.offer("가상-202601.xlsx").complete();
+    assert.equal(b.offer("가상상사-202602.xlsx").filename, undefined);
+    assert.equal(b.offer("다른회사-202601.xlsx").filename, undefined);
+    b.offer("가상상사-202601.xlsx").complete();
   }, "202601.xlsx");
-  assert.deepEqual(await b.finish(), ["pay/가상-202601.xlsx"]);
+  assert.deepEqual(await b.finish(), ["pay/가상상사-202601.xlsx"]);
 });
 
 test("월 구분 목록은 세 번 모두 비었을 때만 자료 없음이다", async () => {
@@ -187,4 +226,78 @@ test("조회 표를 못 찾은 경우와 빈 표를 구분한다", async () => {
   const b = await browser();
   assert.equal(await b.grid({ empty: true }), null);
   await assert.rejects(b.grid(null), /표/);
+});
+
+test("확인만으로는 창 이동이나 다운로드가 없고, 업체·기수·탭이 바뀌면 받지 않는다", async () => {
+  for (const change of [
+    (b) => { b.tabs[0].title = "메인화면(2026) - 다른회사"; },
+    (b) => { b.tabs[0].title = "메인화면(2025) - 가상상사"; },
+    (b) => { b.tabs[0].id = 9; },
+    (b) => { b.tabs[0].title = "급여자료입력"; },
+    (b) => { b.tabs.push({ ...b.tabs[0], id: 10 }); },
+    (b) => { b.env.document.title = "메인화면(2026) - 다른회사"; },
+    (b) => { b.env.location.hash = "other"; },
+    (b) => b.env.window.pagehide(),
+    (b) => b.reload(),
+  ]) {
+    const b = await browser(true);
+    const site = await b.send({ type: "probe", id: 1 });
+    assert.deepEqual({ ...site }, { id: 1, type: "site", company: "가상상사", year: 2026, tabId: 7 });
+    assert.equal(b.activated.length, 0);
+    assert.equal(b.offer("a.xlsx").filename, undefined);
+    await change(b);
+    assert.equal((await b.send(scoped)).type, "refused");
+    assert.deepEqual(b.runs, []);
+  }
+});
+
+test("확인 번호 없이 받기·구버전 명령·잘못된 월로는 한 달도 받지 않는다", async () => {
+  const b = await browser(true);
+  assert.equal((await b.send(scoped)).type, "refused");
+  assert.equal((await b.send({ type: "run", id: 3 })).type, "refused");
+  for (const months of [undefined, [], [0], [13], [7, 7], [3.5], ["5"]]) {
+    await b.send({ type: "probe", id: 1 });
+    assert.equal((await b.send({ ...scoped, kinds: ["monthly"], months })).type, "refused");
+  }
+  assert.equal(b.runs.length, 0);
+  assert.equal(b.activated.length, 0);
+});
+
+test("급여대장은 앱이 허용한 귀속월만, 연간 5종은 각각 한 번, 빈 표는 별도 응답", async () => {
+  for (const months of [[7, 10, 12], [6, 7, 8, 9, 10, 11], []]) {
+    const b = await browser(true);
+    const { fetched, entered } = b.env.window.scenario();
+    const annual = ["daily", "exits", "business", "other", "retirement"];
+    await b.send({ type: "probe", id: 1 });
+    const result = await b.send({ ...scoped, months, kinds: ["monthly", ...annual] });
+    assert.equal(result.type, "done");
+    assert.equal(result.id, scoped.id);
+    assert.deepEqual([...result.emptyKinds], annual);
+    assert.deepEqual([...entered], months.length ? ["급여자료입력", ...annual] : annual);
+    assert.deepEqual([...fetched], months.map((m) => "2026" + String(m).padStart(2, "0") + ".xlsx"));
+    assert.equal((await b.send(scoped)).type, "refused", "두 번 받으려면 업체를 다시 확인한다");
+  }
+});
+
+test("받는 도중 새로고침·다른 문서의 완료 메시지는 파일 목록을 앱에 보내지 않는다", async () => {
+  const b = await browser();
+  await b.message({ type: "finished", nonce: "이전 문서" });
+  assert.equal(b.sent.at(-1).type, "started");
+  await b.reload();
+  await b.message({ type: "finished" });
+  assert.equal(b.sent.at(-1).type, "failed");
+  assert.equal(b.sent.at(-1).id, scoped.id);
+  assert.equal(b.offer("가상-202601.xlsx").filename, undefined);
+});
+
+test("앱 대기 시간 초과 후 늦은 답으로는 예약을 되살리지 않는다", async () => {
+  const b = await browser();
+  await b.send({ type: "cancel", id: 1 });
+  assert.equal(b.sent.at(-1).type, "started", "예전 확인 요청의 취소는 현재 받기에 영향 없음");
+  assert.equal((await b.send({ type: "cancel", id: 2 })).type, "failed");
+  await b.message({ type: "finished" });
+  assert.equal(b.sent.at(-1).type, "failed");
+  assert.equal((await b.send({ type: "probe", id: 3 })).type, "site");
+  await b.send({ type: "cancel", id: 3 });
+  assert.equal((await b.send({ ...scoped, id: 4 })).type, "refused");
 });

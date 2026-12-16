@@ -1,0 +1,304 @@
+use super::*;
+
+fn read(paths: &[PathBuf], expected: Option<&str>) -> Result<Vec<Sheet>, String> {
+    if paths.is_empty() {
+        return Ok(vec![]);
+    }
+    let list = paths.iter().map(|p| Sheet::read(p)).collect::<Result<Vec<_>, _>>()?;
+    for s in &list {
+        if let Some(kind) = expected
+            && kind != s.kind
+        {
+            return Err(format!("{kind} 원천 파일을 선택하세요."));
+        }
+        if let Some(stem) = s.path.file_stem().and_then(|p| p.to_str())
+            && let Some((prefix, y)) = stem.rsplit_once('-')
+            && y.len() == 4
+            && y.bytes().all(|b| b.is_ascii_digit())
+            && let Some((_, k)) = prefix.rsplit_once('-')
+            && TYPES.contains(&k)
+            && k != MONTHLY
+            && k != s.kind
+        {
+            return Err(format!("파일명의 {k}과 머리글의 {} 유형이 다릅니다.", s.kind));
+        }
+    }
+    Ok(list)
+}
+
+impl PayrollTab {
+    pub fn import(&mut self, paths: Vec<PathBuf>, expected: Option<&str>) {
+        if self.fetch.since.is_some() {
+            self.error = "위하고 받기가 끝난 뒤 파일을 넣으세요.".into();
+            return;
+        }
+        match read(&paths, expected) {
+            Ok(s) if !s.is_empty() => {
+                self.queued = s;
+                self.error.clear();
+                if self.book.is_none() {
+                    if let Some(s) = self.queued.iter().max_by_key(|s| s.payroll_year).filter(|s| s.payroll_year > 0) {
+                        if self.company != s.employer {
+                            self.code.clear();
+                        }
+                        self.company = s.employer.clone();
+                        self.year = s.payroll_year;
+                    }
+                    self.status = "업체 코드와 연도를 확인하고 장부를 연 뒤 ‘이 장부에 넣기’를 누르세요.".into();
+                } else {
+                    let r = self.manual();
+                    self.notify(r);
+                }
+            }
+            Ok(_) => {}
+            Err(e) => self.error = e,
+        }
+    }
+    pub(super) fn manual(&mut self) -> Result<(), String> {
+        let b = self.selected()?;
+        let mapped = self.queued.iter().any(|s| s.payroll_year == 0 || s.employer != b.office().name);
+        let extra = if mapped {
+            "\n업체명 표기가 다르거나 연도 표시가 없는 자료가 있습니다. 원천의 업체와 연도를 직접 확인하세요."
+        } else {
+            ""
+        };
+        let files = self
+            .queued
+            .iter()
+            .filter_map(|s| s.path.file_name())
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !confirm(
+            "원천 연결 확인",
+            format!(
+                "{} · {} · {}년 {} 장부에 다음 파일을 반영할까요?{}\n{}",
+                b.office().code,
+                b.office().name,
+                b.ledger().year,
+                self.period.label(),
+                extra,
+                files
+            ),
+        ) {
+            return Ok(());
+        }
+        let files = std::mem::take(&mut self.queued);
+        let result = self.change(Change::Import(self.period, Batch { files: &files, mapped, ..Default::default() }));
+        if result.is_err() {
+            self.queued = files;
+        }
+        result
+    }
+
+    pub(super) fn start_fetch(&mut self) {
+        let kinds = fetch_kinds(&self.chosen);
+        if kinds.is_empty() || self.fetch.since.is_some() {
+            return;
+        }
+        self.fetch = Fetch { kinds, ..Fetch::default() };
+        self.error.clear();
+        match self.wehago().link.probe() {
+            Ok(()) => {
+                self.fetch.since = Some(Instant::now());
+                self.fetch.status = "위하고의 업체·연도 확인 중".into();
+            }
+            Err(e) => self.fetch.log.push((e, true)),
+        }
+    }
+
+    /// 위하고는 회사명만 제공하므로 등록한 내부 코드를 함께 확인한다.
+    /// 신규·동명인 경우 자동 연결은 금지한다. probe가 가리킨 바로 그 탭에만 run을 보낸다.
+    pub(super) fn prepare_site(&mut self, company: String, year: i32) -> Result<Office, String> {
+        if self.fetch.target.is_some() {
+            return Err("위하고 연결 확인이 중복되었습니다.".into());
+        }
+        let registered: Vec<_> = self.offices.iter().filter(|o| o.name == company).cloned().collect();
+        let previous = self
+            .book
+            .as_ref()
+            .filter(|b| b.office().name == company && b.ledger().year == year)
+            .map(|b| (b.office().clone(), b.version(), self.period));
+        let office = if let Some((o, _, _)) = &previous {
+            o.clone()
+        } else if registered.len() == 1 {
+            registered[0].clone()
+        } else {
+            self.book = None;
+            self.invalidate();
+            self.company = company;
+            self.year = year;
+            self.code.clear();
+            return Err("신규 또는 동명 업체입니다. 업체 코드를 확인해 장부를 열고 다시 받으세요.".into());
+        };
+        if !self.db.as_ref().ok_or("장부를 여세요.")?.registered(&office, year)? {
+            self.book = None;
+            self.invalidate();
+            self.company = company;
+            self.year = year;
+            self.code = office.code;
+            return Err("처음 받는 연도입니다. 신고 주기와 지급 방식을 선택해 장부를 여세요.".into());
+        }
+        let alias = self.employer.clone();
+        self.open_book(office.clone(), year)?;
+        if let Some((_, v, p)) = previous {
+            if self.selected()?.version() != v {
+                return Err("다른 창에서 장부가 바뀌어 갱신했습니다. 범위를 확인한 뒤 다시 받으세요.".into());
+            }
+            self.period = p;
+            self.employer = alias;
+        } else if self.selected()?.draft().is_some() {
+            return Err("이 업체는 정정 초안이 있습니다. 기간과 초안을 확인한 뒤 다시 받으세요.".into());
+        }
+        Ok(office)
+    }
+
+    fn site(&mut self, company: String, year: i32, tab_id: i64) -> Result<(), String> {
+        let office = self.prepare_site(company.clone(), year)?;
+        let b = self.selected()?;
+        let prior = b.ledger().deferred;
+        let mut months = b.months(self.period)?;
+        if !self.fetch.kinds.contains(&"monthly") {
+            months.clear();
+        }
+        let kinds: Vec<_> = self
+            .fetch
+            .kinds
+            .iter()
+            .copied()
+            .filter(|key| KEYS.iter().position(|k| k == key).is_some_and(|i| b.accepts(self.period, i)))
+            .collect();
+        if kinds.is_empty() {
+            return Err("선택한 자료에 반영할 수 있는 열린 기간이 없습니다.".into());
+        }
+        let names = kinds
+            .iter()
+            .filter_map(|key| KEYS.iter().position(|k| k == key).map(|i| TYPES[i]))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let labels = if months.is_empty() {
+            "급여대장 제외".into()
+        } else {
+            format!("급여 귀속 {}월", month_list(&months))
+        };
+        let version = b.version();
+        if !confirm(
+            "위하고 업체 확인",
+            format!(
+                "[{}] {} · {}년 {}{}\n{}\n{names}\n위하고에 열린 회사가 이 업체 코드와 일치합니까?",
+                office.code,
+                company,
+                year,
+                self.period.label(),
+                if b.draft().is_some() { " 정정" } else { "" },
+                labels
+            ),
+        ) {
+            return Err("자료를 받지 않았습니다.".into());
+        }
+        self.fetch.kinds = kinds.clone();
+        self.wehago().link.run_scoped(prior, kinds, company, year, tab_id, months)?;
+        self.fetch.target = Some((version, self.period));
+        self.fetch.since = Some(Instant::now());
+        self.fetch.status = "위하고 응답 대기 중".into();
+        Ok(())
+    }
+
+    fn finish(
+        &mut self,
+        paths: &[PathBuf],
+        todo: &[String],
+        empty: &[u32],
+        empty_kinds: &[String],
+    ) -> Result<(), String> {
+        let b = self.selected()?;
+        if self.fetch.target != Some((b.version(), self.period)) {
+            return Err("요청한 장부와 수신한 장부가 다릅니다.".into());
+        }
+        if !todo.is_empty() {
+            return Err(format!(
+                "직접 확인할 자료: {}. 일부만 덮어쓰지 않고 기존 장부를 유지합니다.",
+                todo.join(" · ")
+            ));
+        }
+        let list = read(paths, None)?;
+        let mut types = Vec::new();
+        let mut supplied: Vec<&str> = vec![];
+        for s in &list {
+            let i = TYPES.iter().position(|t| *t == s.kind).ok_or("지원하지 않는 유형")?;
+            if s.payroll_year != b.ledger().year || s.employer.is_empty() {
+                return Err("다운로드 업체·연도 확인 실패".into());
+            }
+            supplied.push(KEYS[i]);
+        }
+        for k in empty_kinds {
+            let i = KEYS.iter().position(|t| *t == k).filter(|i| *i != 0).ok_or("자료 없음 유형을 확인하세요.")?;
+            types.push(i);
+            supplied.push(KEYS[i]);
+        }
+        let mut pay: Vec<_> =
+            list.iter().filter(|s| s.kind == MONTHLY).map(|s| s.month).chain(empty.iter().copied()).collect();
+        pay.sort_unstable();
+        let want = if self.fetch.kinds.contains(&"monthly") { b.months(self.period)? } else { vec![] };
+        if pay != want
+            || supplied.iter().any(|k| !self.fetch.kinds.contains(k))
+            || self.fetch.kinds.iter().any(|k| *k != "monthly" && !supplied.contains(k))
+        {
+            return Err("받은 자료·월이 요청과 다릅니다. 기존 장부를 유지합니다.".into());
+        }
+        if list.is_empty() && empty.is_empty() && types.is_empty() {
+            return Err("반영할 자료가 없습니다.".into());
+        }
+        self.change(Change::Import(
+            self.period,
+            Batch { files: &list, empty_pay: empty, empty_types: &types, mapped: true },
+        ))?;
+        self.fetch.log.push((format!("원천 {}개와 확인된 자료 없음만 반영했습니다.", list.len()), false));
+        Ok(())
+    }
+
+    pub(super) fn poll_fetch(&mut self) {
+        let Some(w) = &self.wehago else {
+            return;
+        };
+        for e in w.link.take_events() {
+            if self.fetch.since.is_none() {
+                break;
+            }
+            let r = match e {
+                Event::Site { company, year, tab_id } => self.site(company, year, tab_id),
+                Event::Started => {
+                    self.fetch.started = true;
+                    self.fetch.status = "받는 중".into();
+                    Ok(())
+                }
+                Event::Refused(e) | Event::Failed(e) => Err(e),
+                Event::Status(t) => {
+                    self.fetch.status = t;
+                    Ok(())
+                }
+                Event::Log { text, bad } => {
+                    self.fetch.log.push((text, bad));
+                    Ok(())
+                }
+                Event::Done { files, todo, empty, empty_kinds } => {
+                    self.fetch.since = None;
+                    self.finish(&files, &todo, &empty, &empty_kinds)
+                }
+            };
+            if let Err(e) = r {
+                self.fetch.since = None;
+                self.error = e.clone();
+                self.fetch.log.push((e, true));
+            }
+        }
+        if let Some(at) = self.fetch.since
+            && !self.fetch.started
+            && at.elapsed() > Duration::from_secs(30)
+        {
+            self.wehago().link.cancel();
+            self.fetch.since = None;
+            self.fetch.log.push(("위하고 탭이 답하지 않습니다. 탭을 새로 고친 뒤 다시 눌러 주세요.".into(), true));
+        }
+    }
+}

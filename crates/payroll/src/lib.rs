@@ -7,6 +7,7 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod extension;
+pub mod filing;
 pub mod ledger;
 pub mod output;
 pub mod review;

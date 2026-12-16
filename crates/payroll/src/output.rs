@@ -20,6 +20,9 @@ use crate::ledger::{Exit, Halves, Ledger};
 use crate::source::{Sheet, col_index, col_name, num};
 use crate::xml::{self, Element, Node};
 
+mod filing;
+pub use filing::{Preview, preview};
+
 /// 작성 안내에서 실물과 대조할 사원 줄의 제목
 pub const REVIEW_KEY: &str = "확인할 사원";
 /// 작성 안내에서 자료를 확인할 점(앱 요약 화면에도 같은 줄을 보인다)
@@ -247,6 +250,10 @@ fn final_col(c: usize, inserted: &[(usize, Rows)]) -> String {
 struct Writer {
     /// 이 시트에 넣은 값(열 너비 계산과 합계에 쓴다)
     numbers: HashMap<String, Option<i64>>,
+    /// 명단의 순서가 바뀌어도 월·사원코드(또는 월계/반기 계)로 대조한다.
+    exit_keys: std::collections::BTreeMap<usize, filing::ExitKey>,
+    /// 작성 중인 표에서 미입력 달을 0으로 합산하지 않는다.
+    incomplete: bool,
 }
 
 /// `name` 자식 요소를 잠시 꺼낸다(돌려놓을 위치와 함께).
@@ -393,6 +400,19 @@ impl Writer {
         }
     }
 
+    fn report_value(&mut self, grid: &mut Element, row: usize, reported: i64) {
+        let dest = format!("D{row}");
+        if self.incomplete {
+            let pay = format!("C{row}");
+            let untaxed = format!("L{row}");
+            let ready = self.get(&pay).is_some() && self.get(&untaxed).is_some();
+            let f = format!("IF(COUNT({pay},{untaxed})=2,{pay}-{untaxed},\"\")");
+            self.put(grid, &dest, ready.then_some(reported), Some(&f));
+        } else {
+            self.put(grid, &dest, Some(reported), Some(&format!("C{row}-L{row}")));
+        }
+    }
+
     /// 반기 신고의 한 열 합계: 두 반기 계(`Rows::sums`)와 21행 총계(두 계 + 계 뒤 12월, 4행 제외).
     /// 신고서(D)는 계 행과 계 뒤 12월 행에 지급액(C)−미제출비과세(L). 반기 금액을 직접 보완했으면(D13·D20) 그 값을 둔다.
     fn half_sums(&mut self, grid: &mut Element, ledger: &Ledger, c: usize, rows: Rows, total: usize) {
@@ -403,12 +423,12 @@ impl Writer {
                 if ledger.extra(key).is_none() {
                     let reported: i64 =
                         months.clone().map(|m| ledger.v[m][3].unwrap_or(0) - ledger.v[m][12].unwrap_or(0)).sum();
-                    self.put(grid, &format!("D{end}"), Some(reported), Some(&format!("C{end}-L{end}")));
+                    self.report_value(grid, *end, reported);
                 }
             }
             if let Some(t) = rows.tail() {
                 let december = ledger.v[12][3].unwrap_or(0) - ledger.v[12][12].unwrap_or(0);
-                self.put(grid, &format!("D{t}"), Some(december), Some(&format!("C{t}-L{t}")));
+                self.report_value(grid, t, december);
             }
             // 양식에서 반기 계였던 D13이 이 배치에서 월 행이면 비운다.
             if !rows.totals().contains(&13) {
@@ -418,7 +438,7 @@ impl Writer {
             for (end, months) in sums {
                 let refs: Vec<String> = months.clone().map(|m| format!("{a}{}", rows.month(m))).collect();
                 let args = format!("{}:{}", refs[0], refs[refs.len() - 1]);
-                let required = if missing(c) { months.count() } else { 0 };
+                let required = if missing(c) || self.incomplete { months.count() } else { 0 };
                 self.sum(grid, &format!("{a}{end}"), &args, &refs, required);
             }
         }
@@ -427,6 +447,7 @@ impl Writer {
     }
 
     fn fill(&mut self, worksheet: &mut Element, ledger: &Ledger, layout: Layout) {
+        self.incomplete = (1..=12).any(|m| ledger.v[m][3].is_none());
         let (grid_pos, mut grid) = take_child(worksheet, "sheetData");
         let r = |half_row: usize| layout.row(half_row);
         for m in 1..=12 {
@@ -461,7 +482,8 @@ impl Writer {
             self.sum(&mut grid, &format!("{c}3"), &format!("{c}1:{c}2"), &[format!("{c}1"), format!("{c}2")], 2);
         }
         let total = r(21);
-        for c in 2..=24 {
+        // 일부 달만 입력된 경우에도 D열 계의 계산 캐시는 C·L열 계를 모두 만든 뒤 판단한다.
+        for c in (2..=24).filter(|&c| c != 4).chain([4]) {
             let a = col(c);
             if layout.semiannual {
                 self.half_sums(&mut grid, ledger, c, layout.rows_of(c), total);
@@ -471,12 +493,18 @@ impl Writer {
                     for m in 1..=12 {
                         let row = layout.month_row(m);
                         let reported = ledger.v[m][3].unwrap_or(0) - ledger.v[m][12].unwrap_or(0);
-                        self.put(&mut grid, &format!("D{row}"), Some(reported), Some(&format!("C{row}-L{row}")));
+                        self.report_value(&mut grid, row, reported);
                     }
                 }
                 let refs: Vec<String> = (1..=12).map(|m| format!("{a}{}", layout.month_row(m))).collect();
                 let args = format!("{}:{}", refs[0], refs[11]);
-                self.sum(&mut grid, &format!("{a}{total}"), &args, &refs, if missing(c) { 12 } else { 0 });
+                self.sum(
+                    &mut grid,
+                    &format!("{a}{total}"),
+                    &args,
+                    &refs,
+                    if missing(c) || self.incomplete { 12 } else { 0 },
+                );
             }
         }
         if !ledger.employer.is_empty() {
@@ -579,6 +607,7 @@ impl Writer {
             *cell(grid, &format!("{col}{row}")) = text_cell(col, row, value);
         };
         let person = |w: &mut Writer, grid: &mut Element, row: usize, month: Option<u32>, first: bool, x: &Exit| {
+            w.exit_keys.insert(row, filing::ExitKey::person(x));
             if first {
                 match month {
                     Some(m) => w.put(grid, &format!("B{row}"), Some(i64::from(m)), None),
@@ -625,12 +654,14 @@ impl Writer {
                     row += 1;
                 }
                 if month_people.len() >= 2 {
+                    self.exit_keys.insert(row, filing::ExitKey::Month(m));
                     subtotal(self, grid, row, "월계", &month_people);
                     row += 1;
                 }
                 half_people.extend(month_people);
             }
             if half_total && !half_people.is_empty() {
+                self.exit_keys.insert(row, filing::ExitKey::Half(first));
                 subtotal(self, grid, row, "계", &half_people);
                 row += 1;
             }
@@ -997,7 +1028,13 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
         line("월 열", format!("행의 월이 왼쪽과 다른 묶음 앞에 월 열을 넣었습니다. {}의 월입니다.", parts.join(", ")));
     }
     // 급여 없는 달로 0을 넣은 달은 급여대장이 없으므로 세지 않고 따로 적는다.
+    let unfilled: Vec<_> = (1..=12).filter(|&m| ledger.v[m][3].is_none()).map(|m| format!("{m}월")).collect();
     let monthly = match ledger.no_pay.len() {
+        n if !unfilled.is_empty() => format!(
+            "월별 급여대장 {}개(급여 없음 {n}개월, 미입력 {})",
+            12usize.saturating_sub(n + unfilled.len()),
+            unfilled.join("·")
+        ),
         0 => "월별 급여대장 12개".to_string(),
         12 => "월별 급여대장 없음(1~12월 급여 없음)".to_string(),
         n => {
@@ -1167,11 +1204,29 @@ fn app_properties(sheet: &str) -> Vec<u8> {
 
 /// 결과 통합 문서(xlsx)를 만든다.
 pub fn workbook_bytes(ledger: &Ledger) -> Result<Vec<u8>, String> {
+    build_bytes(ledger, None)
+}
+
+/// 마감한 칸만 당초 신고값으로 되돌린 원본과 현재 집계를 같은 양식에 겹쳐 놓는다.
+/// 작성 중인 자료도 미리 볼 수 있다. 익월지급의 전년도 자료 확인은 저장 단계에서 강제한다.
+pub fn review_bytes(ledger: &Ledger, original: &Ledger) -> Result<Vec<u8>, String> {
+    build_bytes(ledger, Some(original))
+}
+
+fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, String> {
+    if let Some(old) = original
+        && (old.year != ledger.year
+            || old.employer != ledger.employer
+            || old.deferred != ledger.deferred
+            || old.semiannual != ledger.semiannual)
+    {
+        return Err("같은 업체·연도와 같은 신고·지급 방식의 자료만 비교할 수 있습니다.".into());
+    }
     if ledger.deferred {
         if !ledger.semiannual {
             return Err("익월지급은 반기 신고에서만 집계합니다.".into());
         }
-        if !ledger.has_prior_december() {
+        if !ledger.has_prior_december() && original.is_none() {
             return Err(prior_december_missing(ledger));
         }
     }
@@ -1190,15 +1245,45 @@ pub fn workbook_bytes(ledger: &Ledger) -> Result<Vec<u8>, String> {
     };
 
     // 결과 시트는 신고 주기에 맞는 한 장(반기별 또는 월별)이다. 양식의 두 번째 시트(sheet2)는 쓰지 않는다.
+    let display;
+    let ledger = if let Some(old) = original
+        && ((!ledger.has_daily && old.has_daily)
+            || (!ledger.has_business && old.has_business)
+            || (!ledger.has_other && old.has_other))
+    {
+        // 기존 소득 묶음이 통째로 빠진 경우에도 당초 신고한 열은 숨기지 않는다.
+        display = Ledger {
+            has_daily: ledger.has_daily || old.has_daily,
+            has_business: ledger.has_business || old.has_business,
+            has_other: ledger.has_other || old.has_other,
+            ..ledger.clone()
+        };
+        &display
+    } else {
+        ledger
+    };
     let layout = Layout::of(ledger);
     let name = sheet_name(ledger);
     let mut sheet = part("xl/worksheets/sheet1.xml")?;
     layout.shape(&mut sheet);
-    Writer::default().fill(&mut sheet, ledger, layout);
+    let mut writer = Writer::default();
+    writer.fill(&mut sheet, ledger, layout);
+    let mut styles = part("xl/styles.xml")?;
+    dash_zero_counts(&mut styles)?;
+    let mut guide = guide_sheet(ledger);
+    let mut changes = filing::Changes::default();
+    if let Some(old) = original.filter(|old| *old != ledger) {
+        let mut prior = Writer::default();
+        let mut template = part("xl/worksheets/sheet1.xml")?;
+        Layout::of(old).shape(&mut template);
+        prior.fill(&mut template, old, Layout::of(old));
+        changes.compare(&mut sheet, ledger, &writer, old, &prior)?;
+    }
     let month_columns = layout.month_columns(ledger);
     for &(first, rows) in month_columns.iter().rev() {
         insert_month_column(&mut sheet, first, rows);
     }
+    changes.render(&mut sheet, &mut styles, &mut guide, layout, &month_columns)?;
     // 두 번째 쪽 첫 묶음 앞에 월 열을 넣었으면 A열(월)을 되풀이하지 않는다.
     let first_group = (0..3).find(|&g| group_visible(ledger, g)).map(|g| GROUP_FIRST_COLS[g]);
     let repeat_first = !month_columns.iter().any(|&(f, _)| Some(f) == first_group);
@@ -1247,9 +1332,6 @@ pub fn workbook_bytes(ledger: &Ledger) -> Result<Vec<u8>, String> {
             .with_attr("ContentType", WORKSHEET_TYPE),
     );
 
-    let mut styles = part("xl/styles.xml")?;
-    dash_zero_counts(&mut styles)?;
-
     let replaced: Vec<(&str, Vec<u8>)> = vec![
         ("xl/worksheets/sheet1.xml", xml::write(&sheet)),
         ("xl/styles.xml", xml::write(&styles)),
@@ -1257,7 +1339,7 @@ pub fn workbook_bytes(ledger: &Ledger) -> Result<Vec<u8>, String> {
         ("xl/workbook.xml", xml::write(&wb)),
         ("xl/_rels/workbook.xml.rels", xml::write(&rels)),
         ("[Content_Types].xml", xml::write(&ct)),
-        ("xl/worksheets/guide.xml", xml::write(&guide_sheet(ledger))),
+        ("xl/worksheets/guide.xml", xml::write(&guide)),
     ];
     let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -1299,6 +1381,30 @@ pub fn prior_december_missing(ledger: &Ledger) -> String {
 
 /// 결과를 저장한다. 원천 파일을 덮어쓰지 않고, 임시 파일에 다 쓴 뒤 바꿔 넣는다.
 pub fn save(path: &Path, ledger: &Ledger, sources: &[Sheet], overwrite: bool) -> Result<(), String> {
+    save_inner(path, ledger, None, sources, overwrite)
+}
+
+/// 미리보기와 같은 정정 표를 원천 파일과 분리해 저장한다.
+pub fn save_review(
+    path: &Path,
+    ledger: &Ledger,
+    original: &Ledger,
+    sources: &[Sheet],
+    overwrite: bool,
+) -> Result<(), String> {
+    if ledger.deferred && !ledger.has_prior_december() {
+        return Err(prior_december_missing(ledger));
+    }
+    save_inner(path, ledger, Some(original), sources, overwrite)
+}
+
+fn save_inner(
+    path: &Path,
+    ledger: &Ledger,
+    original: Option<&Ledger>,
+    sources: &[Sheet],
+    overwrite: bool,
+) -> Result<(), String> {
     let full = std::path::absolute(path).map_err(|e| e.to_string())?;
     let ext_ok = full.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("xlsx"));
     if !ext_ok {
@@ -1311,7 +1417,7 @@ pub fn save(path: &Path, ledger: &Ledger, sources: &[Sheet], overwrite: bool) ->
     if !overwrite && full.exists() {
         return Err("같은 이름의 결과 파일이 있습니다.".into());
     }
-    let bytes = workbook_bytes(ledger)?;
+    let bytes = build_bytes(ledger, original)?;
     let dir = full.parent().ok_or("저장할 폴더를 찾을 수 없습니다.")?;
     let tmp = dir.join(format!(".taxass-{}.tmp", std::process::id()));
     let result = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &full));

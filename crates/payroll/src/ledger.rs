@@ -45,10 +45,18 @@ pub const LABELS: [&str; 24] = [
 pub const EXTRA_KEYS: [&str; 13] =
     ["D13", "D20", "D1", "E1", "F1", "E2", "F2", "H22", "H23", "I23", "J23", "H24", "H25"];
 
+fn read_extra<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<(&'static str, Option<i64>)>, D::Error> {
+    let items: Vec<(String, Option<i64>)> = serde::Deserialize::deserialize(de)?;
+    if items.iter().map(|(k, _)| k.as_str()).ne(EXTRA_KEYS) {
+        return Err(serde::de::Error::custom("급여 집계 양식 버전이 다릅니다."));
+    }
+    Ok(EXTRA_KEYS.into_iter().zip(items.into_iter().map(|(_, v)| v)).collect())
+}
+
 pub type Grid = [[Option<i64>; 25]; 13];
 
 /// 중도퇴사자 목록의 한 사람과 급여대장에서 찾은 퇴사월(마지막 등재월)
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Exit {
     pub code: String,
     pub name: String,
@@ -62,7 +70,7 @@ pub struct Exit {
 /// 반기 신고 표에서 한 소득의 계 경계(각 계의 마지막 귀속월). 원천징수이행상황신고는 반기마다 지급 1~6월분과
 /// 지급 7~12월분을 내므로, 귀속월로 놓은 표에서 상반기 계는 1~5월(익월지급) 또는 1~6월(당월지급)이고 하반기 계는
 /// 그 다음 달부터 11월 또는 12월까지다. 11월에서 끝나면 12월(다음 해 1월 지급)은 계 뒤에 따로 둔다.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Halves {
     pub first: usize,
     pub second: usize,
@@ -87,7 +95,7 @@ impl Halves {
 }
 
 /// 귀속년월과 지급월이 다른 건이 있는 사업·기타소득(표는 늘 귀속월 기준이고, 반기 계의 경계를 지급일로 정한다)
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct PaidLater {
     pub halves: Halves,
     /// 귀속년월과 지급월이 다른 건수
@@ -99,7 +107,7 @@ pub struct PaidLater {
 }
 
 /// 사업·기타소득 한 건(귀속년월, 지급일, 지급액)
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct Moved {
     /// 귀속년월
     pub year: i32,
@@ -131,12 +139,13 @@ fn unique<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
     matches.next().is_none().then_some(first)
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct Ledger {
     /// `[월][열]`. 0열은 쓰지 않는다. 0행은 전년도 12월(귀속) 급여대장(익월지급용, 넣었을 때만)과 사업·기타소득의
     /// 전년도 이전 귀속분(있을 때만). 사업·기타소득도 귀속월 기준이다.
     pub v: Grid,
     /// `EXTRA_KEYS` 순서의 단일 칸 값
+    #[serde(deserialize_with = "read_extra")]
     pub extra: Vec<(&'static str, Option<i64>)>,
     pub notes: Vec<String>,
     /// 급여대장 파일명의 사업장명(`사업장명-YYYYMM.xlsx`)
@@ -233,7 +242,7 @@ fn parse_int(s: &str) -> Option<i64> {
 }
 
 impl Ledger {
-    fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             v: [[None; 25]; 13],
             extra: EXTRA_KEYS.iter().map(|k| (*k, None)).collect(),
@@ -360,7 +369,7 @@ impl Ledger {
             data.year = first.payroll_year;
             data.employer = first.employer.clone();
         }
-        data.read_months(&monthly)?;
+        data.read_months(&monthly, 12)?;
         let mut no_pay = no_pay.to_vec();
         no_pay.sort_unstable();
         for &m in &no_pay {
@@ -406,7 +415,7 @@ impl Ledger {
 
     /// 중도퇴사자 목록의 사원을 사원코드(없으면 성명)로 급여대장에서 찾아 퇴사월을 붙인다.
     /// 퇴사월은 원본 규칙으로 추정한 퇴사월, 없으면 마지막 등재월이다.
-    fn read_exits(&mut self, s: &Sheet) -> Result<(), String> {
+    pub(crate) fn read_exits(&mut self, s: &Sheet) -> Result<(), String> {
         let code_col = s.need(1, "Code")?;
         let name_col = s.need(1, "사원명")?;
         let mut exits = Vec::new();
@@ -434,7 +443,7 @@ impl Ledger {
 
     /// 퇴직소득 자료의 퇴직금·소득세·지방소득세를 중도퇴사자 목록의 사람에게 붙인다(사원코드, 없으면 성명).
     /// 사원코드가 빈 행(맨 아래 순인원 합계 등)은 건너뛴다.
-    fn read_retirement(&mut self, s: &Sheet) -> Result<(), String> {
+    pub(crate) fn read_retirement(&mut self, s: &Sheet) -> Result<(), String> {
         let code_col = s.need(1, "Code")?;
         let name_col = s.need(1, "사원명")?;
         let cols = [s.need(1, "퇴직금")?, s.need(1, "소득세")?, s.need(1, "지방소득세")?];
@@ -489,7 +498,7 @@ impl Ledger {
     /// 익월지급 업체의 전년도 12월(귀속) 급여대장을 `v[0]`에 모은다. 결과 시트 맨 위 한 줄로만 쓰고
     /// 계·총계에는 넣지 않는다. 퇴사 추정은 12월 규칙과 같다: 올해 대장에 다시 나오지 않고 일반 세목에
     /// 음수 환급이 있으면 중도퇴사(G·I·J열). 누적 지급액(H열)은 전년도 자료가 없어 비운다.
-    fn read_prior_december(&mut self, s: &Sheet) -> Result<(), String> {
+    pub(crate) fn read_prior_december(&mut self, s: &Sheet) -> Result<(), String> {
         let label = "전년도 12월 급여대장";
         let code = s.need(1, "사원코드")?;
         let name = s.need(1, "사원명")?;
@@ -560,7 +569,7 @@ impl Ledger {
         Ok(())
     }
 
-    fn read_months(&mut self, monthly: &[&Sheet]) -> Result<(), String> {
+    pub(crate) fn read_months(&mut self, monthly: &[&Sheet], through: usize) -> Result<(), String> {
         let mut cumulative: HashMap<String, i64> = HashMap::new();
         let mut index: HashMap<String, usize> = HashMap::new();
         let mut employee_meals: HashMap<String, i64> = HashMap::new();
@@ -629,7 +638,8 @@ impl Ledger {
                 let line = [s.money(row, taxes[0], false)?, s.money(row, taxes[1], false)?];
                 let refund = line.iter().any(|v| *v < 0);
                 let last_row = last[&id] == s.month;
-                let inferred_exit = last_row && (m < 12 || refund);
+                // 진행 중인 장부의 마지막 달은 다음 달 자료가 오기 전까지 전원 퇴사로 보지 않는다.
+                let inferred_exit = last_row && (m < through || refund);
                 let e = *index.entry(id.clone()).or_insert_with(|| {
                     self.employees.push(Employee {
                         code: id.clone(),
@@ -730,7 +740,8 @@ impl Ledger {
         Ok(())
     }
 
-    fn daily(&mut self, s: &Sheet) -> Result<(), String> {
+    pub(crate) fn daily(&mut self, s: &Sheet) -> Result<[i64; 13], String> {
+        let mut records = [0; 13];
         let month = s.need(1, "지급월")?;
         let id = s.need(1, "주민등록번호")?;
         let person = s.need(1, "성명")?;
@@ -763,11 +774,12 @@ impl Ledger {
             self.add(m, 16, l)?;
             other += s.money(row, exempt, false)?.abs();
             self.day_records += 1;
+            records[m] += 1;
         }
         if other != 0 {
             self.notes.push("일용직 비과세소득이 있습니다. 일용 지급액은 원천의 과세소득만 합산했습니다.".into());
         }
-        Ok(())
+        Ok(records)
     }
 
     fn person_key(&mut self, s: &Sheet, row: u32, id: u32, name: u32) -> Result<String, String> {
@@ -796,7 +808,8 @@ impl Ledger {
         Ok(a)
     }
 
-    fn income(&mut self, s: &Sheet, other: bool) -> Result<(), String> {
+    pub(crate) fn income(&mut self, s: &Sheet, other: bool) -> Result<[i64; 13], String> {
+        let mut records = [0; 13];
         let name = s.need(1, "소득자명")?;
         let id = s.need(1, if other { "주민(사업자)등록번호" } else { "주민(외국인)등록번호" })? + 1;
         let date = s.need(1, "지급년월일")?;
@@ -865,6 +878,7 @@ impl Ledger {
             }
             // 표는 귀속월 기준이다. 0행은 전년도 이전 귀속분(반기 신고 표의 맨 위 줄).
             let ar = if ay == self.year { am as usize } else { 0 };
+            records[ar] += 1;
             if people.insert(format!("{ar}/{key}")) {
                 self.add(ar, dest, 1)?;
             }
@@ -909,7 +923,7 @@ impl Ledger {
                 skipped
             ));
         }
-        Ok(())
+        Ok(records)
     }
 }
 

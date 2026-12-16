@@ -1,0 +1,206 @@
+use super::*;
+use std::path::Path;
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/fixtures/full").join(name)
+}
+fn employee(code: &str) -> Office {
+    Office { code: code.into(), name: "가상상사".into() }
+}
+fn tab() -> PayrollTab {
+    let mut tab = PayrollTab {
+        db: Some(Store::open(Path::new(":memory:")).unwrap()),
+        employers: EmployerNames::new(PathBuf::new()),
+        ..Default::default()
+    };
+    tab.open_book(employee("001"), 2024).unwrap();
+    tab
+}
+
+fn poll(t: &mut PayrollTab, events: Vec<Event>) {
+    t.wehago =
+        Some(Wehago { link: Arc::new(Link::with_events(events)), extension: Ok(PathBuf::new()), register_error: None });
+    t.poll_fetch();
+}
+fn receive(
+    t: &mut PayrollTab,
+    kinds: &[&'static str],
+    files: Vec<PathBuf>,
+    todo: &[&str],
+    empty: &[u32],
+    absent: &[&str],
+) {
+    let version = t.selected().unwrap().version();
+    t.fetch = Fetch {
+        since: Some(Instant::now()),
+        kinds: kinds.to_vec(),
+        target: Some((version, t.period)),
+        ..Fetch::default()
+    };
+    let done = Event::Done {
+        files,
+        todo: todo.iter().map(|k| k.to_string()).collect(),
+        empty: empty.to_vec(),
+        empty_kinds: absent.iter().map(|k| k.to_string()).collect(),
+    };
+    poll(t, vec![Event::Started, done]);
+}
+
+fn sal(m: u32) -> PathBuf {
+    fixture(&format!("가상상사-2024{m:02}.xlsx"))
+}
+
+#[test]
+fn download_checks_annual_type_employer_and_year_before_replacing() {
+    let mut t = tab();
+    let dir = std::env::temp_dir().join(format!("taxass-filing-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let copy = |s: &str| {
+        let p = dir.join(s);
+        std::fs::copy(fixture("일용직급여.xlsx"), &p).unwrap();
+        p
+    };
+    for name in ["가상상사-사업소득-2024.xlsx", "가상다른-일용직-2024.xlsx", "가상상사-일용직-2023.xlsx"]
+    {
+        receive(&mut t, &["daily"], vec![copy(name)], &[], &[], &[]);
+        assert!(!t.selected().unwrap().ledger().has_daily);
+        assert!(!t.error.is_empty());
+    }
+    receive(&mut t, &["daily"], vec![copy("가상상사-일용직-2024.xlsx")], &[], &[], &[]);
+    let b = t.selected().unwrap();
+    assert!(b.ledger().has_daily);
+    // 일용직만 받은 경우 급여를 12개월 모두 없음으로 간주하지 않는다.
+    assert_eq!(b.status()[0], [Status::Missing; 13]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn incomplete_or_failed_download_never_fills_gaps_from_previous_run() {
+    let mut t = tab();
+    t.period = Period::First;
+    receive(&mut t, &["monthly", "exits"], vec![sal(1)], &[], &[2, 3, 4, 5, 6], &["exits"]);
+    assert_eq!(t.selected().unwrap().ledger().no_pay, [2, 3, 4, 5, 6]);
+    let before = t.selected().unwrap().version();
+    receive(&mut t, &["monthly"], vec![sal(2)], &[], &[3, 4, 5, 6], &[]);
+    assert!(!t.error.is_empty());
+    receive(&mut t, &["monthly"], vec![sal(2)], &["급여대장"], &[1, 3, 4, 5, 6], &[]);
+    assert!(!t.error.is_empty());
+    receive(&mut t, &["monthly"], vec![fixture("missing.xlsx")], &[], &[], &[]);
+    assert!(!t.error.is_empty());
+    assert_eq!(before, t.selected().unwrap().version());
+    assert_eq!(t.selected().unwrap().status()[0][1], Status::Data);
+}
+#[test]
+fn missing_pay_needs_confirmation_and_manual_replacement_affects_one_month() {
+    let mut t = tab();
+    let s = Sheet::read(&sal(2)).unwrap();
+    t.change(Change::Import(Period::First, Batch { files: &[s], ..Default::default() })).unwrap();
+    let missing = t.selected().unwrap().missing(Period::First).unwrap();
+    assert_eq!(missing, [1, 3, 4, 5, 6]);
+    t.change(Change::Import(Period::First, Batch { empty_pay: &missing, ..Default::default() })).unwrap();
+    t.render().unwrap();
+    let token = t.preview.as_ref().unwrap().version.clone();
+    t.preview.as_mut().unwrap().checked = true;
+    t.change(Change::Import(Period::First, Batch { files: &[Sheet::read(&sal(3)).unwrap()], ..Default::default() }))
+        .unwrap();
+    assert_eq!(t.selected().unwrap().ledger().no_pay, [1, 4, 5, 6]);
+    assert!(t.preview.is_none());
+    assert!(t.change(Change::Close(Period::First, &token)).is_err());
+}
+#[test]
+fn a_closed_period_is_excluded_from_import_and_double_checked_on_receipt() {
+    let mut t = tab();
+    t.change(Change::Import(
+        Period::First,
+        Batch { empty_pay: &[1, 2, 3, 4, 5, 6], empty_types: &[1, 2, 3, 4, 5], ..Default::default() },
+    ))
+    .unwrap();
+    t.render().unwrap();
+    let v = t.preview.as_ref().unwrap().version.clone();
+    t.change(Change::Close(Period::First, &v)).unwrap();
+    t.period = Period::All;
+    let full = (1..=12).map(sal).collect();
+    receive(&mut t, &["monthly", "exits"], full, &[], &[], &["exits"]);
+    assert!(t.error.contains("요청"));
+    assert_eq!(t.selected().unwrap().status()[0][1], Status::Empty);
+    receive(&mut t, &["monthly", "exits"], (7..=12).map(sal).collect(), &[], &[], &["exits"]);
+    assert!(t.error.is_empty(), "{}", t.error);
+    assert_eq!(t.selected().unwrap().status()[0][7], Status::Data);
+    let denied = Batch { files: &[Sheet::read(&sal(1)).unwrap()], ..Default::default() };
+    assert!(t.change(Change::Import(Period::All, denied)).is_err());
+}
+#[test]
+fn manual_and_browser_path_create_the_same_result_sheet() {
+    let mut auto = tab();
+    let mut manual = tab();
+    let files: Vec<_> = (1..=12).map(sal).collect();
+    let read = files.iter().map(|p| Sheet::read(p).unwrap()).collect::<Vec<_>>();
+    manual
+        .change(Change::Import(Period::All, Batch { files: &read, empty_types: &[4], ..Default::default() }))
+        .unwrap();
+    receive(&mut auto, &["monthly", "exits"], files, &[], &[], &["exits"]);
+    assert_eq!(auto.selected().unwrap().ledger(), manual.selected().unwrap().ledger());
+    manual.render().unwrap();
+    auto.render().unwrap();
+    assert_eq!(manual.preview.unwrap().cells, auto.preview.unwrap().cells);
+}
+#[test]
+fn unknown_and_duplicate_company_require_manual_mapping_before_run() {
+    let mut t = tab();
+    t.open_book(employee("002"), 2024).unwrap();
+    t.book = None;
+    for name in ["다른회사", "가상상사"] {
+        t.fetch = Fetch { since: Some(Instant::now()), kinds: vec!["daily"], ..Default::default() };
+        poll(&mut t, vec![Event::Site { company: name.into(), year: 2024, tab_id: 7 }]);
+        assert!(t.book.is_none());
+        assert!(t.fetch.target.is_none());
+        assert!(t.error.contains("업체 코드"));
+    }
+}
+#[test]
+fn new_site_does_not_inherit_last_company_state() {
+    let mut t = tab();
+    let office = Office { code: "002".into(), name: "두번째".into() };
+    t.open_book(office.clone(), 2024).unwrap();
+    t.open_book(employee("001"), 2024).unwrap();
+    t.fetch = Fetch { since: Some(Instant::now()), kinds: vec!["daily"], ..Default::default() };
+    assert_eq!(t.prepare_site("두번째".into(), 2024).unwrap(), office);
+    assert_eq!(t.selected().unwrap().office(), &office);
+    assert!(t.fetch.target.is_none());
+}
+#[test]
+fn late_result_is_ignored_after_book_change() {
+    let mut t = tab();
+    t.fetch = Fetch {
+        since: Some(Instant::now()),
+        kinds: vec!["daily"],
+        target: Some((t.selected().unwrap().version(), Period::All)),
+        ..Default::default()
+    };
+    t.open_book(employee("002"), 2024).unwrap();
+    poll(&mut t, vec![Event::Done { files: vec![], todo: vec![], empty: vec![], empty_kinds: vec!["daily".into()] }]);
+    assert!(!t.selected().unwrap().ledger().has_daily);
+    assert!(t.error.contains("장부"));
+}
+#[test]
+fn both_tabs_render_without_a_browser_or_real_files() {
+    let mut t = tab();
+    poll(&mut t, vec![]);
+    t.change(Change::Import(Period::First, Batch { files: &[Sheet::read(&sal(1)).unwrap()], ..Default::default() }))
+        .unwrap();
+    egui::__run_test_ui(|ui| t.ui(ui));
+    t.view = View::Summary;
+    egui::__run_test_ui(|ui| t.ui(ui));
+    assert!(!t.preview.unwrap().cells.is_empty());
+}
+#[test]
+fn chosen_kinds_follow_the_extension_steps() {
+    assert!(fetch_kinds(&[false; 5]).is_empty());
+    assert_eq!(fetch_kinds(&[false, true, false, false, false]), ["daily"]);
+    assert_eq!(fetch_kinds(&[true, false, false, false, true]), ["monthly", "exits", "retirement"]);
+    let all = fetch_kinds(&[true; 5]);
+    assert_eq!(all.len(), 6);
+    let content = include_str!("../../../payroll/extension/content.js");
+    for key in all {
+        assert!(content.contains(&format!("\"{key}\"],")), "확장 단계에 {key} 키가 있어야 한다");
+    }
+}

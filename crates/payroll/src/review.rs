@@ -7,7 +7,7 @@
 use crate::ledger::Ledger;
 
 /// 한 사원의 한 달 급여대장 행
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EmployeeMonth {
     /// 지급액계
     pub gross: i64,
@@ -25,7 +25,7 @@ impl EmployeeMonth {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct Employee {
     pub code: String,
     pub name: String,

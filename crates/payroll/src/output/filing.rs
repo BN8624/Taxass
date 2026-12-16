@@ -1,0 +1,361 @@
+//! 같은 양식에서 정정 전후를 대조한다. 당초값은 숫자처럼 보이는 **텍스트**라서
+//! 월별 SUM·COUNT에 들어가지 않는다. 하단의 실제 숫자와 수식은 원래 형식 그대로 둔다.
+
+use super::*;
+use std::collections::{BTreeMap, HashSet};
+
+mod preview;
+pub use preview::{Preview, preview};
+
+const RED: &str = "FFB91C1C";
+
+#[derive(Clone, Hash, Eq, PartialEq)]
+pub(super) enum ExitKey {
+    Person(Option<u32>, String),
+    Month(u32),
+    Half(u32),
+}
+
+impl ExitKey {
+    pub(super) fn person(x: &Exit) -> Self {
+        let code =
+            if x.code.trim().is_empty() { format!("이름:{}", x.name) } else { format!("코드:{}", x.code.trim()) };
+        Self::Person(x.month, code)
+    }
+}
+
+/// 바뀐 줄 → 양식 열 번호 → 당초값. 월 열 추가와 행 추가를 하기 전의 좌표다.
+#[derive(Default)]
+pub(super) struct Changes(BTreeMap<usize, BTreeMap<usize, String>>);
+
+impl Changes {
+    fn number(&mut self, r: usize, c: usize, new: Option<i64>, old: Option<i64>) {
+        if new != old {
+            self.0.entry(r).or_default().insert(c, old.map(num).unwrap_or_else(|| "없음".into()));
+        }
+    }
+
+    pub(super) fn compare(
+        &mut self,
+        sheet: &mut Element,
+        ledger: &Ledger,
+        new: &Writer,
+        original: &Ledger,
+        old: &Writer,
+    ) -> Result<(), String> {
+        let a = Layout::of(ledger);
+        let b = Layout::of(original);
+        // 사업·기타의 지급 반기가 바뀌어도 같은 달·같은 소계를 비교한다.
+        for c in 2..=24 {
+            if c > SALARY_LAST_COL && !group_visible(ledger, (c - 13) / 4) {
+                continue;
+            }
+            let name = col(c);
+            let mut pair = |r: usize, prev: usize| {
+                self.number(r, c, new.get(&format!("{name}{r}")), old.get(&format!("{name}{prev}")));
+            };
+            for r in 1..=4 {
+                pair(r, r);
+            }
+            for m in 1..=12 {
+                pair(a.month_row_in(m, c), b.month_row_in(m, c));
+            }
+            if a.semiannual {
+                for ((r, _), (prev, _)) in a.rows_of(c).sums().into_iter().zip(b.rows_of(c).sums()) {
+                    pair(r, prev);
+                }
+            }
+            for r in a.row(21)..=a.row(27) {
+                pair(r, r);
+            }
+        }
+        let grid = sheet.child_mut("sheetData").ok_or("양식에 급여 표가 없습니다.")?;
+        if self.0.contains_key(&4) && !a.groups.iter().any(|g| g.prior) {
+            set_text(grid, "A4", "12");
+        }
+
+        // 퇴직소득은 행 번호 대조 금지: 인원이 바뀌거나 명단 순서가 달라질 수 있다.
+        let prior: HashMap<_, _> = old.exit_keys.iter().map(|(&r, k)| (k, r)).collect();
+        let present: HashSet<_> = new.exit_keys.values().collect();
+        if prior.len() != old.exit_keys.len() || present.len() != new.exit_keys.len() {
+            return Err("같은 퇴사월에 같은 사원코드가 두 번 있어 퇴직소득을 대조할 수 없습니다.".into());
+        }
+        let old_names: HashMap<_, _> = original.exits.iter().map(|x| (ExitKey::person(x), &x.name)).collect();
+        let names: HashMap<_, _> = ledger.exits.iter().map(|x| (ExitKey::person(x), &x.name)).collect();
+        for (&r, key) in &new.exit_keys {
+            if names.get(key) != old_names.get(key) {
+                let label = old_names.get(key).map_or("없음", |x| x.as_str());
+                self.0.entry(r).or_default().insert(3, label.into());
+            }
+            for c in 4..=7 {
+                let name = col(c);
+                let before = prior.get(key).and_then(|prev| old.get(&format!("{name}{prev}")));
+                self.number(r, c, new.get(&format!("{name}{r}")), before);
+            }
+        }
+        // 정정으로 사라진 사람도 반드시 보인다. 이 행은 현재 월계/반기 계 수식에서 제외한다.
+        let header = a.row(27) + EXITS_GAP;
+        let mut end = new.exit_keys.keys().next_back().copied().unwrap_or(header);
+        for (&r, key) in &old.exit_keys {
+            let ExitKey::Person(m, _) = key else { continue };
+            if present.contains(key) {
+                continue;
+            }
+            if end == header {
+                set_text(grid, &format!("B{header}"), "퇴직소득");
+            }
+            end += 1;
+            set_text(grid, &format!("B{end}"), &m.map_or("?".to_string(), |m| m.to_string()));
+            set_text(grid, &format!("C{end}"), "삭제");
+            self.0.entry(end).or_default().insert(3, old_names[key].clone());
+            for c in 5..=7 {
+                self.number(end, c, None, old.get(&format!("{}{r}", col(c))));
+            }
+        }
+        if end > header
+            && let Some(d) = sheet.child_mut("dimension")
+        {
+            d.set_attr("ref", format!("A1:X{end}"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn render(
+        &self,
+        sheet: &mut Element,
+        styles: &mut Element,
+        guide: &mut Element,
+        layout: Layout,
+        inserted: &[(usize, Rows)],
+    ) -> Result<(), String> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        let shifted: Vec<usize> = self.0.keys().copied().collect();
+        let dest = |r: usize| r + shifted.partition_point(|&start| start <= r);
+        let shift = |s: &str| {
+            RE_CELL_REF
+                .replace_all(s, |c: &regex::Captures| {
+                    format!("{}{}{}{}", &c[1], &c[2], &c[3], dest(c[4].parse().unwrap()))
+                })
+                .into_owned()
+        };
+        let (grid_pos, mut grid) = take_child(sheet, "sheetData");
+        for row in grid.elements_mut().filter(|e| e.local() == "row") {
+            let r = dest(row_no(row) as usize);
+            row.set_attr("r", r);
+            row.remove_attr("spans");
+            for c in row.elements_mut().filter(|e| e.local() == "c") {
+                c.set_attr("r", format!("{}{r}", col_name(col_index(c.attr("r").unwrap()))));
+                if let Some(f) = c.child_mut("f") {
+                    let formula = shift(&f.text());
+                    f.remove_nodes();
+                    f.children.push(Node::Text(formula));
+                    if let Some(range) = f.attr("ref").map(shift) {
+                        f.set_attr("ref", range);
+                    }
+                }
+            }
+        }
+        if let Some(d) = sheet.child_mut("dimension") {
+            let last = shift(d.attr("ref").unwrap_or_default());
+            d.set_attr("ref", format!("A1:{}", last.split(':').next_back().unwrap()));
+        }
+
+        let merges = sheet.child_mut("mergeCells").ok_or("양식에 병합 정보가 없습니다.")?;
+        for m in merges.elements_mut() {
+            if let Some(range) = m.attr("ref").map(shift) {
+                m.set_attr("ref", range);
+            }
+        }
+        let (red, pale, top_styles) = styles_for_review(styles)?;
+        let mut month_cols = vec!["A".to_string()];
+        month_cols.extend(inserted.iter().enumerate().map(|(i, &(first, _))| col(first + i)));
+        let mut widths: HashMap<String, f64> = HashMap::new();
+        for (&r, delta) in &self.0 {
+            let lower = dest(r);
+            let upper = lower - 1;
+            let mut labels = vec![];
+            let last = if r > layout.row(27) {
+                labels.push("B".to_string());
+                if !delta.contains_key(&3) {
+                    labels.push("C".to_string());
+                }
+                7
+            } else if r <= 3 {
+                if r == 1 {
+                    labels.extend(["A".to_string(), "C".to_string()]);
+                }
+                6
+            } else {
+                if r <= layout.row(21) {
+                    labels.extend(month_cols.iter().cloned());
+                } else {
+                    labels.push("A".to_string());
+                }
+                24 + inserted.len()
+            };
+            // 같은 달/계의 두 줄만 한 색으로 묶고 월 표시는 한 번만 한다.
+            for i in 1..=last {
+                let a = col(i);
+                let top = format!("{a}{upper}");
+                let bottom = format!("{a}{lower}");
+                let current = cell(&mut grid, &bottom);
+                let style = current.attr("s").and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+                current.set_attr("s", pale[style]);
+                if labels.contains(&a) && !current.children.is_empty() {
+                    let mut label = current.clone();
+                    label.set_attr("r", &top);
+                    label.set_attr("s", top_styles[style]);
+                    current.remove_nodes();
+                    current.remove_attr("t");
+                    *cell(&mut grid, &top) = label;
+                    merges.push(Element::new("mergeCell").with_attr("ref", format!("{top}:{bottom}")));
+                } else {
+                    cell(&mut grid, &top).set_attr("s", top_styles[0]);
+                }
+            }
+            for (&c, text) in delta {
+                let a = final_col(c, inserted);
+                let address = format!("{a}{upper}");
+                set_text(&mut grid, &address, text);
+                cell(&mut grid, &address).set_attr("s", red);
+                let width = widths.entry(a).or_default();
+                *width = width.max(text_width(text) + 2.0);
+            }
+            if let Some(row) = grid.elements_mut().find(|row| row_no(row) as usize == upper) {
+                row.set_attr("ht", 14);
+                row.set_attr("customHeight", 1);
+            }
+        }
+        let count = merges.elements().count();
+        merges.set_attr("count", count);
+        if let Some(cols) = sheet.child_mut("cols") {
+            for c in cols.elements_mut() {
+                if let Some(a) = c.attr("min").and_then(|s| s.parse::<u32>().ok())
+                    && let Some(&w) = widths.get(&col_name(a))
+                    && w > c.attr("width").and_then(|s| s.parse().ok()).unwrap_or(0.0)
+                {
+                    c.set_attr("width", fmt_width(w));
+                }
+            }
+        }
+        sheet.children[grid_pos] = Node::Element(grid);
+        update_guide(guide, dest);
+        Ok(())
+    }
+}
+
+fn append(parent: &mut Element, child: Element) -> usize {
+    let n = parent.elements().count();
+    parent.push(child);
+    parent.set_attr("count", n + 1);
+    n
+}
+
+type ReviewStyles = (usize, Vec<usize>, Vec<usize>);
+
+fn styles_for_review(styles: &mut Element) -> Result<ReviewStyles, String> {
+    let fonts = styles.child_mut("fonts").ok_or("양식에 글꼴 정보가 없습니다.")?;
+    let font = Element::new("font")
+        .with_child(Element::new("sz").with_attr("val", 9))
+        .with_child(Element::new("color").with_attr("rgb", RED))
+        .with_child(Element::new("name").with_attr("val", "맑은 고딕"));
+    let red_font = append(fonts, font);
+    let fills = styles.child_mut("fills").ok_or("양식에 배경 정보가 없습니다.")?;
+    let fill = append(
+        fills,
+        Element::new("fill").with_child(
+            Element::new("patternFill")
+                .with_attr("patternType", "solid")
+                .with_child(Element::new("fgColor").with_attr("rgb", "FFEFF6FF"))
+                .with_child(Element::new("bgColor").with_attr("indexed", 64)),
+        ),
+    );
+    // 연속으로 정정된 달도 경계가 보이도록 위쪽에만 선을 넣는다.
+    let border = append(
+        styles.child_mut("borders").ok_or("양식에 테두리 정보가 없습니다.")?,
+        Element::new("border")
+            .with_child(Element::new("left"))
+            .with_child(Element::new("right"))
+            .with_child(
+                Element::new("top")
+                    .with_attr("style", "thin")
+                    .with_child(Element::new("color").with_attr("rgb", "FFBDD2EC")),
+            )
+            .with_child(Element::new("bottom"))
+            .with_child(Element::new("diagonal")),
+    );
+    let xfs = styles.child_mut("cellXfs").ok_or("양식에 셀 서식이 없습니다.")?;
+    let old: Vec<_> = xfs.elements().cloned().collect();
+    let mut pale = Vec::new();
+    let mut top = Vec::new();
+    for xf in old {
+        let xf = xf.with_attr("fillId", fill).with_attr("applyFill", 1);
+        pale.push(append(xfs, xf.clone()));
+        top.push(append(xfs, xf.with_attr("borderId", border).with_attr("applyBorder", 1)));
+    }
+    let red = append(
+        xfs,
+        Element::new("xf")
+            .with_attr("fontId", red_font)
+            .with_attr("fillId", fill)
+            .with_attr("borderId", border)
+            .with_attr("applyBorder", 1)
+            .with_attr("xfId", 0)
+            .with_attr("numFmtId", 0)
+            .with_attr("applyFont", 1)
+            .with_attr("applyFill", 1)
+            .with_attr("applyAlignment", 1)
+            .with_child(Element::new("alignment").with_attr("horizontal", "right").with_attr("vertical", "center")),
+    );
+    Ok((red, pale, top))
+}
+
+/// 안내의 셀 주소와 '7~12행' 등도 실제 결과 시트 행 번호로 바꾼다.
+fn update_guide(guide: &mut Element, dest: impl Fn(usize) -> usize) {
+    static ADDRESS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"([A-Z]{1,2})([0-9]+)|([0-9]+)~([0-9]+)행|([0-9]+)행").unwrap());
+    let Some(grid) = guide.child_mut("sheetData") else { return };
+    for row in grid.elements_mut() {
+        // 사원코드·성명이 엑셀 주소처럼 생겨도 원문은 바꾸지 않는다.
+        let key = row.elements().next().map(Element::text).unwrap_or_default();
+        if matches!(key.as_str(), CHECK_KEY | "입력 내역") {
+            continue;
+        }
+        let Some(value) = row.elements_mut().nth(1).and_then(|e| e.child_mut("is")).and_then(|e| e.child_mut("t"))
+        else {
+            continue;
+        };
+        let text = value.text();
+        let (prefix, body) = if key == REVIEW_KEY {
+            let Some((_, body)) = text.rsplit_once(" · ") else { continue };
+            text.split_at(text.len() - body.len())
+        } else {
+            ("", text.as_str())
+        };
+        let new = ADDRESS
+            .replace_all(body, |c: &regex::Captures| {
+                let n = |idx: usize| dest(c[idx].parse().unwrap_or(0));
+                if c.get(1).is_some() {
+                    format!("{}{}", &c[1], n(2))
+                } else if c.get(3).is_some() {
+                    format!("{}~{}행", n(3), n(4))
+                } else {
+                    format!("{}행", n(5))
+                }
+            })
+            .into_owned();
+        value.remove_nodes();
+        value.children.push(Node::Text(format!("{prefix}{new}")));
+    }
+    let r = grid.elements().count() + 1;
+    grid.push(Element::new("row").with_attr("r", r).with_child(text_cell("A", r, "정정 표시")).with_child(text_cell(
+        "B",
+        r,
+        "같은 월·계에서 빨간 윗줄은 바뀐 칸의 당초 신고값, 아랫줄은 정정값입니다. 윗줄은 집계에 들어가지 않습니다.",
+    )));
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,14 +1,12 @@
 // 급여 화면과 크롬 '위하고 급여 받기' 확장 프로그램을 잇는 통로: 이름 있는 파이프로 받기를 시키고 진행 소식을 받는다
 //! 카드매출과 같은 방식이다. 앱이 파이프를 열어 두고, 크롬이 띄운 연결 도우미(Taxass 복사본)가 여기에 붙는다.
-//! 앱 → 확장: `{"type":"run","prior":bool,"kinds":[..],"id":n}` 한 줄. `kinds`는 받을 자료의 키다(`fetch_kinds`).
+//! 위하고의 업체·연도·탭을 먼저 읽고(probe → site), 앱이 마감 월을 제외한 뒤에만 받는다(runScoped).
 //! 확장 → 앱: hello, 요청에 대한 답(started / refused), 받는 동안의 status / log, 끝의 done / failed.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
-#[cfg(any(windows, test))]
-use serde_json::Value;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// 확장 프로그램이 찾는 연결 도우미 이름 (crates/payroll/extension/background.js 의 HOST와 같아야 함).
 pub const HOST_NAME: &str = "com.taxass.payroll";
@@ -47,6 +45,8 @@ pub fn register() -> anyhow::Result<PathBuf> {
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub enum Event {
+    /// 위하고 메인화면에서 읽은 정보. 파일명 변환 전의 업체명이다.
+    Site { company: String, year: i32, tab_id: i64 },
     /// 위하고 탭이 받기를 시작했다.
     Started,
     /// 받기를 시작하지 못했다(위하고 탭 없음, 메인화면이 아님 등).
@@ -57,28 +57,41 @@ pub enum Event {
     Log { text: String, bad: bool },
     /// 다 받았다: 받은 파일 전체 경로와 손으로 확인할 자료 이름.
     /// `empty`: 위하고에서 급여가 없는 달로 확인한 월(복사할지 묻는 창이 뜬 달)
-    Done { files: Vec<PathBuf>, todo: Vec<String>, empty: Vec<u32> },
+    /// empty_kinds: 빈 표로 확인한 연간 자료의 키. 누락·실패와 구별한다.
+    Done { files: Vec<PathBuf>, todo: Vec<String>, empty: Vec<u32>, empty_kinds: Vec<String> },
     /// 받는 중에 멈췄다(탭이 닫힘 등).
     Failed(String),
 }
 
 /// 확장 프로그램이 보낸 한 줄을 읽는다. hello(브라우저 이름)는 따로 돌려준다.
 #[cfg(any(windows, test))]
-fn parse(line: &str) -> Option<Result<Event, String>> {
-    let v: Value = serde_json::from_str(line).ok()?;
+fn parse(v: &Value) -> Option<Result<Event, String>> {
     let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
     let list = |k: &str| -> Vec<String> {
         v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
     };
     Some(Ok(match v["type"].as_str()? {
         "hello" => return Some(Err(v["browser"].as_str().unwrap_or("브라우저").to_string())),
+        "site" => {
+            let company = text("company");
+            match (v["year"].as_i64(), v["tabId"].as_i64()) {
+                (Some(year @ 1000..=9999), Some(tab_id @ 0..)) if !company.trim().is_empty() => {
+                    Event::Site { company, year: year as i32, tab_id }
+                }
+                _ => Event::Refused("위하고 업체·연도 또는 탭을 확인하지 못했습니다.".into()),
+            }
+        }
         "started" => Event::Started,
+        "refused" if text("message").starts_with("알 수 없는 요청:") => Event::Refused(
+            "Taxass 도우미 0.6.0 이상이 필요합니다. chrome://extensions에서 도우미를 새로고침해 주세요.".into(),
+        ),
         "refused" => Event::Refused(text("message")),
         "status" => Event::Status(text("text")),
         "log" => Event::Log { text: text("text"), bad: v["bad"].as_bool().unwrap_or(false) },
         "done" => Event::Done {
             files: list("files").into_iter().map(PathBuf::from).collect(),
             todo: list("todo"),
+            empty_kinds: list("emptyKinds"),
             empty: v["empty"]
                 .as_array()
                 .map(|a| {
@@ -91,6 +104,12 @@ fn parse(line: &str) -> Option<Result<Event, String>> {
     }))
 }
 
+#[derive(Clone, Copy)]
+enum Request {
+    Probe,
+    Run,
+}
+
 #[derive(Default)]
 struct State {
     /// 지금 붙어 있는 브라우저: (연결 번호, 이름, 보낼 통로)
@@ -99,14 +118,14 @@ struct State {
     /// 파이프를 열지 못한 이유 (예: Taxass가 이미 하나 더 켜져 있음).
     error: Option<String>,
     next_id: u64,
-    waiting: bool,
+    waiting: Option<Request>,
 }
 
 #[cfg(any(windows, test))]
 impl State {
     fn disconnect(&mut self) {
         self.client = None;
-        if std::mem::take(&mut self.waiting) {
+        if self.waiting.take().is_some() {
             self.events.push(Event::Failed("크롬 연결이 끊겨 받기를 중단했습니다. 연결되면 다시 눌러 주세요.".into()));
         }
     }
@@ -156,18 +175,66 @@ impl Link {
         self.state.lock().unwrap().error.clone()
     }
 
-    /// 위하고 탭에 받기를 시킨다. 답은 `take_events`로 온다(Started 또는 Refused).
-    pub fn run(&self, prior: bool, kinds: &[&str]) -> Result<(), String> {
+    /// 화면을 옮기거나 파일을 받지 않고 메인화면을 확인한다. 답은 Site 또는 Refused.
+    pub fn probe(&self) -> Result<(), String> {
+        self.request(Request::Probe, json!({"type": "probe"}))
+    }
+
+    /// months는 급여대장을 받을 귀속월만 담는다. 빈 목록은 전체가 아니라 급여 받기 생략이다.
+    /// 옛 확장은 run을 12개월 전체 받기로 해석하므로 다른 이름을 써서 구버전에서 안전하게 거절되도록 한다.
+    pub fn run_scoped(
+        &self,
+        prior: bool,
+        kinds: Vec<&'static str>,
+        company: String,
+        year: i32,
+        tab_id: i64,
+        months: Vec<u32>,
+    ) -> Result<(), String> {
+        if company.trim().is_empty() || !(1000..=9999).contains(&year) || tab_id < 0 {
+            return Err("위하고 업체·연도와 탭을 다시 확인해 주세요.".into());
+        }
+        if kinds.is_empty()
+            || kinds.iter().enumerate().any(|(i, k)| {
+                !matches!(*k, "monthly" | "exits" | "daily" | "business" | "other" | "retirement")
+                    || kinds[..i].contains(k)
+            })
+            || months.iter().enumerate().any(|(i, m)| !(1..=12).contains(m) || months[..i].contains(m))
+            || (months.is_empty() && kinds == ["monthly"])
+        {
+            return Err("받을 자료와 귀속월을 다시 선택해 주세요.".into());
+        }
+        self.request(
+            Request::Run,
+            json!({"type":"runScoped", "company":company, "year":year, "tabId":tab_id,
+                "prior":prior, "kinds":kinds, "months":months}),
+        )
+    }
+
+    fn request(&self, request: Request, mut msg: Value) -> Result<(), String> {
         let mut s = self.state.lock().unwrap();
+        if s.waiting.is_some() {
+            return Err("이미 위하고 요청을 처리 중입니다.".into());
+        }
         s.next_id += 1;
-        let id = s.next_id;
+        msg["id"] = json!(s.next_id);
         let Some((_, _, tx)) = &s.client else {
             return Err("크롬 확장 프로그램과 연결되지 않았습니다. 확장 프로그램을 설치했는지, 크롬이 켜져 있는지 확인해 주세요(크롬을 켠 뒤 30초쯤 걸릴 수 있습니다).".into());
         };
-        tx.send(json!({"type": "run", "prior": prior, "kinds": kinds, "id": id}).to_string())
-            .map_err(|_| "크롬 연결이 끊겼습니다. 잠시 뒤 다시 눌러 주세요.".to_string())?;
-        s.waiting = true;
+        tx.send(msg.to_string()).map_err(|_| "크롬 연결이 끊겼습니다. 잠시 뒤 다시 눌러 주세요.".to_string())?;
+        s.waiting = Some(request);
         Ok(())
+    }
+
+    /// 화면의 응답 대기 시간이 지나면 준비 중인 요청까지 취소한다. 늦은 답은 다음 요청과 섞지 않는다.
+    pub fn cancel(&self) {
+        let mut s = self.state.lock().unwrap();
+        s.events.clear();
+        if s.waiting.take().is_some()
+            && let Some((_, _, tx)) = &s.client
+        {
+            let _ = tx.send(json!({"type":"cancel", "id":s.next_id}).to_string());
+        }
     }
 
     /// 쌓인 소식을 꺼낸다.
@@ -204,10 +271,19 @@ impl Link {
                     if s.client.as_ref().is_none_or(|c| c.0 != id) {
                         break;
                     }
-                    match parse(&line) {
-                        Some(Ok(e)) if s.waiting => {
-                            if matches!(e, Event::Done { .. } | Event::Refused(_) | Event::Failed(_)) {
-                                s.waiting = false;
+                    let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                    match parse(&msg) {
+                        Some(Ok(e)) if s.waiting.is_some() && msg["id"].as_u64() == Some(s.next_id) => {
+                            // 이전 요청의 늦은 답, probe에 대한 파일 목록 등은 반영하지 않는다.
+                            let terminal = match (s.waiting, &e) {
+                                (_, Event::Failed(_) | Event::Refused(_))
+                                | (Some(Request::Probe), Event::Site { .. })
+                                | (Some(Request::Run), Event::Done { .. }) => true,
+                                (Some(Request::Run), Event::Started | Event::Status(_) | Event::Log { .. }) => false,
+                                _ => continue,
+                            };
+                            if terminal {
+                                s.waiting = None;
                             }
                             s.events.push(e);
                         }
@@ -256,6 +332,10 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+    fn parse(line: &str) -> Option<Result<Event, String>> {
+        super::parse(&serde_json::from_str(line).ok()?)
+    }
+
     #[test]
     fn reads_what_the_extension_sends() {
         assert_eq!(parse(r#"{"type":"hello","browser":"Chrome"}"#), Some(Err("Chrome".into())));
@@ -273,9 +353,18 @@ mod tests {
             Some(Ok(Event::Done {
                 files: vec![PathBuf::from(r"C:\d\가짜-202401.xlsx")],
                 todo: vec!["퇴직소득".into()],
+                empty_kinds: vec![],
                 empty: vec![3, 4]
             }))
         );
+        assert!(matches!(
+            parse(r#"{"type":"site","company":"가상상사","tabId":-1,"year":2024}"#),
+            Some(Ok(Event::Refused(_)))
+        ));
+        assert!(matches!(
+            parse(r#"{"type":"refused","message":"알 수 없는 요청: probe"}"#),
+            Some(Ok(Event::Refused(m))) if m.contains("새로고침")
+        ));
         assert_eq!(parse("not json"), None);
         assert_eq!(parse(r#"{"type":"unknown"}"#), None);
     }
@@ -312,6 +401,21 @@ mod tests {
         assert_eq!(pipe_for(EXTENSION_ID, br#"{"type":"hello","browser":"Chrome"}"#), pay);
     }
 
+    #[test]
+    fn timeout_cancels_only_the_waiting_request_and_allows_retry() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let link = Link::default();
+        link.state.lock().unwrap().client = Some((1, "Chrome".into(), tx));
+        link.probe().unwrap();
+        link.cancel();
+        link.cancel();
+        link.probe().unwrap();
+        let mut next = || serde_json::from_str::<Value>(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(next(), json!({"id":1, "type":"probe"}));
+        assert_eq!(next(), json!({"id":1, "type":"cancel"}));
+        assert_eq!(next(), json!({"id":2, "type":"probe"}));
+    }
+
     #[tokio::test]
     async fn disconnect_after_start_reports_failure() {
         let link = Arc::new(Link::default());
@@ -321,7 +425,7 @@ mod tests {
         while link.browser().is_none() {
             tokio::task::yield_now().await;
         }
-        link.run(false, &["monthly"]).unwrap();
+        link.run_scoped(false, vec!["monthly"], "가상상사".into(), 2024, 7, vec![3]).unwrap();
         let mut line = String::new();
         BufReader::new(&mut ext).read_line(&mut line).await.unwrap();
         ext.write_all(b"{\"id\":1,\"type\":\"started\"}\n").await.unwrap();
@@ -333,7 +437,7 @@ mod tests {
     #[tokio::test]
     async fn sends_run_and_collects_events_until_the_browser_leaves() {
         let link = Arc::new(Link::default());
-        assert!(link.run(false, &["monthly"]).is_err(), "연결 전에는 받기를 시킬 수 없다");
+        assert!(link.probe().is_err(), "연결 전에는 받기를 시킬 수 없다");
         let (app, ext) = tokio::io::duplex(1 << 16);
         let l = link.clone();
         let task = tokio::spawn(async move { l.handle(7, app).await });
@@ -345,19 +449,54 @@ mod tests {
         while link.browser().as_deref() != Some("Chrome") {
             tokio::task::yield_now().await;
         }
-        link.run(true, &["monthly", "exits"]).unwrap();
+        link.probe().unwrap();
+        assert!(link.probe().is_err(), "아직 이전 확인 요청이 끝나지 않음");
+        let probe: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(probe["type"], "probe");
+        let probe_id = probe["id"].as_u64().unwrap();
+        for msg in [
+            json!({"type":"done","id":probe_id}),
+            json!({"type":"site","company":"이전","year":2024,"tabId":9,"id":probe_id - 1}),
+            json!({"type":"site","company":"가상상사","year":2024,"tabId":7,"id":probe_id}),
+        ] {
+            w.write_all(format!("{msg}\n").as_bytes()).await.unwrap();
+        }
+        loop {
+            let events = link.take_events();
+            if !events.is_empty() {
+                assert_eq!(events, vec![Event::Site { company: "가상상사".into(), year: 2024, tab_id: 7 }]);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        for months in [vec![], vec![7, 7], vec![0], vec![13]] {
+            assert!(link.run_scoped(false, vec!["monthly"], "가상상사".into(), 2024, 7, months).is_err());
+        }
+        link.run_scoped(true, vec!["monthly", "exits"], "가상상사".into(), 2024, 7, vec![6, 7, 9]).unwrap();
         let sent: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
-        assert_eq!(sent["type"], "run");
+        assert_eq!(sent["type"], "runScoped");
+        assert_eq!(sent["company"], "가상상사");
+        assert_eq!(sent["year"], 2024);
+        assert_eq!(sent["tabId"], 7);
+        assert_eq!(sent["months"], json!([6, 7, 9]));
         assert_eq!(sent["prior"], true);
         assert_eq!(sent["kinds"], json!(["monthly", "exits"]));
         w.write_all(format!("{{\"id\":{},\"type\":\"started\"}}\n", sent["id"]).as_bytes()).await.unwrap();
-        w.write_all(b"{\"type\":\"done\",\"files\":[],\"todo\":[]}\n").await.unwrap();
+        for msg in [
+            json!({"type":"done","id":probe_id,"files":["stale.xlsx"]}),
+            json!({"type":"done","id":sent["id"],"files":[],"todo":[],"emptyKinds":["exits"]}),
+        ] {
+            w.write_all(format!("{msg}\n").as_bytes()).await.unwrap();
+        }
         drop(w);
         drop(lines);
         task.await.unwrap();
         assert_eq!(
             link.take_events(),
-            vec![Event::Started, Event::Done { files: vec![], todo: vec![], empty: vec![] }]
+            vec![
+                Event::Started,
+                Event::Done { files: vec![], todo: vec![], empty: vec![], empty_kinds: vec!["exits".into()] },
+            ]
         );
         assert_eq!(link.browser(), None, "브라우저가 떠나면 연결 없음으로 돌아간다");
     }
