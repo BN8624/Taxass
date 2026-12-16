@@ -134,8 +134,17 @@ impl Data {
             rows: v.rows.clone(),
         };
         let months: Vec<Sheet> = self.salary.range(1..).map(|(&m, v)| sheet(m, v)).collect();
-        let through = (1..=12).rev().find(|&m| self.status[0][m] != Status::Missing).unwrap_or(0);
-        fresh.read_months(&months.iter().collect::<Vec<_>>(), through)?;
+        // 급여 표 G~J열도 명단과 같은 근거로 계산한다. 다음 달 미입력은 부재와 다르다.
+        let listed: std::collections::HashMap<_, _> =
+            l.exits.iter().filter_map(|e| Some((e.employee.as_deref()?, e.reported_month))).collect();
+        fresh.read_months(&months.iter().collect::<Vec<_>>(), |code, m, refund| {
+            let absent_next = m < 12 && self.status[0][m + 1] != Status::Missing;
+            match listed.get(code) {
+                Some(Some(reported)) => *reported as usize == m,
+                Some(None) if m < 12 => absent_next,
+                _ => absent_next || refund,
+            }
+        })?;
         if let Some(prior) = self.salary.get(&0) {
             fresh.read_prior_december(&sheet(0, prior))?;
         }
@@ -155,7 +164,7 @@ impl Data {
                 l.net[m] = fresh.net[m];
             }
         }
-        // 다음 신고기간의 새 대장이 앞 기간의 퇴사 판정을 바꾸지 않게 한다.
+        // 마감한 기간의 퇴사 판정은 새 대장이 들어와도 고정한다.
         let prior: std::collections::HashMap<_, _> = l.employees.iter().map(|e| (&e.code, e.inferred_exit)).collect();
         for e in &mut fresh.employees {
             let old = prior.get(&e.code).copied().flatten();
@@ -237,27 +246,71 @@ impl Data {
         Ok(())
     }
 
+    // 연간 명단은 반기·월별 급여보다 먼저 올 수 있다. 잘린 마지막 등재월은
+    // 퇴사 근거가 아니다. 다음 달 부재가 확인되거나 연말에 도달해야 한다.
+    fn exit_month(&self, e: &crate::Exit) -> Option<u32> {
+        let person = e.match_employee(&self.ledger.employees)?;
+        let last = *person.listed().last()?;
+        if let Some(m) = e.reported_month {
+            return (last == m).then_some(m);
+        }
+        (last == 12 || self.status[0][last as usize + 1] != Status::Missing).then_some(last)
+    }
+
+    fn pending_exit_at(&self, m: usize) -> bool {
+        self.ledger.exits.iter().filter(|e| e.month.is_none()).any(|e| {
+            if let Some(known) = e.reported_month.or_else(|| self.exit_month(e)) {
+                return known as usize == m;
+            }
+            // 등재 내역이 전혀 없을 때는 특정 반기에서 임의로 제외할 수 없다.
+            e.match_employee(&self.ledger.employees)
+                .and_then(|p| p.listed().last().copied())
+                .is_none_or(|last| m >= last as usize)
+        })
+    }
+
+    // 새 급여대장으로 아직 마감하지 않은 명단의 귀속만 다시 판단한다.
+    // 금액을 다시 가져오는 범위(선택 기간)와 추정을 보정할 범위(열린 기간)를 구분한다.
+    fn reconcile_exits(&mut self, open: &Mask) {
+        let mut exits = std::mem::take(&mut self.ledger.exits);
+        for e in &mut exits {
+            if e.month.is_some_and(|m| !open[4][m as usize]) {
+                continue;
+            }
+            let candidate = self.exit_month(e);
+            if candidate.is_some_and(|m| !open[4][m as usize]) {
+                // 정정 범위 밖의 대장으로 기존 마감분을 옮기지 않는다.
+                continue;
+            }
+            e.employee = e.match_employee(&self.ledger.employees).map(|p| p.code.clone());
+            e.month = candidate;
+        }
+        self.ledger.exits = exits;
+    }
+
     fn leavers(&mut self, mask: &Mask, inputs: &[Option<&Sheet>; 6], touched: &[bool; 6]) -> Result<()> {
-        let l = &mut self.ledger;
+        let l = &self.ledger;
         let mut fresh = Ledger::empty();
+        fresh.year = l.year;
         fresh.employees = l.employees.clone();
         if let Some(s) = inputs[4] {
             fresh.read_exits(s)?;
         } else if !touched[4] {
             fresh.exits = l.exits.clone();
         }
-        if fresh.exits.iter().any(|e| e.month.is_none()) {
-            return Err("중도퇴사자를 급여대장 귀속월에 연결할 수 없습니다. 급여대장을 먼저 채우세요.".into());
+        let eligible = |e: &crate::Exit| e.month.is_some_and(|m| mask[4][m as usize]);
+        // 선택한 기간의 '자료 없음'은 연간 명단 교체가 아니다. 다른 기간의 보류분은 남긴다.
+        for old in l.exits.iter().filter(|e| e.month.is_none()) {
+            let outside = old.reported_month.is_some_and(|m| !mask[4][m as usize]);
+            if (inputs[4].is_none() || outside) && !fresh.exits.iter().any(|e| e.same_person(old)) {
+                fresh.exits.push(old.clone());
+            }
         }
         for e in &mut fresh.exits {
-            e.retirement = if touched[5] {
-                None
-            } else {
-                l.exits
-                    .iter()
-                    .find(|old| old.code == e.code && old.name == e.name && old.month == e.month)
-                    .and_then(|old| old.retirement)
-            };
+            e.employee = e.match_employee(&l.employees).map(|p| p.code.clone());
+            if touched[5] {
+                e.retirement = None;
+            }
         }
         if let Some(s) = inputs[5] {
             fresh.read_retirement(s)?;
@@ -265,33 +318,63 @@ impl Data {
                 return Err("퇴직소득을 연결할 중도퇴사자와 급여대장을 먼저 등록하세요.".into());
             }
         }
-        let eligible = |e: &crate::Exit| e.month.is_some_and(|m| mask[4][m as usize]);
+
+        let mut merged: Vec<_> = l.exits.iter().filter(|e| e.month.is_some() && !eligible(e)).cloned().collect();
+        for mut e in fresh.exits {
+            let prior = l.exits.iter().find(|x| x.same_person(&e));
+            if let Some(old) = prior {
+                if !touched[5] || (inputs[5].is_none() && old.month.is_none()) {
+                    e.retirement = old.retirement;
+                }
+                e.reported_month = e.reported_month.or(old.reported_month);
+            }
+            if touched[4] || e.month.is_none() || e.reported_month.is_some() {
+                e.month = self.exit_month(&e);
+            }
+            if prior.is_some_and(|x| x.month.is_some() && !eligible(x)) {
+                if eligible(&e) {
+                    return Err("같은 사원의 퇴사월이 다른 신고기간과 겹칩니다.".into());
+                }
+                continue;
+            }
+            if e.month.is_some() && !eligible(&e) {
+                if let Some(old) = prior.filter(|x| x.month.is_none()) {
+                    merged.push(old.clone());
+                }
+                continue;
+            }
+            merged.push(e);
+        }
         if touched[4]
             && !touched[5]
-            && l.exits.iter().filter(|e| eligible(e) && e.retirement.is_some()).any(|old| !fresh.exits.contains(old))
+            && l.exits.iter().filter(|e| eligible(e) && e.retirement.is_some()).any(|old| {
+                !merged.iter().any(|e| e.same_person(old) && old.month == e.month && old.retirement == e.retirement)
+            })
         {
             return Err("이미 연결된 퇴직소득이 있습니다. 중도퇴사자와 퇴직소득을 함께 갱신하세요.".into());
         }
-        l.exits.retain(|e| !eligible(e));
-        l.exits.extend(fresh.exits.into_iter().filter(eligible));
-        l.exits.sort_by_key(|e| e.month);
+        let l = &mut self.ledger;
+        l.exits = merged;
+        l.exits_given |= touched[4];
+        Ok(())
+    }
+
+    fn exit_status(&mut self, open: &Mask, mask: &Mask, touched: &[bool; 6]) -> Result<()> {
+        let l = &mut self.ledger;
+        l.exits.sort_by_key(|e| e.month.unwrap_or(13));
         let mut unique = HashSet::new();
         if l.exits.iter().filter_map(|e| e.employee.as_ref()).any(|id| !unique.insert(id)) {
             return Err("같은 사원의 퇴사월이 다른 신고기간과 겹칩니다.".into());
         }
-        l.exits_given |= touched[4];
         for k in 4..=5 {
-            if !touched[k] {
-                continue;
-            }
             for m in 1..=12 {
-                if mask[k][m] {
-                    self.status[k][m] =
-                        if l.exits.iter().any(|e| e.month == Some(m as u32) && (k == 4 || e.retirement.is_some())) {
-                            Status::Data
-                        } else {
-                            Status::Empty
-                        };
+                if !open[k][m] {
+                    continue;
+                }
+                if l.exits.iter().any(|e| e.month == Some(m as u32) && (k == 4 || e.retirement.is_some())) {
+                    self.status[k][m] = Status::Data;
+                } else if (mask[k][m] && touched[k]) || self.status[k][m] == Status::Data {
+                    self.status[k][m] = Status::Empty;
                 }
             }
         }
@@ -358,8 +441,11 @@ impl Data {
                 return Err(format!("{}에 반영할 수 있는 열린 기간이 없습니다.", TYPES[k]));
             }
         }
-        if salary.contains(&true) {
-            self.rebuild(&mask)?;
+        let open = if scope.correcting { mask } else { Scope { period: Period::All, ..scope.clone() }.mask(self) };
+        let payroll_changed = salary.contains(&true);
+        if payroll_changed {
+            self.rebuild(&open)?;
+            self.reconcile_exits(&open);
         }
         for k in 1..=3 {
             if touched[k] {
@@ -368,6 +454,10 @@ impl Data {
         }
         if touched[4] || touched[5] {
             self.leavers(&mask, &inputs, &touched)?;
+            self.rebuild(&open)?;
+        }
+        if payroll_changed || touched[4] || touched[5] {
+            self.exit_status(&open, &mask, &touched)?;
         }
         Ok(())
     }
@@ -473,6 +563,18 @@ impl Book {
     pub fn status(&self) -> &[[Status; 13]; 6] {
         &self.active().status
     }
+    pub fn pending_exit_at(&self, month: usize) -> bool {
+        self.active().pending_exit_at(month)
+    }
+
+    fn check_exits(&self, p: Period) -> Result<()> {
+        let data = self.active();
+        if (1..=12).any(|m| p.contains(data.column_month(4, m)) && data.pending_exit_at(m)) {
+            return Err("퇴사월 미확정(?) 건이 있습니다. 다음 달 급여대장을 추가하거나 퇴사일이 있는 명단으로 해당 기간을 다시 반영하세요.".into());
+        }
+        Ok(())
+    }
+
     pub fn sources(&self) -> Vec<Sheet> {
         self.active()
             .sources
@@ -630,6 +732,7 @@ impl Book {
                 if !self.missing(p)?.is_empty() {
                     return Err("미입력된 급여가 있습니다. 원천을 넣거나 급여 없음을 확인하세요.".into());
                 }
+                self.check_exits(p)?;
                 let mask = self.scope(p)?.mask(&self.current);
                 for k in 1..6 {
                     if (1..=12).any(|m| mask[k][m] && self.current.status[k][m] == Status::Missing) {
@@ -663,6 +766,7 @@ impl Book {
             }
             Change::Confirm(version) => {
                 self.reviewed(version)?;
+                self.check_exits(self.draft().ok_or("정정 중이 아닙니다.")?)?;
                 let d = self.draft.take().ok_or("정정 중이 아닙니다.")?;
                 if d.data.ledger == self.current.ledger && d.data.status == self.current.status {
                     return Err("변경된 값이 없습니다.".into());

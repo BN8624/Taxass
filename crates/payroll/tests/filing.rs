@@ -279,3 +279,124 @@ fn xlsx_frozen_half_does_not_drift_when_later_payroll_arrives() {
     db.change(&mut b, Change::Confirm(&token)).unwrap();
     assert_eq!(b.original().unwrap().extra("E1"), Some(50));
 }
+
+fn annual_exit(paid: &str, left: Option<&str>) -> [Sheet; 2] {
+    let mut list = mock(EXITS, 0, 0);
+    if let Some(date) = left {
+        list.rows.get_mut(&1).unwrap().push((4, "퇴사일".into()));
+        list.rows.get_mut(&2).unwrap().push((4, date.into()));
+    }
+    let mut pay = mock(RETIREMENT, 0, 2_000_000);
+    pay.rows.get_mut(&1).unwrap().push((6, "지급년월".into()));
+    pay.rows.get_mut(&2).unwrap().push((6, paid.into()));
+    [list, pay]
+}
+
+#[test]
+fn partial_year_cutoff_is_not_an_exit_and_later_salary_can_resolve_it() {
+    let (mut db, mut b) = setup(false);
+    let mut files: Vec<_> = (1..=6).map(|m| mock(MONTHLY, m, 450_000)).collect();
+    files.extend(annual_exit("2024-10", None));
+    import(&mut db, &mut b, First, &files, &[], &[1, 2, 3]);
+    let mut b = db.load(company("A"), 2024, true, false).unwrap();
+    let (review, cells) = b.review("").unwrap();
+    assert_eq!(b.ledger().exits[0].month, None);
+    assert!(cells.iter().any(|r| r[1].0 == "?" && r[4].0 == "2,000,000"));
+    assert!(db.change(&mut b, Change::Close(First, &review)).is_err());
+    let rest: Vec<_> = (7..=10).map(|m| mock(MONTHLY, m, 450_000)).collect();
+    import(&mut db, &mut b, Second, &rest, &[11, 12], &[1, 2, 3]);
+    assert_eq!(b.ledger().exits.len(), 1);
+    assert_eq!(b.ledger().exits[0].month, Some(10));
+    assert_eq!(b.ledger().exits[0].retirement, Some([2_000_000, 20, 2]));
+    close(&mut db, &mut b, First);
+}
+
+#[test]
+fn partial_year_later_hire_does_not_abort_receipt_or_disappear() {
+    let (mut db, mut b) = setup(false);
+    let mut other = mock(MONTHLY, 4, 1_240_000);
+    other.rows.get_mut(&3).unwrap()[0].1 = "02".into();
+    let [list, pay] = annual_exit("2024-10", None);
+    import(&mut db, &mut b, First, &[other, list, pay], &[1, 2, 3, 5, 6], &[1, 2, 3]);
+    assert_eq!(b.ledger().v[4][3], Some(1_240_000));
+    let (review, cells) = b.review("").unwrap();
+    assert!(cells.iter().any(|r| r[1].0 == "?" && r[4].0 == "2,000,000"));
+    assert!(db.change(&mut b, Change::Close(First, &review)).is_err());
+    let [list, pay] = annual_exit("2024-10", None);
+    import(&mut db, &mut b, Second, &[mock(MONTHLY, 10, 450_000), list, pay], &[7, 8, 9, 11, 12], &[1, 2, 3]);
+    assert_eq!(b.ledger().exits.len(), 1);
+    assert_eq!(b.ledger().exits[0].month, Some(10));
+    close(&mut db, &mut b, First);
+    close(&mut db, &mut b, Second);
+}
+
+#[test]
+fn partial_year_explicit_exit_respects_close_and_never_uses_payment_as_exit() {
+    for (left, paid, month) in [("2024-06-30", "2024-07", 6), ("2024-10-31", "2024-11", 10)] {
+        let (mut db, mut b) = setup(false);
+        let mut files: Vec<_> = (1..=6).map(|m| mock(MONTHLY, m, 450_000)).collect();
+        files.extend(annual_exit(paid, Some(left)));
+        import(&mut db, &mut b, First, &files, &[], &[1, 2, 3]);
+        assert_eq!(b.ledger().exits.iter().any(|x| x.month == Some(6)), month == 6);
+        if month == 6 {
+            assert_eq!(b.ledger().v[6][8], Some(2_700_000));
+        }
+        close(&mut db, &mut b, First);
+        let before = b.ledger().v[6];
+        let mut rest: Vec<_> = (7..=month).map(|m| mock(MONTHLY, m, 450_000)).collect();
+        rest.extend(annual_exit(paid, Some(left)));
+        import(&mut db, &mut b, Second, &rest, &(month + 1..=12).collect::<Vec<_>>(), &[1, 2, 3]);
+        assert_eq!(b.ledger().exits.len(), 1);
+        assert_eq!(b.ledger().exits[0].month, Some(month));
+        assert_eq!(b.ledger().v[6], before);
+        close(&mut db, &mut b, Second);
+    }
+}
+
+#[test]
+fn open_earlier_exit_is_rechecked_on_salary_only_import() {
+    let (mut db, mut b) = setup(false);
+    let [list, pay] = annual_exit("2024-10", None);
+    import(&mut db, &mut b, First, &[mock(MONTHLY, 4, 300_000), list, pay], &[1, 2, 3, 5, 6], &[1, 2, 3]);
+    assert_eq!(b.ledger().exits[0].month, Some(4));
+    import(&mut db, &mut b, Second, &[mock(MONTHLY, 10, 400_000)], &[7, 8, 9, 11, 12], &[1, 2, 3]);
+    assert_eq!(b.ledger().exits[0].month, Some(10));
+    assert_eq!(b.ledger().v[4][7], Some(0));
+    assert_eq!(b.ledger().v[10][8], Some(700_000));
+    assert_eq!(b.status()[5][4], Status::Empty);
+    close(&mut db, &mut b, First);
+}
+
+#[test]
+fn next_month_absence_resolves_true_june_exit_without_backdating_payment() {
+    let (mut db, mut b) = setup(false);
+    let [list, pay] = annual_exit("2024-07", None);
+    import(&mut db, &mut b, First, &[mock(MONTHLY, 6, 700_000), list, pay], &[1, 2, 3, 4, 5], &[1, 2, 3]);
+    assert!(b.pending_exit_at(6));
+    import(&mut db, &mut b, Second, &[], &[7], &[]);
+    assert_eq!(b.ledger().exits[0].month, Some(6));
+    assert_eq!(b.ledger().v[6][7], Some(1));
+    assert_eq!(b.ledger().v[6][8], Some(700_000));
+    assert_eq!(b.status()[5][6], Status::Data);
+    close(&mut db, &mut b, First);
+}
+
+#[test]
+fn uncertain_correction_cannot_be_confirmed_and_replacement_can_clear_it() {
+    let (mut db, mut b) = setup(false);
+    import(&mut db, &mut b, First, &[mock(MONTHLY, 6, 250_000)], &[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5]);
+    close(&mut db, &mut b, First);
+    db.change(&mut b, Change::Correct(First)).unwrap();
+    import(&mut db, &mut b, First, &annual_exit("2024-09", None), &[], &[]);
+    let v = b.review("").unwrap().0;
+    assert!(db.change(&mut b, Change::Confirm(&v)).unwrap_err().contains("퇴사월"));
+    assert_eq!(b.draft(), Some(First));
+    let (mut list, mut pay) = (mock(EXITS, 0, 0), mock(RETIREMENT, 0, 0));
+    list.rows.remove(&2);
+    pay.rows.remove(&2);
+    import(&mut db, &mut b, First, &[mock(MONTHLY, 6, 400_000), list, pay], &[], &[]);
+    assert!(b.ledger().exits.is_empty());
+    let v = b.review("").unwrap().0;
+    db.change(&mut b, Change::Confirm(&v)).unwrap();
+    assert_eq!(b.original().unwrap().v[6][3], Some(250_000));
+}

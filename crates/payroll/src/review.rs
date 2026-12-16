@@ -151,6 +151,14 @@ impl Ledger {
                     "{} {} · 중도퇴사자 목록에 있지만 급여대장에서 찾지 못했습니다. 목록에는 퇴사월을 ?로 적었습니다.",
                     x.code, x.name
                 )),
+                Some(e) if x.month.is_none() => out.push(format!(
+                    "{} {} · 퇴사월 미확정(?). 다음 달 급여대장 또는 명단의 퇴사일을 확인하세요.",
+                    e.code, e.name
+                )),
+                Some(e) if e.inferred_exit.is_none() && x.month != Some(12) => out.push(format!(
+                    "{} {} · 명단의 퇴사월과 급여대장상 퇴사 여부가 다릅니다. 중도퇴사(G~J열)를 확인하세요.",
+                    e.code, e.name
+                )),
                 Some(e) if e.inferred_exit.is_none() => out.push(format!(
                     "{} {} · 중도퇴사자 목록에 있지만 급여대장으로는 퇴사로 보지 않아(12월까지 등재, 12월 환급 없음) 중도퇴사(G~J열)에 넣지 않았습니다.",
                     e.code, e.name

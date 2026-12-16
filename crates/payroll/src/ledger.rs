@@ -61,10 +61,50 @@ pub struct Exit {
     pub code: String,
     pub name: String,
     pub month: Option<u32>,
+    /// 원천에 명시된 퇴사년월. 퇴직금 지급일은 퇴사일이 아니다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_month: Option<u32>,
     /// 급여대장에서 찾은 사원의 사원코드
     pub employee: Option<String>,
     /// 퇴직소득 자료의 [퇴직금, 퇴직소득세, 퇴직지방소득세]. 자료가 없으면 None(빈칸).
     pub retirement: Option<[i64; 3]>,
+}
+
+impl Exit {
+    pub(crate) fn match_employee<'a>(&self, employees: &'a [Employee]) -> Option<&'a Employee> {
+        unique(
+            employees
+                .iter()
+                .filter(|e| if self.code.is_empty() { e.name == self.name } else { same_code(&e.code, &self.code) }),
+        )
+    }
+
+    pub(crate) fn same_person(&self, other: &Self) -> bool {
+        same_code(&self.code, &other.code) || (self.code.is_empty() && other.code.is_empty() && self.name == other.name)
+    }
+
+    fn record_date(&mut self, s: &Sheet, row: u32, cols: &[u32], year: i32) -> Result<(), String> {
+        for &col in cols {
+            let text = s.at(row, col).trim();
+            if text.is_empty() || text == "-" {
+                continue;
+            }
+            let (y, m) = parse_year_month(text, s.date1904).ok_or_else(|| s.err(row, "퇴사일을 확인하세요."))?;
+            if y != year || self.reported_month.is_some_and(|prev| prev != m) {
+                return Err(s.err(row, "퇴사일의 연도 또는 퇴사월이 일치하지 않습니다."));
+            }
+            self.reported_month = Some(m);
+        }
+        Ok(())
+    }
+}
+
+fn exit_date_columns(s: &Sheet) -> Vec<u32> {
+    ["퇴사일", "퇴직일", "퇴사일자", "퇴직일자", "퇴사년월", "퇴직년월"]
+        .iter()
+        .map(|key| s.header(1, key))
+        .filter(|&c| c > 0)
+        .collect()
 }
 
 /// 반기 신고 표에서 한 소득의 계 경계(각 계의 마지막 귀속월). 원천징수이행상황신고는 반기마다 지급 1~6월분과
@@ -369,7 +409,7 @@ impl Ledger {
             data.year = first.payroll_year;
             data.employer = first.employer.clone();
         }
-        data.read_months(&monthly, 12)?;
+        data.read_months(&monthly, |_, m, refund| m < 12 || refund)?;
         let mut no_pay = no_pay.to_vec();
         no_pay.sort_unstable();
         for &m in &no_pay {
@@ -418,6 +458,7 @@ impl Ledger {
     pub(crate) fn read_exits(&mut self, s: &Sheet) -> Result<(), String> {
         let code_col = s.need(1, "Code")?;
         let name_col = s.need(1, "사원명")?;
+        let date_cols = exit_date_columns(s);
         let mut exits = Vec::new();
         for row in s.rows_after(1) {
             let code = s.at(row, code_col).to_string();
@@ -425,15 +466,13 @@ impl Ledger {
             if code.is_empty() && name.is_empty() {
                 continue;
             }
-            let found = unique(
-                self.employees
-                    .iter()
-                    .filter(|e| if code.is_empty() { e.name == name } else { same_code(&e.code, &code) }),
-            );
-            let month = found
-                .and_then(|e| e.inferred_exit.or_else(|| (1..=12u32).rev().find(|&m| e.months[m as usize].is_some())));
-            let employee = found.map(|e| e.code.clone());
-            exits.push(Exit { code, name, month, employee, retirement: None });
+            let mut exit = Exit { code, name, month: None, reported_month: None, employee: None, retirement: None };
+            exit.record_date(s, row, &date_cols, self.year)?;
+            if let Some(found) = exit.match_employee(&self.employees) {
+                exit.month = found.inferred_exit.or_else(|| found.listed().last().copied());
+                exit.employee = Some(found.code.clone());
+            }
+            exits.push(exit);
         }
         exits.sort_by_key(|e| e.month.unwrap_or(13));
         self.exits = exits;
@@ -446,6 +485,7 @@ impl Ledger {
     pub(crate) fn read_retirement(&mut self, s: &Sheet) -> Result<(), String> {
         let code_col = s.need(1, "Code")?;
         let name_col = s.need(1, "사원명")?;
+        let date_cols = exit_date_columns(s);
         let cols = [s.need(1, "퇴직금")?, s.need(1, "소득세")?, s.need(1, "지방소득세")?];
         let rows = s.rows_after(1);
         // 같은 이름으로 서로 다른 사원코드가 들어오면 성명만으로 금액을 합치지 않는다.
@@ -479,6 +519,7 @@ impl Ledger {
             };
             match found {
                 Some((i, _)) => {
+                    self.exits[i].record_date(s, row, &date_cols, self.year)?;
                     let total = self.exits[i].retirement.get_or_insert([0; 3]);
                     for (t, v) in total.iter_mut().zip(values) {
                         *t += v;
@@ -569,7 +610,11 @@ impl Ledger {
         Ok(())
     }
 
-    pub(crate) fn read_months(&mut self, monthly: &[&Sheet], through: usize) -> Result<(), String> {
+    pub(crate) fn read_months(
+        &mut self,
+        monthly: &[&Sheet],
+        is_exit: impl Fn(&str, usize, bool) -> bool,
+    ) -> Result<(), String> {
         let mut cumulative: HashMap<String, i64> = HashMap::new();
         let mut index: HashMap<String, usize> = HashMap::new();
         let mut employee_meals: HashMap<String, i64> = HashMap::new();
@@ -639,7 +684,7 @@ impl Ledger {
                 let refund = line.iter().any(|v| *v < 0);
                 let last_row = last[&id] == s.month;
                 // 진행 중인 장부의 마지막 달은 다음 달 자료가 오기 전까지 전원 퇴사로 보지 않는다.
-                let inferred_exit = last_row && (m < through || refund);
+                let inferred_exit = last_row && is_exit(&id, m, refund);
                 let e = *index.entry(id.clone()).or_insert_with(|| {
                     self.employees.push(Employee {
                         code: id.clone(),

@@ -137,6 +137,7 @@ fn retirement_rows_match_people_not_positions_and_preserve_removed_amounts() {
             employee: Some(code.into()),
             name: name.into(),
             month: Some(month),
+            reported_month: None,
             retirement: Some([amount, amount / 100, amount / 1000]),
         });
     }

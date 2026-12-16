@@ -215,6 +215,12 @@ impl PayrollTab {
         if b.status()[0][1..].contains(&Status::Missing) {
             return Err("미입력 월이 있습니다. 원천을 추가하거나 빠진 달의 급여 없음을 확인하세요.".into());
         }
+        if b.ledger().exits.iter().any(|e| e.month.is_none()) {
+            return Err(
+                "퇴사월 미확정(?) 건이 있습니다. 중도퇴사자 명단과 급여대장을 대조하고 해당 기간을 다시 반영하세요."
+                    .into(),
+            );
+        }
         let (l, o) = self.outputs()?;
         if l.deferred && !l.has_prior_december() {
             return Err(payroll::prior_december_missing(&l));
@@ -303,6 +309,14 @@ impl PayrollTab {
                 }
             });
         });
+        if let Some(b) = &self.book {
+            let held = b.ledger().exits.iter().filter(|e| e.month.is_none()).count();
+            if held > 0 {
+                ui.colored_label(style::ERROR, format!(
+                    "퇴사월 미확정 {held}명(?): 퇴직금 합계에서 제외했습니다. 나머지 급여대장을 추가하거나 퇴사일이 있는 명단으로 해당 기간을 다시 반영하세요."
+                ));
+            }
+        }
         if !self.error.is_empty() {
             ui.colored_label(style::ERROR, &self.error);
         } else if !self.status.is_empty() {
@@ -491,8 +505,9 @@ impl PayrollTab {
                     ui.end_row();
                     for (i, kind) in TYPES.iter().enumerate() {
                         ui.label(*kind);
-                        for state in &b.status()[i][1..] {
+                        for (m, state) in b.status()[i].iter().enumerate().skip(1) {
                             let (s, c) = match state {
+                                _ if i >= 4 && b.pending_exit_at(m) => ("보류", style::ERROR),
                                 Status::Missing => ("·", style::MUTED),
                                 Status::Empty => ("없음", style::MUTED),
                                 Status::Data => ("반영", style::OK),
