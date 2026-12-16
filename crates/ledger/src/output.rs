@@ -298,16 +298,17 @@ pub fn print_html(report: &Report, chosen: &[&ResultRow]) -> String {
     );
     for row in chosen {
         let vendor = &row.vendor;
-        let _ = write!(html, "<section><table><colgroup><col class=\"date\"><col class=\"memo\"><col><col><col></colgroup>
-<thead><tr><td class=\"title\" colspan=\"5\">거래처 원장(내용)</td></tr>
-<tr><td class=\"period\" colspan=\"5\">{}</td></tr><tr><td colspan=\"5\" class=\"company\">회사명 : {}</td></tr>
-<tr><td class=\"account\" colspan=\"2\">계정과목 : {}</td><td class=\"vendor\" colspan=\"3\">거래처 : [{}] {}</td></tr><tr>",
+        // 위하고 '거래처 원장(내용)' 인쇄와 같은 모양. 맨 위·맨 아래 빈 줄은 쪽마다 되풀이되는 여백이다(print.css).
+        let _ = write!(html, "<section><table><colgroup><col class=\"date\"><col class=\"memo\"><col class=\"amount\"><col class=\"amount\"><col class=\"balance\"></colgroup>
+<thead><tr class=\"top\"><td colspan=\"5\"></td></tr><tr><td class=\"title\" colspan=\"5\"><span>거래처 원장(내용)</span></td></tr>
+<tr><td class=\"period\" colspan=\"5\">{}</td></tr>
+<tr><td class=\"info\" colspan=\"5\"><div><span class=\"company\">회사명 : {}</span><span class=\"account\">계정과목 : {}</span><span class=\"vendor\">거래처 : [{}] {}</span></div></td></tr><tr>",
             report.period.label(), escape(&report.company), escape(&vendor.account.label()),
             escape(&vendor.code), escape(&vendor.name));
         for header in HEADERS {
             let _ = write!(html, "<th scope=\"col\">{header}</th>");
         }
-        html.push_str("</tr></thead><tbody>");
+        html.push_str("</tr></thead><tfoot><tr class=\"bottom\"><td colspan=\"5\"></td></tr></tfoot><tbody>");
         for line in ledger_lines(vendor) {
             let style = match line.kind {
                 LineKind::Month => "month",
@@ -320,15 +321,21 @@ pub fn print_html(report: &Report, chosen: &[&ResultRow]) -> String {
             let balance = line.balance.map_or_else(String::new, comma);
             let _ = write!(
                 html,
-                "<tr class=\"{style}\"><td>{day}</td><td>{}</td><td>{debit}</td><td>{credit}</td><td>{balance}</td></tr>",
+                "<tr class=\"{style}\"><td>{day}</td><td class=\"memo\"><span>{}</span></td><td>{debit}</td><td>{credit}</td><td>{balance}</td></tr>",
                 escape(line.memo)
             );
         }
         html.push_str("</tbody></table></section>");
     }
     // 기본 브라우저로 여므로 인쇄 단추는 브라우저 인쇄 창을 띄운다.
+    // 적요가 칸보다 길면 글자를 좁혀(절반까지) 한 줄에 넣고, 그래도 넘치면 줄을 바꾼다.
     html.push_str(
-        "</main><script>document.getElementById('print-button').onclick=()=>window.print()</script></body></html>",
+        "</main><script>
+function fit(){for(const td of document.querySelectorAll('td.memo')){const s=td.firstElementChild;td.classList.remove('wrap');s.style.transform='';
+const c=getComputedStyle(td),room=td.clientWidth-parseFloat(c.paddingLeft)-parseFloat(c.paddingRight),k=room/s.offsetWidth;
+if(k<1){if(k>=.5)s.style.transform='scaleX('+k+')';else td.classList.add('wrap')}}}
+document.fonts.ready.then(fit);addEventListener('beforeprint',fit);
+document.getElementById('print-button').onclick=()=>window.print()</script></body></html>",
     );
     html
 }
@@ -420,7 +427,14 @@ mod tests {
         assert!(html.contains("원장 2건 · A4 세로"));
         assert!(html.contains("거래처 : [000789] &lt;b&gt;A&amp;B&lt;/b&gt;"));
         assert!(!html.contains("<b>"));
-        assert!(html.contains("<td>11-30</td><td>검증용 거래</td><td>1,000</td><td></td><td>1,000</td>"));
+        assert!(html.contains(
+            "<td>11-30</td><td class=\"memo\"><span>검증용 거래</span></td><td>1,000</td><td></td><td>1,000</td>"
+        ));
+        // 크롬이 머리글·바닥글(날짜·제목·주소)을 찍지 않도록 쪽 여백은 0이고, 여백은 쪽마다 되풀이되는 빈 줄로 만든다.
+        assert!(html.contains("@page{size:A4 portrait;margin:0}"));
+        assert!(html.contains("<thead><tr class=\"top\">"));
+        assert!(html.contains("<tfoot><tr class=\"bottom\">"));
+        assert!(html.contains("<span class=\"company\">회사명 : 출력검증</span><span class=\"account\">계정과목 : "));
         Ok(())
     }
 

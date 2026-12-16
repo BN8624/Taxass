@@ -3,27 +3,38 @@
 body{margin:0}
 aside{padding:12px 20px;display:flex;gap:12px;align-items:center;background:#ebf1ef;font:14px system-ui}
 aside button{font:inherit;padding:7px 16px;cursor:pointer}
-main{max-width:190mm;margin:0 auto}
-section{margin:12mm 0}
+main{max-width:210mm;margin:0 auto;padding:0 14mm}
+section{margin:0 0 10mm}
 table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:9pt;line-height:12pt}
-col{width:17.9%}col.date{width:7.4%}col.memo{width:33.7%}col:last-child{width:23.1%}
-thead{display:table-header-group}
-.title{text-align:center;font-family:"Malgun Gothic",sans-serif;font-size:19pt;padding:0 0 2mm}
-.period{text-align:center;padding-bottom:5mm;font-size:9pt}
-.company,.account,.vendor{font-size:9pt;padding-bottom:1mm;overflow-wrap:anywhere}
+col.date{width:8.1%}col.memo{width:33%}col.amount{width:18.2%}col.balance{width:22.6%}
+thead{display:table-header-group}tfoot{display:table-footer-group}
+/* 쪽 여백: 크롬이 머리글·바닥글(날짜·제목·주소)을 찍지 않게 @page 여백을 0으로 두고, 쪽마다 되풀이되는 빈 줄로 위아래 여백을 만든다. */
+.top td{height:28mm;padding:0}.bottom td{height:12mm;padding:0}
+.title{text-align:center;padding:0 0 2.5mm;line-height:normal}
+/* 제목 밑 두 줄(가는 줄 위, 굵은 줄 아래) */
+.title span{display:inline-block;font:700 19pt/1.35 "Malgun Gothic",sans-serif;padding:0 3mm 5pt;background:linear-gradient(#111,#111) 0 calc(100% - 3.4pt)/100% .7pt no-repeat,linear-gradient(#111,#111) 0 100%/100% 1.8pt no-repeat}
+.period{text-align:center;padding:1.5mm 0 10mm;font-size:9.5pt}
+.info{padding:0 0 .4mm;font-size:9.5pt}
+.info div{display:grid;grid-template-columns:34.5% 1fr auto;gap:2mm;align-items:end}
+.info span{overflow-wrap:anywhere}
+.company{text-decoration:underline;text-underline-offset:2pt}
 .vendor{text-align:right}
-th{font:600 9pt "Malgun Gothic",sans-serif;text-align:center;background:#d4d4d4;border-top:1.2pt solid;border-bottom:1.2pt solid;padding:1.5mm 0}
-th+th{border-left:.5pt solid}
-tbody td{padding:.72mm 0;vertical-align:top}
+th{font:400 9pt "Malgun Gothic",sans-serif;text-align:center;background:#e6e6e6;border:.6pt solid #333;border-top:1.2pt solid #111;padding:.8mm 0}
+tbody td{padding:.9mm 0;vertical-align:top}
 tbody td:first-child{text-align:center}
-tbody td:nth-child(2){overflow-wrap:anywhere;padding-right:1mm}
-tbody td:nth-child(n+3){text-align:right}
-.month,.cumulative{background:#d4d4d4}.month{border-top:.5pt solid}.cumulative{border-bottom:1pt solid}
-@page{size:A4 portrait;margin:12mm}
+td.memo{padding:.9mm 1mm;overflow:hidden}
+/* 적요가 길면 PDF처럼 글자를 좁혀 한 줄에 넣는다(너무 길면 줄을 바꾼다). */
+td.memo span{display:inline-block;white-space:nowrap;transform-origin:0 50%}
+td.memo.wrap span{display:inline;white-space:normal;overflow-wrap:anywhere}
+tbody td:nth-child(n+3){text-align:right;padding-right:1.6mm}
+.month td,.cumulative td{background:#ececec}
+.month td{border-top:.6pt solid #333}
+.month td:nth-child(n+3),.cumulative td:nth-child(n+3){border-left:1pt solid #fff}
+.cumulative td{border-bottom:1pt solid #111}
+@page{size:A4 portrait;margin:0}
 @media print{
   *{print-color-adjust:exact;-webkit-print-color-adjust:exact}
   aside{display:none}
-  main{max-width:none}
   section{margin:0;break-before:page}
   section:first-child{break-before:auto}
   tr{break-inside:avoid}
