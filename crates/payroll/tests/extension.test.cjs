@@ -60,10 +60,12 @@ async function browser() {
     window.refuse = async (labels) => {
       const clicked = [];
       const box = { offsetParent: 1, parentElement: null };
-      const msg = { offsetParent: 1, textContent: "이전 달 자료를 복사하시겠습니까?", children: [], parentElement: box };
-      const buttons = labels.map((t) => ({ offsetParent: 1, textContent: t, children: [], click() { clicked.push(t); if (t !== "예") msg.offsetParent = null; } }));
-      Object.assign(box, { textContent: msg.textContent + labels.join(""), children: [msg, ...buttons], querySelectorAll: (q) => (q === "button" ? buttons : []) });
-      document.querySelectorAll = (q) => (q === "*" ? [box, msg, ...buttons] : []);
+      // 실제 창처럼 '복사'가 든 글이 질문 줄 앞에도 있다.
+      const note = { offsetParent: 1, textContent: "1. 전월에 입력된 소득세등은 그대로 복사됩니다.", children: [], parentElement: box };
+      const msg = { offsetParent: 1, textContent: "▪ 전월데이터를 복사하시겠습니까?", children: [], parentElement: box };
+      const buttons = labels.map((t) => ({ offsetParent: 1, textContent: t, children: [], click() { clicked.push(t); if (t === "아니오") { msg.offsetParent = null; note.offsetParent = null; } } }));
+      Object.assign(box, { textContent: note.textContent + msg.textContent + labels.join(""), children: [note, msg, ...buttons], querySelectorAll: (q) => (q === "button" ? buttons : []) });
+      document.querySelectorAll = (q) => (q === "*" ? [box, note, msg, ...buttons] : []);
       try {
         return { result: await refuseCopy(50), clicked, stopped };
       } catch (e) {
@@ -165,11 +167,11 @@ test("월 구분 목록은 세 번 모두 비었을 때만 자료 없음이다",
 
 test("복사할지 묻는 창은 예를 누르지 않고 닫으며, 닫을 단추가 없으면 멈춘다", async () => {
   const b = await browser();
-  const ok = await b.refuse(["예", "아니오"]);
+  const ok = await b.refuse(["복사후 재계산", "아니오", "예(enter)"]);
   assert.equal(ok.result, true);
   assert.deepEqual([...ok.clicked], ["아니오"]);
   const c = await browser();
-  const stuck = await c.refuse(["예"]);
+  const stuck = await c.refuse(["복사후 재계산", "예(enter)"]);
   assert.match(stuck.error, /멈췄습니다/);
   assert.equal(stuck.clicked.length, 0);
   assert.equal(stuck.stopped, true);

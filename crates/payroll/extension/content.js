@@ -39,9 +39,13 @@
   }
   // 위하고가 다른 달 자료를 복사할지 묻는 창(그 달 급여가 없을 때 뜬다)
   const COPY_OPEN = "자료 복사를 묻는 창이 떠 있어 키를 보내지 않았습니다.";
+  // 실제 창(2026-12-16 사용자 화면): 제목 '급여자료입력', 질문 '▪ 전월데이터를 복사하시겠습니까?',
+  // 단추 '복사후 재계산'·'아니오'·'예(enter)'. 창 안에 '복사'가 든 글이 여러 줄이라 질문 줄을 찾는다.
+  const COPY_QUESTION = /복사.*(하시겠|할까|\?)/;
   function copyPrompt() {
-    const t = has("복사");
-    return t && /복사.*(하시겠|할까|\?)/.test(t.textContent) ? t : null;
+    return [...document.querySelectorAll("*")].find(
+      (e) => vis(e) && COPY_QUESTION.test(e.textContent) && ![...e.children].some((c) => COPY_QUESTION.test(c.textContent)),
+    );
   }
   // 키 하나가 그 창의 '예'를 눌러 위하고에 자료가 생기지 않도록, 그 창이 떠 있으면 어떤 키도 보내지 않는다.
   function key(el, k, extra = {}) {
@@ -120,8 +124,9 @@
     const e = await waitFor(copyPrompt, ms);
     if (!e) return false;
     const label = (b) => (vis(b) ? b.textContent.trim() : "");
+    // 누르는 것은 '아니오'뿐이다. '예(enter)'·'복사후 재계산'은 절대 누르지 않는다.
     const no = (b) => ["아니오", "아니요", "취소", "닫기"].includes(label(b));
-    const yes = (b) => ["예", "네", "확인"].includes(label(b));
+    const yes = (b) => /^(예|네|확인)/.test(label(b));
     let box = e;
     while (box && !(box.querySelectorAll && [...box.querySelectorAll("button")].some(no) && [...box.querySelectorAll("button")].some(yes)))
       box = box.parentElement;
