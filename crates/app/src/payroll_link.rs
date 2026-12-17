@@ -166,6 +166,19 @@ impl Link {
         Self { state: Mutex::new(State { events, ..State::default() }) }
     }
 
+    #[cfg(test)]
+    pub fn connected() -> (Self, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        (Self { state: Mutex::new(State { client: Some((1, "Chrome".into(), tx)), ..State::default() }) }, rx)
+    }
+
+    #[cfg(test)]
+    pub fn push_for_test(&self, e: Event) {
+        let mut s = self.state.lock().unwrap();
+        s.waiting = None;
+        s.events.push(e);
+    }
+
     /// 붙어 있는 브라우저 이름(없으면 None).
     pub fn browser(&self) -> Option<String> {
         self.state.lock().unwrap().client.as_ref().map(|c| c.1.clone())

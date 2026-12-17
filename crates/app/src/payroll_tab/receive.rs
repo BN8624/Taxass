@@ -5,9 +5,18 @@ fn same_name(saved: &str, seen: &str) -> bool {
     saved == seen || saved.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_") == seen
 }
 
-fn kind_names(kinds: &[&str]) -> String {
+pub(super) fn kind_names(kinds: &[&str]) -> String {
     kinds.iter().filter_map(|key| KEYS.iter().position(|k| k == key).map(|i| TYPES[i])).collect::<Vec<_>>().join(" · ")
 }
+
+const STEP_LABELS: [(&str, &str); 6] = [
+    ("월별 급여대장", "monthly"),
+    ("일용직", "daily"),
+    ("중도퇴사자", "exits"),
+    ("사업소득", "business"),
+    ("기타소득", "other"),
+    ("퇴직소득", "retirement"),
+];
 
 fn read(paths: &[PathBuf], expected: Option<&str>) -> Result<Vec<Sheet>, String> {
     if paths.is_empty() {
@@ -227,7 +236,20 @@ impl PayrollTab {
         if kinds.is_empty() || self.fetch.since.is_some() {
             return;
         }
-        self.fetch = Fetch { kinds, ..Fetch::default() };
+        self.retry = None;
+        self.begin_fetch(kinds, None);
+    }
+
+    pub(super) fn retry_fetch(&mut self, r: Retry) {
+        if self.fetch.since.is_some() {
+            return;
+        }
+        self.period = r.period;
+        self.begin_fetch(r.kinds, Some(r.months));
+    }
+
+    fn begin_fetch(&mut self, kinds: Vec<&'static str>, only: Option<Vec<u32>>) {
+        self.fetch = Fetch { kinds, only, ..Fetch::default() };
         self.error.clear();
         match self.wehago().link.probe() {
             Ok(()) => {
@@ -280,6 +302,9 @@ impl PayrollTab {
         let b = self.selected()?;
         let prior = b.ledger().deferred;
         let mut months = b.months(self.period)?;
+        if let Some(only) = &self.fetch.only {
+            months.retain(|m| only.contains(m));
+        }
         if !self.fetch.kinds.contains(&"monthly") {
             months.clear();
         }
@@ -289,6 +314,7 @@ impl PayrollTab {
             .iter()
             .copied()
             .filter(|key| KEYS.iter().position(|k| k == key).is_some_and(|i| b.accepts(self.period, i)))
+            .filter(|key| *key != "monthly" || !months.is_empty())
             .collect();
         if kinds.is_empty() {
             return Err("선택한 자료에 반영할 수 있는 열린 기간이 없습니다.".into());
@@ -317,6 +343,7 @@ impl PayrollTab {
             return Err("자료를 받지 않았습니다.".into());
         }
         self.fetch.kinds = kinds.clone();
+        self.fetch.months = months.clone();
         self.wehago().link.run_scoped(prior, kinds, company, year, tab_id, months)?;
         self.fetch.target = Some((version, self.period));
         self.fetch.since = Some(Instant::now());
@@ -324,6 +351,7 @@ impl PayrollTab {
         Ok(())
     }
 
+    // 받은 것은 반영하고 못 받은 것은 retry로 남긴다. 중도퇴사자·퇴직소득은 서로 연결돼 있어 함께 반영하거나 함께 미룬다.
     fn finish(
         &mut self,
         paths: &[PathBuf],
@@ -335,22 +363,19 @@ impl PayrollTab {
         if self.fetch.target != Some((b.version(), self.period)) {
             return Err("요청한 장부와 수신한 장부가 다릅니다.".into());
         }
-        if !todo.is_empty() {
-            return Err(format!(
-                "직접 확인할 자료: {}. 일부만 덮어쓰지 않고 기존 장부를 유지합니다.",
-                todo.join(" · ")
-            ));
-        }
+        let requested = self.fetch.kinds.clone();
+        let want = self.fetch.months.clone();
         let list = read(paths, None)?;
-        let mut types = Vec::new();
+        let kind_of = |s: &Sheet| TYPES.iter().position(|t| *t == s.kind).map(|i| KEYS[i]);
         let mut supplied: Vec<&str> = vec![];
         for s in &list {
-            let i = TYPES.iter().position(|t| *t == s.kind).ok_or("지원하지 않는 유형")?;
+            let k = kind_of(s).ok_or("지원하지 않는 유형")?;
             if s.payroll_year != b.ledger().year || s.employer.is_empty() {
                 return Err("다운로드 업체·연도 확인 실패".into());
             }
-            supplied.push(KEYS[i]);
+            supplied.push(k);
         }
+        let mut types = Vec::new();
         for k in empty_kinds {
             let i = KEYS.iter().position(|t| *t == k).filter(|i| *i != 0).ok_or("자료 없음 유형을 확인하세요.")?;
             types.push(i);
@@ -359,21 +384,60 @@ impl PayrollTab {
         let mut pay: Vec<_> =
             list.iter().filter(|s| s.kind == MONTHLY).map(|s| s.month).chain(empty.iter().copied()).collect();
         pay.sort_unstable();
-        let want = if self.fetch.kinds.contains(&"monthly") { b.months(self.period)? } else { vec![] };
-        if pay != want
-            || supplied.iter().any(|k| !self.fetch.kinds.contains(k))
-            || self.fetch.kinds.iter().any(|k| *k != "monthly" && !supplied.contains(k))
+        if supplied.iter().any(|k| !requested.contains(k))
+            || pay.iter().any(|m| !want.contains(m))
+            || pay.windows(2).any(|w| w[0] == w[1])
         {
             return Err("받은 자료·월이 요청과 다릅니다. 기존 장부를 유지합니다.".into());
         }
-        if list.is_empty() && empty.is_empty() && types.is_empty() {
-            return Err("반영할 자료가 없습니다.".into());
+        let named: Vec<&str> =
+            todo.iter().filter_map(|t| STEP_LABELS.iter().find(|(l, _)| l == t).map(|(_, k)| *k)).collect();
+        let mut failed: Vec<&'static str> = requested
+            .iter()
+            .copied()
+            .filter(|k| *k != "monthly" && (named.contains(k) || !supplied.contains(k)))
+            .collect();
+        if failed.iter().any(|k| matches!(*k, "exits" | "retirement")) {
+            for k in ["exits", "retirement"] {
+                if requested.contains(&k) && !failed.contains(&k) {
+                    failed.push(k);
+                }
+            }
+        }
+        let missing: Vec<u32> = want.iter().copied().filter(|m| !pay.contains(m)).collect();
+        let keep = |k: &str| k == "monthly" || !failed.contains(&k);
+        let files: Vec<Sheet> = list.into_iter().filter(|s| kind_of(s).is_some_and(keep)).collect();
+        types.retain(|i| keep(KEYS[*i]));
+        let retry = (!failed.is_empty() || !missing.is_empty()).then(|| Retry {
+            code: b.office().code.clone(),
+            year: b.ledger().year,
+            period: self.period,
+            kinds: KEYS
+                .iter()
+                .copied()
+                .filter(|k| failed.contains(k) || (*k == "monthly" && !missing.is_empty()))
+                .collect(),
+            months: missing,
+        });
+        if files.is_empty() && empty.is_empty() && types.is_empty() {
+            self.retry = retry;
+            return Err(match &self.retry {
+                Some(r) => format!("받은 자료가 없습니다: {}. ‘다시 받기’를 누르세요.", r.describe()),
+                None => "반영할 자료가 없습니다.".into(),
+            });
         }
         self.change(Change::Import(
             self.period,
-            Batch { files: &list, empty_pay: empty, empty_types: &types, mapped: true },
+            Batch { files: &files, empty_pay: empty, empty_types: &types, mapped: true },
         ))?;
-        self.fetch.log.push((format!("원천 {}개와 확인된 자료 없음만 반영했습니다.", list.len()), false));
+        self.fetch.log.push((format!("원천 {}개와 확인된 자료 없음을 반영했습니다.", files.len()), false));
+        if let Some(r) = &retry {
+            self.error = format!(
+                "일부를 받지 못했습니다: {}. 받은 자료는 반영했습니다. ‘다시 받기’를 누르면 이것만 다시 받습니다.",
+                r.describe()
+            );
+        }
+        self.retry = retry;
         Ok(())
     }
 

@@ -30,11 +30,13 @@ fn receive(
     empty: &[u32],
     absent: &[&str],
 ) {
-    let version = t.selected().unwrap().version();
+    let b = t.selected().unwrap();
+    let months = if kinds.contains(&"monthly") { b.months(t.period).unwrap() } else { vec![] };
     t.fetch = Fetch {
         since: Some(Instant::now()),
         kinds: kinds.to_vec(),
-        target: Some((version, t.period)),
+        target: Some((b.version(), t.period)),
+        months,
         ..Fetch::default()
     };
     let done = Event::Done {
@@ -74,20 +76,66 @@ fn download_checks_annual_type_employer_and_year_before_replacing() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 #[test]
-fn incomplete_or_failed_download_never_fills_gaps_from_previous_run() {
+fn partial_download_applies_what_arrived_and_retries_only_the_rest() {
     let mut t = tab();
     t.period = Period::First;
-    receive(&mut t, &["monthly", "exits"], vec![sal(1)], &[], &[2, 3, 4, 5, 6], &["exits"]);
-    assert_eq!(t.selected().unwrap().ledger().no_pay, [2, 3, 4, 5, 6]);
+    let kinds = ["monthly", "exits", "daily", "retirement"];
+    receive(&mut t, &kinds, vec![sal(2)], &["월별 급여대장", "퇴직소득"], &[3, 4, 5, 6], &["exits", "daily"]);
+    let b = t.selected().unwrap();
+    assert_eq!(b.status()[0][1], Status::Missing);
+    assert_eq!(b.status()[0][2], Status::Data);
+    assert_eq!(b.status()[0][3], Status::Empty);
+    assert_eq!(b.status()[1][1], Status::Empty);
+    assert_eq!(b.status()[4][1], Status::Missing);
+    let r = t.retry.clone().unwrap();
+    assert_eq!(r.kinds, ["monthly", "exits", "retirement"]);
+    assert_eq!(r.months, [1]);
+    assert_eq!(r.period, Period::First);
+    assert!(t.error.contains("다시 받기"), "{}", t.error);
+
+    let (link, mut sent) = Link::connected();
+    t.wehago = Some(Wehago { link: Arc::new(link), extension: Ok(PathBuf::new()), register_error: None });
+    t.period = Period::All;
+    t.retry_fetch(r);
+    assert_eq!(t.period, Period::First);
+    t.wehago
+        .as_ref()
+        .unwrap()
+        .link
+        .push_for_test(Event::Site { company: "가상상사".into(), year: 2024, tab_id: 7 });
+    t.poll_fetch();
+    let msgs: Vec<serde_json::Value> =
+        std::iter::from_fn(|| sent.try_recv().ok()).map(|m| serde_json::from_str(&m).unwrap()).collect();
+    let run = msgs.iter().find(|m| m["type"] == "runScoped").expect("runScoped");
+    assert_eq!(run["months"], serde_json::json!([1]));
+    assert_eq!(run["kinds"], serde_json::json!(["monthly", "exits", "retirement"]));
+
+    assert_eq!(t.fetch.months, [1]);
+    let done = Event::Done {
+        files: vec![sal(1)],
+        todo: vec![],
+        empty: vec![],
+        empty_kinds: vec!["exits".into(), "retirement".into()],
+    };
+    t.wehago.as_ref().unwrap().link.push_for_test(done);
+    t.poll_fetch();
+    assert!(t.error.is_empty(), "{}", t.error);
+    assert!(t.retry.is_none());
+    assert_eq!(t.selected().unwrap().status()[0][1], Status::Data);
+}
+#[test]
+fn nothing_received_keeps_the_book_and_offers_retry() {
+    let mut t = tab();
+    t.period = Period::First;
     let before = t.selected().unwrap().version();
+    receive(&mut t, &["daily"], vec![], &["전체"], &[], &[]);
+    assert_eq!(before, t.selected().unwrap().version());
+    assert_eq!(t.retry.as_ref().unwrap().kinds, ["daily"]);
     receive(&mut t, &["monthly"], vec![sal(2)], &[], &[3, 4, 5, 6], &[]);
-    assert!(!t.error.is_empty());
-    receive(&mut t, &["monthly"], vec![sal(2)], &["급여대장"], &[1, 3, 4, 5, 6], &[]);
-    assert!(!t.error.is_empty());
     receive(&mut t, &["monthly"], vec![fixture("missing.xlsx")], &[], &[], &[]);
     assert!(!t.error.is_empty());
-    assert_eq!(before, t.selected().unwrap().version());
-    assert_eq!(t.selected().unwrap().status()[0][1], Status::Data);
+    receive(&mut t, &["daily"], vec![sal(2)], &[], &[], &[]);
+    assert!(t.error.contains("요청"), "{}", t.error);
 }
 #[test]
 fn missing_pay_needs_confirmation_and_manual_replacement_affects_one_month() {

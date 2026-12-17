@@ -61,6 +61,31 @@ struct Fetch {
     log: Vec<(String, bool)>,
     kinds: Vec<&'static str>,
     target: Option<(Version, Period)>,
+    months: Vec<u32>,
+    only: Option<Vec<u32>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Retry {
+    code: String,
+    year: i32,
+    period: Period,
+    kinds: Vec<&'static str>,
+    months: Vec<u32>,
+}
+
+impl Retry {
+    fn describe(&self) -> String {
+        let mut parts = vec![];
+        if !self.months.is_empty() {
+            parts.push(format!("급여대장 {}월", month_list(&self.months)));
+        }
+        let rest: Vec<_> = self.kinds.iter().copied().filter(|k| *k != "monthly").collect();
+        if !rest.is_empty() {
+            parts.push(receive::kind_names(&rest));
+        }
+        parts.join(" · ")
+    }
 }
 
 struct Rendered {
@@ -96,6 +121,7 @@ pub struct PayrollTab {
     wehago: Option<Wehago>,
     chosen: [bool; 5],
     fetch: Fetch,
+    retry: Option<Retry>,
 }
 
 impl Default for PayrollTab {
@@ -127,6 +153,7 @@ impl Default for PayrollTab {
             wehago: None,
             chosen: [false; 5],
             fetch: Fetch::default(),
+            retry: None,
         }
     }
 }
@@ -639,6 +666,18 @@ impl PayrollTab {
                 self.start_fetch();
             }
         });
+        if let Some(r) = self
+            .retry
+            .clone()
+            .filter(|r| self.book.as_ref().is_some_and(|b| b.office().code == r.code && b.ledger().year == r.year))
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(style::ERROR, format!("받지 못한 자료: {}", r.describe()));
+                if ui.add_enabled(self.queued.is_empty(), egui::Button::new("다시 받기")).clicked() {
+                    self.retry_fetch(r);
+                }
+            });
+        }
         ui.horizontal_wrapped(|ui| {
             if ui.button("직접 고르기").clicked()
                 && let Some(paths) = rfd::FileDialog::new().add_filter("Excel", &["xlsx"]).pick_files()
