@@ -630,6 +630,13 @@ impl Book {
         let mask = self.scope(p)?.mask(self.active());
         Ok((1..=12).filter(|&m| mask[0][m as usize]).collect())
     }
+    pub fn unfilled(&self, p: Period, k: usize) -> bool {
+        k < 6
+            && self
+                .scope(p)
+                .is_ok_and(|s| (1..=12).any(|m| s.mask(self.active())[k][m] && self.status()[k][m] == Status::Missing))
+    }
+
     pub fn missing(&self, p: Period) -> Result<Vec<u32>> {
         let mask = self.scope(p)?.mask(self.active());
         Ok((0..=12).filter(|&m| mask[0][m] && self.status()[0][m] == Status::Missing).map(|m| m as u32).collect())
@@ -760,6 +767,24 @@ impl Book {
                 self.draft = Some(Draft { period: p, data: self.current.clone() });
                 ("draft", p)
             }
+            Change::Reopen(p) => {
+                if self.draft.is_some() || !self.periods().contains(&p) || !self.locked(p) {
+                    return Err("마감을 해제할 수 없는 기간입니다. 정정 중이면 먼저 정정을 취소하세요.".into());
+                }
+                // Close가 고정한 월과 같은 범위의 frozen_salary만 지운다. 익월지급은 귀속월≠신고기간.
+                let mask = Scope { period: p, locked: self.locked, correcting: true }.mask(&self.current);
+                self.frozen_salary.retain(|m, _| !mask[0][*m]);
+                for m in 1..=12 {
+                    if p.contains(m) {
+                        self.locked[m] = false;
+                    }
+                }
+                self.pending.retain(|_, q| *q != p);
+                if !self.locked[1..=12].contains(&true) {
+                    self.original = None;
+                }
+                ("reopen", p)
+            }
             Change::Cancel => {
                 let d = self.draft.take().ok_or("정정 중이 아닙니다.")?;
                 ("cancel", d.period)
@@ -789,6 +814,7 @@ pub enum Change<'a> {
     Import(Period, Batch<'a>),
     Close(Period, &'a Review),
     Correct(Period),
+    Reopen(Period),
     Cancel,
     Confirm(&'a Review),
     Filed(i64),
@@ -871,7 +897,7 @@ impl Store {
         if n != 1 {
             return Err("다른 창에서 장부를 변경했습니다. 다시 불러오세요.".into());
         }
-        let snapshot = matches!(event, "close" | "revision").then_some(&json);
+        let snapshot = matches!(event, "close" | "revision" | "reopen").then_some(&json);
         c.execute(
             "INSERT INTO history(code,year,version,event,period,filed_version,snapshot) VALUES(?,?,?,?,?,?,?)",
             params![code, year, b.version, event, period.label(), reference, snapshot],

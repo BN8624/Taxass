@@ -141,6 +141,16 @@ fn confirm(title: &str, text: impl Into<String>) -> bool {
         == rfd::MessageDialogResult::Yes
 }
 
+fn confirm_reopen(company: &str, year: i32, p: Period) -> bool {
+    confirm(
+        "마감 해제",
+        format!(
+            "{company} · {year}년 {} 마감을 해제합니다.\n당초 신고값 기록이 지워지고 다시 작성 중 상태가 됩니다.\n이미 신고한 값을 고치는 경우에는 해제 대신 ‘수정’을 쓰세요.",
+            p.label()
+        ),
+    )
+}
+
 fn month_list(months: &[u32]) -> String {
     months.iter().map(|m| if *m == 0 { "전년도 12".to_string() } else { m.to_string() }).collect::<Vec<_>>().join("·")
 }
@@ -462,6 +472,10 @@ impl PayrollTab {
                             let r = self.change(Change::Correct(p));
                             self.notify(r);
                         }
+                        if ui.small_button("마감 해제").clicked() && confirm_reopen(&self.company, self.year, p) {
+                            let r = self.change(Change::Reopen(p));
+                            self.notify(r);
+                        }
                     }
                 }
             });
@@ -525,7 +539,7 @@ impl PayrollTab {
                             };
                             ui.label(RichText::new(s).small().color(c));
                         }
-                        if i != 0 && b.allowed(self.period) && ui.small_button("자료 없음 확인").clicked() {
+                        if i != 0 && b.unfilled(self.period, i) && ui.small_button("자료 없음 확인").clicked() {
                             empty_type = Some(i);
                         }
                         ui.end_row();
@@ -693,6 +707,9 @@ impl PayrollTab {
                 for p in b.periods() {
                     if b.locked(p) {
                         ui.colored_label(style::OK, format!("{} 마감", p.label()));
+                        if ui.small_button("마감 해제").clicked() && confirm_reopen(&self.company, self.year, p) {
+                            action = Some(Change::Reopen(p));
+                        }
                     } else if ui
                         .add_enabled(rendered.checked, egui::Button::new(format!("{} 확정마감", p.label())))
                         .clicked()

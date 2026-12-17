@@ -400,3 +400,51 @@ fn uncertain_correction_cannot_be_confirmed_and_replacement_can_clear_it() {
     db.change(&mut b, Change::Confirm(&v)).unwrap();
     assert_eq!(b.original().unwrap().v[6][3], Some(250_000));
 }
+#[test]
+fn reopen_unlocks_one_period_and_the_next_close_takes_the_new_values() {
+    let (mut db, mut b) = setup(false);
+    import(&mut db, &mut b, First, &[mock(MONTHLY, 1, 100)], &[2, 3, 4, 5, 6], &[1, 2, 3, 4, 5]);
+    assert!(db.change(&mut b, Change::Reopen(First)).is_err());
+    close(&mut db, &mut b, First);
+    db.change(&mut b, Change::Correct(First)).unwrap();
+    assert!(db.change(&mut b, Change::Reopen(First)).is_err());
+    db.change(&mut b, Change::Cancel).unwrap();
+
+    db.change(&mut b, Change::Reopen(First)).unwrap();
+    let mut b = db.load(company("A"), 2024, true, false).unwrap();
+    assert!(!b.locked(First));
+    assert_eq!(b.months(First).unwrap(), [1, 2, 3, 4, 5, 6]);
+    import(&mut db, &mut b, First, &[mock(MONTHLY, 1, 700)], &[], &[]);
+    assert_eq!(b.original().unwrap().v[1][3], Some(700));
+    close(&mut db, &mut b, First);
+    assert_eq!(b.original().unwrap().v[1][3], Some(700));
+    assert!(b.locked(First));
+}
+#[test]
+fn reopening_one_half_keeps_the_other_half_frozen_with_deferred_pay() {
+    let (mut db, mut b) = setup(true);
+    let files: Vec<_> = (1..=11).map(|m| mock(MONTHLY, m, i64::from(m) * 100)).collect();
+    import(&mut db, &mut b, All, &files, &[0], &[1, 2, 3, 4, 5]);
+    close(&mut db, &mut b, First);
+    close(&mut db, &mut b, Second);
+    let before = b.original().unwrap();
+    db.change(&mut b, Change::Reopen(First)).unwrap();
+    let after = b.original().unwrap();
+    for m in 6..=11 {
+        assert_eq!(after.v[m], before.v[m]);
+    }
+    assert_eq!(after.no_pay, before.no_pay);
+    assert!(b.locked(Second) && !b.locked(First));
+}
+#[test]
+fn only_rows_with_unfilled_open_months_offer_the_no_data_check() {
+    let (mut db, mut b) = setup(false);
+    assert!(b.unfilled(All, 1));
+    import(&mut db, &mut b, All, &[], &[], &[1]);
+    assert!(!b.unfilled(All, 1));
+    assert!(b.unfilled(All, 2));
+    import(&mut db, &mut b, First, &[], &[1, 2, 3, 4, 5, 6], &[2, 3, 4, 5]);
+    close(&mut db, &mut b, First);
+    assert!(!b.unfilled(First, 2));
+    assert!(b.unfilled(All, 2));
+}
