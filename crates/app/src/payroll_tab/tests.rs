@@ -251,3 +251,35 @@ fn chosen_kinds_follow_the_extension_steps() {
         assert!(content.contains(&format!("\"{key}\"],")), "확장 단계에 {key} 키가 있어야 한다");
     }
 }
+#[test]
+fn picking_a_company_offers_its_saved_years_and_a_new_year_needs_confirmation() {
+    let mut t = tab();
+    t.open_book(employee("001"), 2022).unwrap();
+    t.book = None;
+    t.year = 2026;
+    t.pick_office(employee("001"));
+    assert_eq!(t.years, [2024, 2022]);
+    assert_eq!(t.year, 2022);
+    let s = Sheet::read(&sal(1)).unwrap();
+    t.open_book(employee("001"), 2024).unwrap();
+    t.change(Change::Import(Period::All, Batch { files: &[s], ..Default::default() })).unwrap();
+    t.book = None;
+    t.pick_office(employee("001"));
+    assert_eq!(t.year, 2024);
+    t.open_typed().unwrap();
+    assert_eq!(t.selected().unwrap().ledger().year, 2024);
+
+    t.book = None;
+    t.year = 2026;
+    ANSWER.with(|a| a.set(false));
+    t.open_typed().unwrap();
+    ANSWER.with(|a| a.set(true));
+    assert!(t.book.is_none());
+    assert_eq!(t.db.as_ref().unwrap().years("001").unwrap(), [2024, 2022]);
+    t.open_typed().unwrap();
+    assert_eq!(t.selected().unwrap().ledger().year, 2026);
+
+    t.book = None;
+    t.company = "다른이름".into();
+    assert!(t.open_typed().unwrap_err().contains("다른 업체"));
+}

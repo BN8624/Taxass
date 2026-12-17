@@ -75,6 +75,9 @@ pub struct PayrollTab {
     code: String,
     company: String,
     year: i32,
+    years: Vec<i32>,
+    years_of: Option<String>,
+    other_year: bool,
     semiannual: bool,
     deferred: bool,
     employer: String,
@@ -101,6 +104,9 @@ impl Default for PayrollTab {
             code: String::new(),
             company: String::new(),
             year: chrono::Datelike::year(&chrono::Local::now()),
+            years: vec![],
+            years_of: None,
+            other_year: false,
             semiannual: true,
             deferred: false,
             employer: String::new(),
@@ -189,6 +195,7 @@ impl PayrollTab {
         self.employer = self.employers.get(&self.company);
         self.period = b.draft().unwrap_or(Period::All);
         self.book = Some(b);
+        self.years_of = None;
         self.view = View::Sources;
         self.invalidate();
         self.status = format!("{} · {}년 장부를 불러왔습니다.", self.company, self.year);
@@ -389,29 +396,52 @@ impl PayrollTab {
             return;
         }
         ui.horizontal_wrapped(|ui| {
+            let mut picked = None;
             egui::ComboBox::from_id_salt("payroll_office").selected_text("저장한 업체").show_ui(ui, |ui| {
                 for o in &self.offices {
                     if ui.selectable_label(o.code == self.code, format!("{} · {}", o.code, o.name)).clicked() {
-                        self.code = o.code.clone();
-                        self.company = o.name.clone();
+                        picked = Some(o.clone());
                     }
                 }
             });
+            if let Some(o) = picked {
+                self.pick_office(o);
+            }
             ui.label("업체 코드");
             ui.add(egui::TextEdit::singleline(&mut self.code).desired_width(90.));
             ui.label("업체명");
             ui.add(egui::TextEdit::singleline(&mut self.company).desired_width(160.));
-            ui.add(egui::DragValue::new(&mut self.year).range(1900..=9999).suffix("년"));
+            self.refresh_years();
+            if self.years.is_empty() || self.other_year {
+                ui.add(egui::DragValue::new(&mut self.year).range(1900..=9999).suffix("년"));
+                if !self.years.is_empty() && ui.small_button("저장된 연도").clicked() {
+                    self.other_year = false;
+                    if !self.years.contains(&self.year) {
+                        self.year = self.years[0];
+                    }
+                }
+            } else {
+                egui::ComboBox::from_id_salt("payroll_year").selected_text(format!("{}년", self.year)).show_ui(
+                    ui,
+                    |ui| {
+                        for y in &self.years {
+                            ui.selectable_value(&mut self.year, *y, format!("{y}년"));
+                        }
+                        if ui.selectable_label(false, "다른 연도…").clicked() {
+                            self.other_year = true;
+                        }
+                    },
+                );
+            }
             ui.selectable_value(&mut self.semiannual, true, "반기");
             ui.selectable_value(&mut self.semiannual, false, "월별");
             ui.add_enabled(self.semiannual, egui::Checkbox::new(&mut self.deferred, "익월지급"));
             if ui.button("장부 열기").clicked() {
-                let office = Office { code: self.code.trim().into(), name: self.company.trim().into() };
-                let r = self.open_book(office, self.year);
+                let r = self.open_typed();
                 self.notify(r);
             }
         });
-        ui.label(RichText::new("위하고에서 받기나 엑셀 넣기만 해도 업체명과 코드를 채워 장부를 엽니다. 새 장부는 여기서 고른 신고 주기로 만듭니다.").small().color(style::MUTED));
+        ui.label(RichText::new("위하고에서 받기나 엑셀 넣기만 해도 업체명과 코드를 채워 장부를 엽니다. 저장한 업체를 고르면 저장된 연도에서 고릅니다. 새 장부는 여기서 고른 신고 주기로 만듭니다.").small().color(style::MUTED));
     }
 
     fn source_controls(&mut self, ui: &mut egui::Ui) {

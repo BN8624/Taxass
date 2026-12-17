@@ -107,6 +107,45 @@ impl PayrollTab {
         }
     }
 
+    pub(super) fn pick_office(&mut self, o: Office) {
+        self.code = o.code;
+        self.company = o.name;
+        self.years_of = None;
+        self.refresh_years();
+    }
+
+    // 코드가 바뀔 때만 DB를 읽는다. 연도 칸은 그 업체에서 마지막으로 작업한 연도로 맞춘다.
+    pub(super) fn refresh_years(&mut self) {
+        let code = self.code.trim().to_string();
+        if self.years_of.as_deref() == Some(code.as_str()) {
+            return;
+        }
+        let Some(db) = self.db.as_ref() else { return };
+        self.years = db.years(&code).unwrap_or_default();
+        let recent = db.recent_year(&code).ok().flatten();
+        self.years_of = Some(code);
+        self.other_year = false;
+        if let Some(y) = recent.filter(|y| self.years.contains(y)).or(self.years.first().copied()) {
+            self.year = y;
+        }
+    }
+
+    pub(super) fn open_typed(&mut self) -> Result<(), String> {
+        let office = Office { code: self.code.trim().into(), name: self.company.trim().into() };
+        if office.code.is_empty() || office.name.is_empty() {
+            return Err("업체 코드와 업체명을 넣으세요.".into());
+        }
+        if self.offices.iter().any(|o| o.code == office.code && o.name != office.name) {
+            return Err("다른 업체에 연결된 코드입니다. 저장한 업체에서 고르거나 다른 코드를 쓰세요.".into());
+        }
+        self.init_db()?;
+        let year = self.year;
+        if self.db.as_ref().ok_or("장부를 여세요.")?.registered(&office, year)? {
+            return self.open_book(office, year);
+        }
+        self.create_book(office, year, "저장된 장부가 없는 연도입니다.").map(|_| ())
+    }
+
     fn create_book(&mut self, office: Office, year: i32, detail: &str) -> Result<bool, String> {
         let text = format!(
             "[{}] {} · {}년 장부를 새로 만듭니다.\n신고 주기: {}\n\n신고 주기와 지급 방식은 나중에 바꿀 수 없습니다. 다르면 ‘아니요’를 누르고 신고 주기를 고른 뒤 다시 하세요.\n\n{detail}",

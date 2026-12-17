@@ -858,6 +858,27 @@ impl Store {
             .map_err(db_error)
     }
 
+    pub fn years(&self, code: &str) -> Result<Vec<i32>> {
+        self.0
+            .prepare("SELECT year FROM book WHERE code=?1 ORDER BY year DESC")
+            .map_err(db_error)?
+            .query_map(params![code], |r| r.get(0))
+            .map_err(db_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_error)
+    }
+
+    pub fn recent_year(&self, code: &str) -> Result<Option<i32>> {
+        self.0
+            .query_row(
+                "SELECT year FROM history WHERE code=?1 ORDER BY created DESC, rowid DESC LIMIT 1",
+                params![code],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_error)
+    }
+
     pub fn offices(&self) -> Result<Vec<Office>> {
         self.0
             .prepare("SELECT code,name FROM office ORDER BY name,code")
