@@ -1,3 +1,5 @@
+#![allow(clippy::needless_range_loop)]
+
 use payroll::filing::{
     Batch, Book, Change, Office,
     Period::{self, *},
