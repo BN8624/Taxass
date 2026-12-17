@@ -507,6 +507,17 @@ pub struct Office {
     pub name: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub office: Office,
+    pub year: i32,
+    /// None: 장부 상태를 읽지 못함
+    pub closed: Option<Vec<String>>,
+    pub draft: Option<Period>,
+    /// history.created(UTC, "YYYY-MM-DD HH:MM:SS")
+    pub changed: String,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Draft {
     period: Period,
@@ -842,7 +853,9 @@ impl Store {
               PRIMARY KEY(code,year,version),FOREIGN KEY(code,year) REFERENCES book(code,year));
             CREATE TRIGGER IF NOT EXISTS history_no_edit BEFORE UPDATE ON history
               BEGIN SELECT RAISE(ABORT,'immutable'); END;
-            CREATE TRIGGER IF NOT EXISTS history_no_delete BEFORE DELETE ON history
+            DROP TRIGGER IF EXISTS history_no_delete;
+            CREATE TRIGGER history_no_delete BEFORE DELETE ON history
+              WHEN EXISTS(SELECT 1 FROM book WHERE book.code=OLD.code AND book.year=OLD.year)
               BEGIN SELECT RAISE(ABORT,'immutable'); END;",
         )
         .map_err(db_error)?;
@@ -877,6 +890,56 @@ impl Store {
             )
             .optional()
             .map_err(db_error)
+    }
+
+    pub fn books(&self) -> Result<Vec<Entry>> {
+        let rows = self
+            .0
+            .prepare(
+                "SELECT b.code,o.name,b.year,b.state,
+                   (SELECT MAX(created) FROM history h WHERE h.code=b.code AND h.year=b.year)
+                 FROM book b JOIN office o USING(code) ORDER BY o.name,b.code,b.year",
+            )
+            .map_err(db_error)?
+            .query_map([], |r| {
+                Ok((
+                    Office { code: r.get(0)?, name: r.get(1)? },
+                    r.get::<_, i32>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .map_err(db_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_error)?;
+        Ok(rows
+            .into_iter()
+            .map(|(office, year, state, changed)| {
+                let book = serde_json::from_str::<Book>(&state).ok();
+                Entry {
+                    office,
+                    year,
+                    closed: book
+                        .as_ref()
+                        .map(|b| b.periods().into_iter().filter(|p| b.locked(*p)).map(Period::label).collect()),
+                    draft: book.as_ref().and_then(Book::draft),
+                    changed: changed.unwrap_or_default(),
+                }
+            })
+            .collect())
+    }
+
+    // 이력은 장부가 있는 동안 지울 수 없다(트리거). 장부를 먼저 지우고 외래키 검사를 커밋 시점으로 미룬다.
+    pub fn delete(&mut self, code: &str, year: i32) -> Result<()> {
+        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        tx.execute_batch("PRAGMA defer_foreign_keys=ON").map_err(db_error)?;
+        if tx.execute("DELETE FROM book WHERE code=?1 AND year=?2", params![code, year]).map_err(db_error)? != 1 {
+            return Err("삭제할 장부를 찾지 못했습니다.".into());
+        }
+        tx.execute("DELETE FROM history WHERE code=?1 AND year=?2", params![code, year]).map_err(db_error)?;
+        tx.execute("DELETE FROM office WHERE code=?1 AND NOT EXISTS(SELECT 1 FROM book WHERE code=?1)", params![code])
+            .map_err(db_error)?;
+        tx.commit().map_err(db_error)
     }
 
     pub fn offices(&self) -> Result<Vec<Office>> {

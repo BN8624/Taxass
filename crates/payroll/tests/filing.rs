@@ -448,3 +448,39 @@ fn only_rows_with_unfilled_open_months_offer_the_no_data_check() {
     assert!(!b.unfilled(First, 2));
     assert!(b.unfilled(All, 2));
 }
+#[test]
+fn books_list_by_company_then_year_and_delete_takes_one_book_with_its_history() {
+    let dir = std::env::temp_dir().join(format!("taxass-books-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("db.sqlite3");
+    let _ = std::fs::remove_file(&path);
+    let mut db = Store::open(&path).unwrap();
+    let other = Office { code: "9".into(), name: "가나상사".into() };
+    db.load(company("A"), 2026, true, false).unwrap();
+    let mut b = db.load(company("A"), 2024, true, false).unwrap();
+    db.load(other, 2025, true, false).unwrap();
+    import(&mut db, &mut b, First, &[mock(MONTHLY, 1, 100)], &[2, 3, 4, 5, 6], &[1, 2, 3, 4, 5]);
+    close(&mut db, &mut b, First);
+
+    let list = db.books().unwrap();
+    let keys: Vec<_> = list.iter().map(|e| (e.office.code.as_str(), e.year)).collect();
+    assert_eq!(keys, [("9", 2025), ("A", 2024), ("A", 2026)]);
+    assert_eq!(list[1].closed, Some(vec!["상반기".to_string()]));
+    assert_eq!(list[2].closed, Some(vec![]));
+    assert!(!list[1].changed.is_empty());
+
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    assert!(raw.execute("DELETE FROM history WHERE code='A' AND year=2024", []).is_err());
+    db.delete("A", 2026).unwrap();
+    assert!(db.delete("A", 2026).is_err());
+    assert_eq!(db.years("A").unwrap(), [2024]);
+    let left: i64 =
+        raw.query_row("SELECT COUNT(*) FROM history WHERE code='A' AND year=2026", [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0);
+    db.delete("9", 2025).unwrap();
+    assert_eq!(db.offices().unwrap(), [company("A")]);
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(reopened.books().unwrap().len(), 1);
+    drop((raw, db, reopened));
+    std::fs::remove_dir_all(dir).unwrap();
+}

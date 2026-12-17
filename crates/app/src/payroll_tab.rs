@@ -4,7 +4,7 @@ use crate::employer_names::EmployerNames;
 use crate::payroll_link::{self, Event, Link};
 use crate::{paths, style};
 use eframe::egui::{self, Color32, RichText};
-use payroll::filing::{Batch, Book, Change, Office, Period, Status, Store, Version};
+use payroll::filing::{Batch, Book, Change, Entry, Office, Period, Status, Store, Version};
 use payroll::output::{Preview, save_review};
 use payroll::{Ledger, MONTHLY, Sheet, TYPES};
 use std::path::PathBuf;
@@ -44,6 +44,7 @@ enum View {
     #[default]
     Sources,
     Summary,
+    Db,
 }
 
 struct Wehago {
@@ -78,6 +79,8 @@ pub struct PayrollTab {
     years: Vec<i32>,
     years_of: Option<String>,
     other_year: bool,
+    db_unlocked: bool,
+    db_rows: Option<Vec<Entry>>,
     semiannual: bool,
     deferred: bool,
     employer: String,
@@ -107,6 +110,8 @@ impl Default for PayrollTab {
             years: vec![],
             years_of: None,
             other_year: false,
+            db_unlocked: false,
+            db_rows: None,
             semiannual: true,
             deferred: false,
             employer: String::new(),
@@ -155,6 +160,12 @@ fn confirm_reopen(company: &str, year: i32, p: Period) -> bool {
             p.label()
         ),
     )
+}
+
+fn local_time(utc: &str) -> String {
+    chrono::NaiveDateTime::parse_from_str(utc, "%Y-%m-%d %H:%M:%S")
+        .map(|t| t.and_utc().with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_else(|_| utc.to_string())
 }
 
 fn month_list(months: &[u32]) -> String {
@@ -309,6 +320,16 @@ impl PayrollTab {
                 let r = self.render();
                 self.notify(r);
             }
+            if ui
+                .add_enabled(!busy, egui::Button::selectable(self.view == View::Db, RichText::new("DB 관리").strong()))
+                .clicked()
+            {
+                self.view = View::Db;
+                self.db_rows = None;
+            }
+            if self.view != View::Db {
+                self.db_unlocked = false;
+            }
             if let Some(b) = &self.book {
                 let count = b.status()[0][1..].iter().filter(|s| **s == Status::Data).count();
                 let missing = b.status()[0][1..].iter().filter(|s| **s == Status::Missing).count();
@@ -365,7 +386,96 @@ impl PayrollTab {
                 });
             }
             View::Summary => self.summary(ui),
+            View::Db => self.db_ui(ui),
         }
+    }
+
+    fn db_ui(&mut self, ui: &mut egui::Ui) {
+        if self.db_rows.is_none() {
+            match self.db.as_ref().map(Store::books) {
+                Some(Ok(rows)) => self.db_rows = Some(rows),
+                Some(Err(e)) => {
+                    ui.colored_label(style::ERROR, e);
+                    return;
+                }
+                None => return,
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            if self.db_unlocked {
+                ui.colored_label(style::ERROR, "잠금 해제됨 · 장부를 삭제할 수 있습니다.");
+                if ui.button("잠그기").clicked() {
+                    self.db_unlocked = false;
+                }
+            } else {
+                ui.label("잠김 · 삭제하려면 잠금을 해제하세요.");
+                if ui.button("잠금 해제").clicked() {
+                    self.db_unlocked = true;
+                }
+            }
+        });
+        let rows = self.db_rows.clone().unwrap_or_default();
+        if rows.is_empty() {
+            ui.label("저장된 장부가 없습니다.");
+            return;
+        }
+        let mut remove = None;
+        egui::ScrollArea::vertical().id_salt("payroll_db").show(ui, |ui| {
+            egui::Grid::new("payroll_books").striped(true).spacing([18., 6.]).show(ui, |ui| {
+                for h in ["코드", "업체명", "연도", "마감", "마지막 작업", ""] {
+                    ui.strong(h);
+                }
+                ui.end_row();
+                for e in &rows {
+                    ui.label(&e.office.code);
+                    ui.label(&e.office.name);
+                    ui.label(format!("{}년", e.year));
+                    let closed = match &e.closed {
+                        None => "읽을 수 없음".to_string(),
+                        Some(v) if v.is_empty() => "-".to_string(),
+                        Some(v) => v.join(" · "),
+                    };
+                    ui.label(match e.draft {
+                        Some(p) => format!("{closed} ({} 정정 중)", p.label()),
+                        None => closed,
+                    });
+                    ui.label(local_time(&e.changed));
+                    if ui.add_enabled(self.db_unlocked, egui::Button::new("삭제")).clicked() {
+                        remove = Some(e.clone());
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        if let Some(e) = remove {
+            let r = self.delete_book(&e);
+            self.notify(r);
+        }
+    }
+
+    fn delete_book(&mut self, e: &Entry) -> Result<(), String> {
+        let closed = e.closed.as_ref().is_none_or(|v| !v.is_empty());
+        let text = format!(
+            "[{}] {} · {}년 장부를 삭제합니다.\n{}되돌릴 수 없습니다. 삭제할까요?",
+            e.office.code,
+            e.office.name,
+            e.year,
+            if closed { "마감·정정 이력까지 모두 지워집니다.\n" } else { "" }
+        );
+        if !confirm("장부 삭제", text) {
+            return Ok(());
+        }
+        let db = self.db.as_mut().ok_or("장부를 여세요.")?;
+        db.delete(&e.office.code, e.year)?;
+        self.offices = db.offices()?;
+        if self.book.as_ref().is_some_and(|b| b.office().code == e.office.code && b.ledger().year == e.year) {
+            self.book = None;
+            self.invalidate();
+        }
+        self.years_of = None;
+        self.db_rows = None;
+        self.status = format!("{} · {}년 장부를 삭제했습니다.", e.office.name, e.year);
+        Ok(())
     }
 
     fn identity_ui(&mut self, ui: &mut egui::Ui) {

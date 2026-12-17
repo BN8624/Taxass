@@ -283,3 +283,29 @@ fn picking_a_company_offers_its_saved_years_and_a_new_year_needs_confirmation() 
     t.company = "다른이름".into();
     assert!(t.open_typed().unwrap_err().contains("다른 업체"));
 }
+#[test]
+fn db_view_is_locked_and_deleting_the_open_book_closes_it() {
+    let mut t = tab();
+    t.open_book(employee("001"), 2026).unwrap();
+    t.view = View::Db;
+    egui::__run_test_ui(|ui| t.ui(ui));
+    let rows = t.db_rows.clone().unwrap();
+    assert_eq!(rows.iter().map(|e| e.year).collect::<Vec<_>>(), [2024, 2026]);
+    assert!(!t.db_unlocked);
+
+    ANSWER.with(|a| a.set(false));
+    t.delete_book(&rows[1]).unwrap();
+    ANSWER.with(|a| a.set(true));
+    assert!(t.book.is_some());
+    t.delete_book(&rows[1]).unwrap();
+    assert!(t.book.is_none());
+    assert_eq!(t.db.as_ref().unwrap().years("001").unwrap(), [2024]);
+    egui::__run_test_ui(|ui| t.ui(ui));
+    assert_eq!(t.db_rows.as_ref().unwrap().len(), 1);
+
+    t.db_unlocked = true;
+    t.view = View::Sources;
+    egui::__run_test_ui(|ui| t.ui(ui));
+    assert!(!t.db_unlocked);
+    assert_eq!(local_time("not a time"), "not a time");
+}
