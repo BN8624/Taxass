@@ -799,8 +799,11 @@ fn draw_preview(ui: &mut egui::Ui, rows: &Preview, zoom: f32) {
     let width: f32 = widths.iter().sum();
     egui::ScrollArea::both().id_salt("payroll_excel").auto_shrink([false; 2]).show(ui, |ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        let lines: Vec<_> =
+            heights.iter().map(|h| ui.allocate_exact_size(egui::vec2(width, *h), egui::Sense::hover()).0).collect();
+        // 배경을 모두 칠한 뒤 선과 글자를 그린다. 다음 행 배경의 가장자리 안티앨리어싱이 앞 행의 가로줄을 덮었다.
         for (r, row) in rows.iter().enumerate() {
-            let (line, _) = ui.allocate_exact_size(egui::vec2(width, heights[r]), egui::Sense::hover());
+            let line = lines[r];
             if !ui.is_rect_visible(line) {
                 continue;
             }
@@ -816,6 +819,13 @@ fn draw_preview(ui: &mut egui::Ui, rows: &Preview, zoom: f32) {
                 Color32::WHITE
             };
             ui.painter().rect_filled(line, 0., fill);
+        }
+        for (r, row) in rows.iter().enumerate() {
+            let line = lines[r];
+            if !ui.is_rect_visible(line) {
+                continue;
+            }
+            let is_old = row.iter().any(|(_, red)| *red);
             let stroke = egui::Stroke::new(1., style::LINE);
             let mut x = line.left();
             for (c, (text, red)) in row.iter().enumerate() {
