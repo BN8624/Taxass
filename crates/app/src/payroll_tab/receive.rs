@@ -1,5 +1,14 @@
 use super::*;
 
+// 위하고 파일명은 업체명의 금지문자를 _로 바꾼다. filing::safe_name과 같은 규칙.
+fn same_name(saved: &str, seen: &str) -> bool {
+    saved == seen || saved.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_") == seen
+}
+
+fn kind_names(kinds: &[&str]) -> String {
+    kinds.iter().filter_map(|key| KEYS.iter().position(|k| k == key).map(|i| TYPES[i])).collect::<Vec<_>>().join(" · ")
+}
+
 fn read(paths: &[PathBuf], expected: Option<&str>) -> Result<Vec<Sheet>, String> {
     if paths.is_empty() {
         return Ok(vec![]);
@@ -36,25 +45,112 @@ impl PayrollTab {
             Ok(s) if !s.is_empty() => {
                 self.queued = s;
                 self.error.clear();
-                if self.book.is_none() {
-                    if let Some(s) = self.queued.iter().max_by_key(|s| s.payroll_year).filter(|s| s.payroll_year > 0) {
-                        if self.company != s.employer {
-                            self.code.clear();
-                        }
-                        self.company = s.employer.clone();
-                        self.year = s.payroll_year;
-                    }
-                    self.status = "업체 코드와 연도를 확인하고 장부를 연 뒤 ‘이 장부에 넣기’를 누르세요.".into();
-                } else {
-                    let r = self.manual();
+                if self.book.is_some() {
+                    let r = self.manual(true);
                     self.notify(r);
+                    return;
+                }
+                let named = self
+                    .queued
+                    .iter()
+                    .filter(|s| s.payroll_year > 0 && !s.employer.is_empty())
+                    .max_by_key(|s| s.payroll_year)
+                    .map(|s| (s.employer.clone(), s.payroll_year));
+                match named {
+                    Some((company, year)) => {
+                        let r = self.open_from_files(company, year);
+                        self.notify(r);
+                    }
+                    None => {
+                        self.status =
+                            "파일에 업체명·연도가 없습니다. 업체 코드·업체명을 넣고 장부를 연 뒤 ‘이 장부에 넣기’를 누르세요."
+                                .into()
+                    }
                 }
             }
             Ok(_) => {}
             Err(e) => self.error = e,
         }
     }
-    pub(super) fn manual(&mut self) -> Result<(), String> {
+
+    fn next_code(&self) -> String {
+        let last = self.offices.iter().filter_map(|o| o.code.trim().parse::<u64>().ok()).max().unwrap_or(0);
+        (last + 1).to_string()
+    }
+
+    pub(super) fn find_office(&mut self, company: &str, year: i32) -> Result<(Office, bool), String> {
+        let found: Vec<_> = self.offices.iter().filter(|o| same_name(&o.name, company)).cloned().collect();
+        let office = match found.as_slice() {
+            [] => Office { code: self.next_code(), name: company.to_string() },
+            [one] => one.clone(),
+            _ => {
+                self.book = None;
+                self.invalidate();
+                self.company = company.to_string();
+                self.year = year;
+                self.code.clear();
+                return Err(
+                    "같은 업체명이 여러 개 저장돼 있습니다. 저장한 업체에서 코드를 골라 장부를 연 뒤 다시 하세요."
+                        .into(),
+                );
+            }
+        };
+        let fresh = found.is_empty() || !self.db.as_ref().ok_or("장부를 여세요.")?.registered(&office, year)?;
+        Ok((office, fresh))
+    }
+
+    fn cycle_label(&self) -> &'static str {
+        match (self.semiannual, self.deferred) {
+            (false, _) => "월별",
+            (true, false) => "반기 · 당월지급",
+            (true, true) => "반기 · 익월지급",
+        }
+    }
+
+    fn create_book(&mut self, office: Office, year: i32, detail: &str) -> Result<bool, String> {
+        let text = format!(
+            "[{}] {} · {}년 장부를 새로 만듭니다.\n신고 주기: {}\n\n신고 주기와 지급 방식은 나중에 바꿀 수 없습니다. 다르면 ‘아니요’를 누르고 신고 주기를 고른 뒤 다시 하세요.\n\n{detail}",
+            office.code,
+            office.name,
+            year,
+            self.cycle_label()
+        );
+        if !confirm("새 장부 만들기", text) {
+            return Ok(false);
+        }
+        self.open_book(office, year)?;
+        Ok(true)
+    }
+
+    fn open_from_files(&mut self, company: String, year: i32) -> Result<(), String> {
+        let (office, fresh) = self.find_office(&company, year)?;
+        if !fresh {
+            self.open_book(office, year)?;
+            return self.manual(true);
+        }
+        let files = self.queued_names();
+        if !self.create_book(office.clone(), year, &format!("넣을 파일\n{files}"))? {
+            self.code = office.code;
+            self.company = office.name;
+            self.year = year;
+            self.status =
+                "장부를 만들지 않았습니다. 신고 주기를 고르고 ‘장부 열기’를 누른 뒤 ‘이 장부에 넣기’를 누르세요."
+                    .into();
+            return Ok(());
+        }
+        self.manual(false)
+    }
+
+    fn queued_names(&self) -> String {
+        self.queued
+            .iter()
+            .filter_map(|s| s.path.file_name())
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub(super) fn manual(&mut self, ask: bool) -> Result<(), String> {
         let b = self.selected()?;
         let mapped = self.queued.iter().any(|s| s.payroll_year == 0 || s.employer != b.office().name);
         let extra = if mapped {
@@ -62,25 +158,21 @@ impl PayrollTab {
         } else {
             ""
         };
-        let files = self
-            .queued
-            .iter()
-            .filter_map(|s| s.path.file_name())
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !confirm(
-            "원천 연결 확인",
-            format!(
-                "{} · {} · {}년 {} 장부에 다음 파일을 반영할까요?{}\n{}",
-                b.office().code,
-                b.office().name,
-                b.ledger().year,
-                self.period.label(),
-                extra,
-                files
-            ),
-        ) {
+        let files = self.queued_names();
+        if (ask || mapped)
+            && !confirm(
+                "원천 연결 확인",
+                format!(
+                    "{} · {} · {}년 {} 장부에 다음 파일을 반영할까요?{}\n{}",
+                    b.office().code,
+                    b.office().name,
+                    b.ledger().year,
+                    self.period.label(),
+                    extra,
+                    files
+                ),
+            )
+        {
             return Ok(());
         }
         let files = std::mem::take(&mut self.queued);
@@ -107,38 +199,23 @@ impl PayrollTab {
         }
     }
 
-    /// 위하고는 회사명만 제공하므로 등록한 내부 코드를 함께 확인한다.
-    /// 신규·동명인 경우 자동 연결은 금지한다. probe가 가리킨 바로 그 탭에만 run을 보낸다.
-    pub(super) fn prepare_site(&mut self, company: String, year: i32) -> Result<Office, String> {
+    // fresh=true: 장부가 아직 없다. 만들지는 site()가 사용자 확인 후 정한다.
+    pub(super) fn prepare_site(&mut self, company: String, year: i32) -> Result<(Office, bool), String> {
         if self.fetch.target.is_some() {
             return Err("위하고 연결 확인이 중복되었습니다.".into());
         }
-        let registered: Vec<_> = self.offices.iter().filter(|o| o.name == company).cloned().collect();
         let previous = self
             .book
             .as_ref()
-            .filter(|b| b.office().name == company && b.ledger().year == year)
+            .filter(|b| same_name(&b.office().name, &company) && b.ledger().year == year)
             .map(|b| (b.office().clone(), b.version(), self.period));
-        let office = if let Some((o, _, _)) = &previous {
-            o.clone()
-        } else if registered.len() == 1 {
-            registered[0].clone()
-        } else {
-            self.book = None;
-            self.invalidate();
-            self.company = company;
-            self.year = year;
-            self.code.clear();
-            return Err("신규 또는 동명 업체입니다. 업체 코드를 확인해 장부를 열고 다시 받으세요.".into());
+        let office = match &previous {
+            Some((o, _, _)) => o.clone(),
+            None => match self.find_office(&company, year)? {
+                (o, true) => return Ok((o, true)),
+                (o, false) => o,
+            },
         };
-        if !self.db.as_ref().ok_or("장부를 여세요.")?.registered(&office, year)? {
-            self.book = None;
-            self.invalidate();
-            self.company = company;
-            self.year = year;
-            self.code = office.code;
-            return Err("처음 받는 연도입니다. 신고 주기와 지급 방식을 선택해 장부를 여세요.".into());
-        }
         let alias = self.employer.clone();
         self.open_book(office.clone(), year)?;
         if let Some((_, v, p)) = previous {
@@ -150,11 +227,17 @@ impl PayrollTab {
         } else if self.selected()?.draft().is_some() {
             return Err("이 업체는 정정 초안이 있습니다. 기간과 초안을 확인한 뒤 다시 받으세요.".into());
         }
-        Ok(office)
+        Ok((office, false))
     }
 
     fn site(&mut self, company: String, year: i32, tab_id: i64) -> Result<(), String> {
-        let office = self.prepare_site(company.clone(), year)?;
+        let (office, fresh) = self.prepare_site(company.clone(), year)?;
+        if fresh {
+            let detail = format!("위하고에서 받을 자료\n{}", kind_names(&self.fetch.kinds));
+            if !self.create_book(office.clone(), year, &detail)? {
+                return Err("장부를 만들지 않았습니다. 신고 주기를 고른 뒤 다시 받으세요.".into());
+            }
+        }
         let b = self.selected()?;
         let prior = b.ledger().deferred;
         let mut months = b.months(self.period)?;
@@ -171,29 +254,27 @@ impl PayrollTab {
         if kinds.is_empty() {
             return Err("선택한 자료에 반영할 수 있는 열린 기간이 없습니다.".into());
         }
-        let names = kinds
-            .iter()
-            .filter_map(|key| KEYS.iter().position(|k| k == key).map(|i| TYPES[i]))
-            .collect::<Vec<_>>()
-            .join(" · ");
+        let names = kind_names(&kinds);
         let labels = if months.is_empty() {
             "급여대장 제외".into()
         } else {
             format!("급여 귀속 {}월", month_list(&months))
         };
         let version = b.version();
-        if !confirm(
-            "위하고 업체 확인",
-            format!(
-                "[{}] {} · {}년 {}{}\n{}\n{names}\n위하고에 열린 회사가 이 업체 코드와 일치합니까?",
-                office.code,
-                company,
-                year,
-                self.period.label(),
-                if b.draft().is_some() { " 정정" } else { "" },
-                labels
-            ),
-        ) {
+        if !fresh
+            && !confirm(
+                "위하고 업체 확인",
+                format!(
+                    "[{}] {} · {}년 {}{}\n{}\n{names}\n위하고에 열린 회사가 이 업체 코드와 일치합니까?",
+                    office.code,
+                    company,
+                    year,
+                    self.period.label(),
+                    if b.draft().is_some() { " 정정" } else { "" },
+                    labels
+                ),
+            )
+        {
             return Err("자료를 받지 않았습니다.".into());
         }
         self.fetch.kinds = kinds.clone();

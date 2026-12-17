@@ -120,6 +120,17 @@ impl Default for PayrollTab {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static ANSWER: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+#[cfg(test)]
+fn confirm(_: &str, _: impl Into<String>) -> bool {
+    ANSWER.with(|a| a.get())
+}
+
+#[cfg(not(test))]
 fn confirm(title: &str, text: impl Into<String>) -> bool {
     rfd::MessageDialog::new()
         .set_title(title)
@@ -390,7 +401,7 @@ impl PayrollTab {
                 self.notify(r);
             }
         });
-        ui.label(RichText::new("신규 업체는 고유한 내부 코드와 위하고의 업체명을 입력하세요. 기존 연도는 저장된 신고 주기를 사용합니다.").small().color(style::MUTED));
+        ui.label(RichText::new("위하고에서 받기나 엑셀 넣기만 해도 업체명과 코드를 채워 장부를 엽니다. 새 장부는 여기서 고른 신고 주기로 만듭니다.").small().color(style::MUTED));
     }
 
     fn source_controls(&mut self, ui: &mut egui::Ui) {
@@ -483,7 +494,7 @@ impl PayrollTab {
             if !self.queued.is_empty() {
                 ui.strong(format!("연결 대기 {}개", self.queued.len()));
                 if ui.add_enabled(self.book.is_some(), egui::Button::new("이 장부에 넣기")).clicked() {
-                    let r = self.manual();
+                    let r = self.manual(true);
                     self.notify(r);
                 }
                 if ui.small_button("선택 취소").clicked() {

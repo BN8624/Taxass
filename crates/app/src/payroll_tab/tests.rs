@@ -144,17 +144,64 @@ fn manual_and_browser_path_create_the_same_result_sheet() {
     assert_eq!(manual.preview.unwrap().cells, auto.preview.unwrap().cells);
 }
 #[test]
-fn unknown_and_duplicate_company_require_manual_mapping_before_run() {
+fn duplicate_company_name_requires_choosing_the_code() {
     let mut t = tab();
     t.open_book(employee("002"), 2024).unwrap();
     t.book = None;
-    for name in ["다른회사", "가상상사"] {
-        t.fetch = Fetch { since: Some(Instant::now()), kinds: vec!["daily"], ..Default::default() };
-        poll(&mut t, vec![Event::Site { company: name.into(), year: 2024, tab_id: 7 }]);
-        assert!(t.book.is_none());
-        assert!(t.fetch.target.is_none());
-        assert!(t.error.contains("업체 코드"));
-    }
+    t.fetch = Fetch { since: Some(Instant::now()), kinds: vec!["daily"], ..Default::default() };
+    poll(&mut t, vec![Event::Site { company: "가상상사".into(), year: 2024, tab_id: 7 }]);
+    assert!(t.book.is_none());
+    assert!(t.fetch.target.is_none());
+    assert!(t.error.contains("코드"));
+}
+#[test]
+fn unknown_wehago_company_gets_the_next_code_and_the_chosen_cycle() {
+    let mut t = tab();
+    t.book = None;
+    t.semiannual = false;
+    t.fetch = Fetch { since: Some(Instant::now()), kinds: vec!["daily"], ..Default::default() };
+    ANSWER.with(|a| a.set(false));
+    poll(&mut t, vec![Event::Site { company: "주식회사 덕양".into(), year: 2024, tab_id: 7 }]);
+    ANSWER.with(|a| a.set(true));
+    assert!(t.book.is_none());
+    assert_eq!(t.db.as_ref().unwrap().offices().unwrap().len(), 1);
+
+    t.fetch = Fetch { since: Some(Instant::now()), kinds: vec!["daily"], ..Default::default() };
+    poll(&mut t, vec![Event::Site { company: "주식회사 덕양".into(), year: 2024, tab_id: 7 }]);
+    let b = t.selected().unwrap();
+    assert_eq!(b.office(), &Office { code: "2".into(), name: "주식회사 덕양".into() });
+    assert!(!b.ledger().semiannual);
+
+    t.book = None;
+    t.fetch = Fetch { since: Some(Instant::now()), kinds: vec!["daily"], ..Default::default() };
+    poll(&mut t, vec![Event::Site { company: "주식회사 덕양".into(), year: 2025, tab_id: 7 }]);
+    assert_eq!(t.selected().unwrap().office().code, "2");
+    assert_eq!(t.selected().unwrap().ledger().year, 2025);
+    assert_eq!(t.db.as_ref().unwrap().offices().unwrap().len(), 2);
+}
+#[test]
+fn dropped_excel_opens_or_creates_the_book_from_its_company_name() {
+    let mut t = tab();
+    t.book = None;
+    t.import(vec![sal(1)], None);
+    assert!(t.error.is_empty(), "{}", t.error);
+    let b = t.selected().unwrap();
+    assert_eq!(b.office().code, "001");
+    assert_eq!(b.status()[0][1], Status::Data);
+    assert!(t.queued.is_empty());
+
+    let mut fresh = PayrollTab {
+        db: Some(Store::open(Path::new(":memory:")).unwrap()),
+        employers: EmployerNames::new(PathBuf::new()),
+        ..Default::default()
+    };
+    fresh.init_db().unwrap();
+    fresh.import(vec![sal(2)], None);
+    assert!(fresh.error.is_empty(), "{}", fresh.error);
+    let b = fresh.selected().unwrap();
+    assert_eq!(b.office(), &Office { code: "1".into(), name: "가상상사".into() });
+    assert_eq!(b.ledger().year, 2024);
+    assert_eq!(b.status()[0][2], Status::Data);
 }
 #[test]
 fn new_site_does_not_inherit_last_company_state() {
@@ -163,7 +210,7 @@ fn new_site_does_not_inherit_last_company_state() {
     t.open_book(office.clone(), 2024).unwrap();
     t.open_book(employee("001"), 2024).unwrap();
     t.fetch = Fetch { since: Some(Instant::now()), kinds: vec!["daily"], ..Default::default() };
-    assert_eq!(t.prepare_site("두번째".into(), 2024).unwrap(), office);
+    assert_eq!(t.prepare_site("두번째".into(), 2024).unwrap(), (office.clone(), false));
     assert_eq!(t.selected().unwrap().office(), &office);
     assert!(t.fetch.target.is_none());
 }
