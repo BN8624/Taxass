@@ -143,7 +143,21 @@ fn annual_import_does_not_zero_unselected_or_overwrite_closed_rows() {
     let (mut db, mut b) = setup(false);
     let mut files: Vec<_> = (1..=12).map(|m| fixture(&format!("가상상사-2024{m:02}.xlsx"))).collect();
     files.extend(["일용직급여.xlsx", "사업소득조회.xlsx", "기타소득조회.xlsx"].map(fixture));
-    let expected = Ledger::build(&files).unwrap();
+    // 중도퇴사 명단을 "자료 없음"으로 확인했으므로 그 해 퇴사자는 없다. 대장으로 추정한 퇴사(Ledger::build)는
+    // G~J열에서 빼고 그 달 세액은 E·F열에 둔다.
+    let mut expected = Ledger::build(&files).unwrap();
+    for m in 1..=12 {
+        let v = &mut expected.v[m];
+        for t in 0..2 {
+            v[5 + t] = Some(v[5 + t].unwrap_or(0) + v[9 + t].unwrap_or(0));
+            v[9 + t] = Some(0);
+        }
+        v[7] = Some(0);
+        v[8] = Some(0);
+    }
+    for e in &mut expected.employees {
+        e.inferred_exit = None;
+    }
     import(&mut db, &mut b, All, &files, &[], &[4, 5]);
     assert_eq!(b.ledger().v, expected.v);
     assert_eq!(b.ledger().net, expected.net);
@@ -485,4 +499,122 @@ fn books_list_by_company_then_year_and_delete_takes_one_book_with_its_history() 
     assert_eq!(reopened.books().unwrap().len(), 1);
     drop((raw, db, reopened));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+// ── 중도퇴사 명단 기준 판정(2026-12-18 지시) ──
+// 가상 사원: 01 가상갑은 1~12월 매달 지급 1,000·소득세 10, 02 가상을은 1~`last`월 지급 2,000·소득세 20이고
+// 마지막 달 소득세만 `last_tax`다. 지방소득세는 소득세의 1/10.
+fn salary_month(m: u32, last: u32, last_tax: i64) -> Sheet {
+    let mut people: Vec<(&str, &str, i64, i64)> = vec![("01", "가상갑", 1_000, 10)];
+    if m <= last {
+        people.push(("02", "가상을", 2_000, if m == last { last_tax } else { 20 }));
+    }
+    let mut rows = vec![
+        vec!["사원코드".to_string(), "사원명".into(), "".into(), "".into(), "".into()],
+        vec!["".into(), "".into(), "지급액계".into(), "소득세".into(), "지방소득세".into()],
+    ];
+    for &(code, name, pay, tax) in &people {
+        rows.push(vec![code.into(), name.into(), pay.to_string(), tax.to_string(), (tax / 10).to_string()]);
+    }
+    let sum = |f: fn(&(&str, &str, i64, i64)) -> i64| people.iter().map(f).sum::<i64>().to_string();
+    rows.push(vec!["합계".into(), "".into(), sum(|p| p.2), sum(|p| p.3), sum(|p| p.3 / 10)]);
+    sheet(MONTHLY, m, rows)
+}
+fn exit_names(rows: &[[&str; 3]]) -> Sheet {
+    let mut all = vec![vec!["Code".to_string(), "사원명".into(), "퇴사일".into()]];
+    all.extend(rows.iter().map(|r| r.iter().map(|s| s.to_string()).collect()));
+    sheet(EXITS, 12, all)
+}
+fn sheet(kind: &'static str, month: u32, rows: Vec<Vec<String>>) -> Sheet {
+    Sheet {
+        path: PathBuf::from(format!("가상상사-{kind}-{month}.xlsx")),
+        kind,
+        month,
+        payroll_year: 2024,
+        employer: "가상상사".into(),
+        date1904: false,
+        rows: rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| (i as u32 + 1, r.into_iter().enumerate().map(|(c, v)| (c as u32 + 1, v)).collect()))
+            .collect(),
+    }
+}
+/// 1~12월 대장과(있으면) 명단을 넣는다. 일용·사업·기타·퇴직소득은 자료 없음으로 확인한다.
+fn year_with(last: u32, last_tax: i64, list: Option<&[[&str; 3]]>) -> (Store, Book) {
+    let (mut db, mut b) = setup(false);
+    let mut files: Vec<Sheet> = (1..=12).map(|m| salary_month(m, last, last_tax)).collect();
+    if let Some(rows) = list {
+        files.push(exit_names(rows));
+    }
+    import(&mut db, &mut b, All, &files, &[], &[1, 2, 3, 5]);
+    (db, b)
+}
+fn notes(b: &Book) -> String {
+    b.ledger().review_notes([22, 23]).join("\n")
+}
+
+#[test]
+fn with_an_exit_list_an_unlisted_leaver_is_unpaid_leave_not_an_exit() {
+    // 02는 6월(환급 -40) 이후 대장에서 빠졌지만 명단에는 01만 있다(12월 퇴사).
+    let (_db, b) = year_with(6, -40, Some(&[["01", "가상갑", ""]]));
+    let v = &b.ledger().v[6];
+    assert_eq!((v[7], v[8], v[9], v[10]), (Some(0), Some(0), Some(0), Some(0)), "6월 G~J");
+    assert_eq!((v[5], v[6]), (Some(10 - 40), Some(1 - 4)), "6월 세액은 E·F");
+    let n = notes(&b);
+    assert!(n.contains("02 가상을 · 6월 이후 대장에서 빠짐 → 중도퇴사자 목록에 없어 무급휴직"), "{n}");
+    assert!(!n.contains("6월 퇴사로 집계"), "{n}");
+
+    // 명단이 없으면 지금처럼 6월 퇴사로 추정한다.
+    let (_db, b) = year_with(6, -40, None);
+    let v = &b.ledger().v[6];
+    assert_eq!((v[7], v[8], v[9], v[10]), (Some(1), Some(12_000), Some(-40), Some(-4)));
+    assert_eq!((v[5], v[6]), (Some(10), Some(1)));
+}
+
+#[test]
+fn a_blank_code_total_line_in_the_exit_list_is_not_a_leaver() {
+    let (mut db, mut b) = year_with(6, -40, Some(&[["02", "가상을", ""], ["", "합계 1명", ""]]));
+    assert_eq!(b.ledger().exits.len(), 1);
+    assert_eq!(b.ledger().exits[0].month, Some(6));
+    close(&mut db, &mut b, First);
+    close(&mut db, &mut b, Second);
+}
+
+#[test]
+fn a_listed_month_that_differs_from_the_last_salary_month_blocks_closing_and_names_both() {
+    // 명단은 5월 퇴사, 대장 마지막 등재는 6월
+    let (mut db, mut b) = year_with(6, -40, Some(&[["02", "가상을", "2024-05"]]));
+    assert_eq!(b.ledger().exits[0].month, None);
+    let n = notes(&b);
+    assert!(n.contains("명단의 퇴사월(5월)과 급여대장 마지막 등재월(6월)이 다릅니다"), "{n}");
+    let v = b.review("").unwrap().0;
+    let e = db.change(&mut b, Change::Close(First, &v)).unwrap_err();
+    assert!(e.contains("5월") && e.contains("6월") && e.contains("가상을"), "{e}");
+}
+
+#[test]
+fn a_listed_december_leaver_without_refund_is_an_exit() {
+    // 01은 12월까지 등재, 12월 소득세 10(환급 아님)
+    let (_db, b) = year_with(6, 20, Some(&[["01", "가상갑", ""], ["02", "가상을", ""]]));
+    let v = &b.ledger().v[12];
+    assert_eq!((v[7], v[8], v[9], v[10]), (Some(1), Some(12_000), Some(10), Some(1)), "12월 G~J");
+    assert_eq!((v[5], v[6]), (Some(0), Some(0)), "12월 E·F");
+}
+
+#[test]
+fn a_listed_leaver_with_extra_tax_moves_it_to_exit_columns() {
+    let (_db, b) = year_with(6, 30, Some(&[["02", "가상을", ""]]));
+    let v = &b.ledger().v[6];
+    assert_eq!((v[7], v[8], v[9], v[10]), (Some(1), Some(12_000), Some(30), Some(3)), "6월 G~J");
+    assert_eq!((v[5], v[6]), (Some(10), Some(1)), "E·F에는 01만");
+    assert_eq!(b.ledger().net[6], [Some(40), Some(4)], "E·F + I·J = 대장 세목 합계");
+}
+
+#[test]
+fn a_listed_leaver_with_zero_tax_counts_with_zero_exit_tax() {
+    let (_db, b) = year_with(6, 0, Some(&[["02", "가상을", ""]]));
+    let v = &b.ledger().v[6];
+    assert_eq!((v[7], v[8], v[9], v[10]), (Some(1), Some(12_000), Some(0), Some(0)));
+    assert_eq!((v[5], v[6]), (Some(10), Some(1)));
 }

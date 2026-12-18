@@ -48,6 +48,10 @@ pub enum Flag {
     ZeroPay(Vec<u32>),
     /// 환급이 있었지만 이후에도 등재돼 있다.
     RefundThenStayed(u32),
+    /// 대장에서 빠졌지만 중도퇴사자 명단에 없어 무급휴직으로 보았다.
+    UnpaidLeave(u32),
+    /// 12월 환급이 있지만 중도퇴사자 명단에 없어 퇴사로 보지 않았다.
+    DecemberRefundKept,
 }
 
 fn month_list(ms: &[u32]) -> String {
@@ -70,6 +74,12 @@ impl Flag {
                 format!("{from}월과 {to}월 사이 빈 달 → 퇴사로 보지 않음(재입사면 {from}월 G·H열 확인)")
             }
             Flag::ZeroPay(ms) => format!("{} 지급액 0원 → 그 달 급여 인원에서 제외(B열)", month_list(ms)),
+            Flag::UnpaidLeave(m) => format!(
+                "{m}월 이후 대장에서 빠짐 → 중도퇴사자 목록에 없어 무급휴직으로 보고 중도퇴사(G~J열)에 넣지 않았습니다(세액은 {m}월 E·F열)"
+            ),
+            Flag::DecemberRefundKept => {
+                "12월 환급 → 중도퇴사자 목록에 없어 퇴사로 보지 않음(환급 세액은 12월 E·F열)".into()
+            }
             Flag::RefundThenStayed(m) => {
                 format!("{m}월 환급 후에도 계속 등재 → 환급 세액을 {m}월 급여 세액에 포함(E·F열)")
             }
@@ -121,7 +131,27 @@ impl Ledger {
         self.employees
             .iter()
             .filter_map(|e| {
-                let flags = e.flags();
+                // 명단이 있으면 명단이 퇴사 여부를 정한다: 명단에 있는 사람의 대장 추정 안내는 필요 없고,
+                // 명단에 없어 퇴사로 보지 않은 사람은 실제 처리(무급휴직, 세액은 E·F열)대로 알린다.
+                let in_list = self.exits.iter().any(|x| x.employee.as_ref() == Some(&e.code));
+                let decided = self.exits_given && e.inferred_exit.is_none();
+                let mut flags: Vec<Flag> = e
+                    .flags()
+                    .into_iter()
+                    .filter_map(|f| match f {
+                        Flag::LeftWithoutRefund(_) | Flag::DecemberRefund if self.exits_given && in_list => None,
+                        Flag::LeftWithoutRefund(_) if decided => None,
+                        Flag::DecemberRefund if decided => Some(Flag::DecemberRefundKept),
+                        f => Some(f),
+                    })
+                    .collect();
+                // 환급이 있었든 없든 12월 전에 빠진 사람은 명단에 없으면 무급휴직으로 보았다.
+                if decided
+                    && !in_list
+                    && let Some(&last) = e.listed().last().filter(|&&m| m < 12)
+                {
+                    flags.insert(0, Flag::UnpaidLeave(last));
+                }
                 if flags.is_empty() {
                     return None;
                 }
@@ -151,10 +181,16 @@ impl Ledger {
                     "{} {} · 중도퇴사자 목록에 있지만 급여대장에서 찾지 못했습니다. 목록에는 퇴사월을 ?로 적었습니다.",
                     x.code, x.name
                 )),
-                Some(e) if x.month.is_none() => out.push(format!(
-                    "{} {} · 퇴사월 미확정(?). 다음 달 급여대장 또는 명단의 퇴사일을 확인하세요.",
-                    e.code, e.name
-                )),
+                Some(e) if x.month.is_none() => out.push(match x.month_conflict(&self.employees) {
+                    Some((reported, last)) => format!(
+                        "{} {} · 퇴사월 미확정(?). 명단의 퇴사월({reported}월)과 급여대장 마지막 등재월({last}월)이 다릅니다. 명단 또는 급여대장을 확인하세요.",
+                        e.code, e.name
+                    ),
+                    None => format!(
+                        "{} {} · 퇴사월 미확정(?). 다음 달 급여대장 또는 명단의 퇴사일을 확인하세요.",
+                        e.code, e.name
+                    ),
+                }),
                 Some(e) if e.inferred_exit.is_none() && x.month != Some(12) => out.push(format!(
                     "{} {} · 명단의 퇴사월과 급여대장상 퇴사 여부가 다릅니다. 중도퇴사(G~J열)를 확인하세요.",
                     e.code, e.name

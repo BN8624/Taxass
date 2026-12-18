@@ -135,14 +135,22 @@ impl Data {
         };
         let months: Vec<Sheet> = self.salary.range(1..).map(|(&m, v)| sheet(m, v)).collect();
         // 급여 표 G~J열도 명단과 같은 근거로 계산한다. 다음 달 미입력은 부재와 다르다.
+        // 명단은 그 해 퇴사자 전부다. 명단이 있으면 명단에 없는 사람은 대장에서 빠져도 무급휴직으로 보고,
+        // 명단에 있는 사람은 12월까지 있어도 퇴사다(2026-12-18 지시). 명단이 없을 때만 대장으로 추정한다.
         let listed: std::collections::HashMap<_, _> =
             l.exits.iter().filter_map(|e| Some((e.employee.as_deref()?, e.reported_month))).collect();
+        let given = l.exits_given;
         fresh.read_months(&months.iter().collect::<Vec<_>>(), |code, m, refund| {
+            use crate::ledger::ExitCall::{Inferred, Listed, Stay};
             let absent_next = m < 12 && self.status[0][m + 1] != Status::Missing;
             match listed.get(code) {
-                Some(Some(reported)) => *reported as usize == m,
-                Some(None) if m < 12 => absent_next,
-                _ => absent_next || refund,
+                Some(Some(reported)) if *reported as usize == m => Listed,
+                Some(Some(_)) => Stay,
+                Some(None) if m == 12 || absent_next => Listed,
+                Some(None) => Stay,
+                None if given => Stay,
+                None if absent_next || refund => Inferred,
+                None => Stay,
             }
         })?;
         if let Some(prior) = self.salary.get(&0) {
@@ -580,6 +588,28 @@ impl Book {
 
     fn check_exits(&self, p: Period) -> Result<()> {
         let data = self.active();
+        // 명단의 퇴사월과 대장 마지막 등재월은 다를 수 없다. 다르면 두 달을 함께 알린다.
+        let conflicts: Vec<String> = data
+            .ledger
+            .exits
+            .iter()
+            .filter(|e| e.month.is_none())
+            .filter_map(|e| {
+                let (reported, last) = e.month_conflict(&data.ledger.employees)?;
+                p.contains(data.column_month(4, reported as usize)).then(|| {
+                    format!(
+                        "{} {}: 명단의 퇴사월({reported}월)과 급여대장 마지막 등재월({last}월)이 다릅니다.",
+                        e.code, e.name
+                    )
+                })
+            })
+            .collect();
+        if !conflicts.is_empty() {
+            return Err(format!(
+                "퇴사월 미확정(?) 건이 있습니다. {} 명단 또는 급여대장을 확인하세요.",
+                conflicts.join(" ")
+            ));
+        }
         if (1..=12).any(|m| p.contains(data.column_month(4, m)) && data.pending_exit_at(m)) {
             return Err("퇴사월 미확정(?) 건이 있습니다. 다음 달 급여대장을 추가하거나 퇴사일이 있는 명단으로 해당 기간을 다시 반영하세요.".into());
         }

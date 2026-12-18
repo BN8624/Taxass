@@ -71,6 +71,13 @@ pub struct Exit {
 }
 
 impl Exit {
+    /// 명단의 퇴사월과 급여대장 마지막 등재월이 다르면 (명단 퇴사월, 마지막 등재월). 둘은 같아야 한다.
+    pub fn month_conflict(&self, employees: &[Employee]) -> Option<(u32, u32)> {
+        let reported = self.reported_month?;
+        let last = *self.match_employee(employees)?.listed().last()?;
+        (reported != last).then_some((reported, last))
+    }
+
     pub(crate) fn match_employee<'a>(&self, employees: &'a [Employee]) -> Option<&'a Employee> {
         unique(
             employees
@@ -409,7 +416,7 @@ impl Ledger {
             data.year = first.payroll_year;
             data.employer = first.employer.clone();
         }
-        data.read_months(&monthly, |_, m, refund| m < 12 || refund)?;
+        data.read_months(&monthly, |_, m, refund| if m < 12 || refund { ExitCall::Inferred } else { ExitCall::Stay })?;
         let mut no_pay = no_pay.to_vec();
         no_pay.sort_unstable();
         for &m in &no_pay {
@@ -624,7 +631,7 @@ impl Ledger {
     pub(crate) fn read_months(
         &mut self,
         monthly: &[&Sheet],
-        is_exit: impl Fn(&str, usize, bool) -> bool,
+        is_exit: impl Fn(&str, usize, bool) -> ExitCall,
     ) -> Result<(), String> {
         let mut cumulative: HashMap<String, i64> = HashMap::new();
         let mut index: HashMap<String, usize> = HashMap::new();
@@ -695,7 +702,8 @@ impl Ledger {
                 let refund = line.iter().any(|v| *v < 0);
                 let last_row = last[&id] == s.month;
                 // 진행 중인 장부의 마지막 달은 다음 달 자료가 오기 전까지 전원 퇴사로 보지 않는다.
-                let inferred_exit = last_row && is_exit(&id, m, refund);
+                let call = if last_row { is_exit(&id, m, refund) } else { ExitCall::Stay };
+                let inferred_exit = call != ExitCall::Stay;
                 let e = *index.entry(id.clone()).or_insert_with(|| {
                     self.employees.push(Employee {
                         code: id.clone(),
@@ -716,7 +724,7 @@ impl Ledger {
                 if inferred_exit {
                     candidates += 1;
                     candidate_pay += cumulative[&id];
-                    if !refund {
+                    if !refund && call == ExitCall::Inferred {
                         without_refund += 1;
                         without_refund_pay += cumulative[&id];
                     }
@@ -728,7 +736,8 @@ impl Ledger {
                 }
                 for t in 0..2 {
                     combined[t] += line[t];
-                    if inferred_exit && line[t] < 0 {
+                    // 명단 퇴사자는 퇴사월 세액이 환급·추가 납부·0 무엇이든 I·J열, 추정 퇴사는 환급만 I·J열이다.
+                    if call == ExitCall::Listed || (inferred_exit && line[t] < 0) {
                         exit[t] += line[t];
                     }
                     if annual[t] != 0 {
@@ -1014,4 +1023,15 @@ mod tests {
         assert_eq!(parse_int("5a"), None);
         assert_eq!(parse_int(""), None);
     }
+}
+
+/// 급여대장 마지막 등재월의 사원을 중도퇴사(G~J열)로 볼지.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ExitCall {
+    /// 퇴사 아님: 세액은 그 달 E·F열
+    Stay,
+    /// 대장으로 추정한 퇴사: 환급 세액만 I·J열
+    Inferred,
+    /// 중도퇴사자 명단에 있는 퇴사: 퇴사월 세액 전부(환급·추가 납부·0) I·J열
+    Listed,
 }
