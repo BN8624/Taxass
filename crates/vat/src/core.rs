@@ -390,9 +390,28 @@ fn ordered_extras(present: &BTreeSet<String>, fixed: &[&str]) -> Vec<String> {
 }
 
 fn build_layout(rows: &[Row], placed: &[usize], profile: &Profile) -> (Vec<(&'static str, Vec<Column>)>, Vec<String>) {
+    layout_from_columns(
+        placed.iter().map(|&i| {
+            let row = &rows[i];
+            (row.block, row.column.as_str(), row.t.account_code.as_str())
+        }),
+        profile,
+    )
+}
+
+// Both writing and reviewing a saved template must agree on the data-dependent column order.
+pub(crate) fn layout_from_columns<'a>(
+    placements: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
+    profile: &Profile,
+) -> (Vec<(&'static str, Vec<Column>)>, Vec<String>) {
     let mut present: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-    for &i in placed {
-        present.entry(rows[i].block).or_default().insert(rows[i].column.clone());
+    let mut first_code: BTreeMap<&str, &str> = BTreeMap::new();
+    for (block, label, code) in placements {
+        present.entry(block).or_default().insert(label.to_string());
+        if block == SALES {
+            let entry = first_code.entry(label).or_insert(code);
+            *entry = (*entry).min(code);
+        }
     }
     let empty = BTreeSet::new();
     let get = |b: &str| present.get(b).unwrap_or(&empty);
@@ -444,7 +463,10 @@ fn build_layout(rows: &[Row], placed: &[usize], profile: &Profile) -> (Vec<(&'st
     if accounts.is_empty() {
         accounts.push("세금계산서".into());
     }
-    let accounts = account_order(rows, placed, accounts);
+    accounts.sort_by(|a, b| {
+        (first_code.get(a.as_str()).copied().unwrap_or("999"), a)
+            .cmp(&(first_code.get(b.as_str()).copied().unwrap_or("999"), b))
+    });
     let mut taxable_sales = accounts.clone();
     taxable_sales.push("고정".into());
     let mut cols: Vec<Column> = taxable_sales.iter().map(|l| Column::new(l, "tax", false)).collect();
@@ -486,26 +508,6 @@ fn build_layout(rows: &[Row], placed: &[usize], profile: &Profile) -> (Vec<(&'st
         added.extend(columns.iter().filter(|c| c.extra).map(|c| format!("{} · {}", block_title(block), c.label)));
     }
     (layout, added)
-}
-
-fn account_order(rows: &[Row], placed: &[usize], accounts: Vec<String>) -> Vec<String> {
-    let mut first_code: BTreeMap<String, String> = BTreeMap::new();
-    for &i in placed {
-        let r = &rows[i];
-        if r.block == SALES && accounts.contains(&r.column) {
-            let e = first_code.entry(r.column.clone()).or_insert_with(|| r.t.account_code.clone());
-            if r.t.account_code < *e {
-                *e = r.t.account_code.clone();
-            }
-        }
-    }
-    let mut sorted = accounts;
-    sorted.sort_by(|a, b| {
-        let ka = first_code.get(a).cloned().unwrap_or_else(|| "999".into());
-        let kb = first_code.get(b).cloned().unwrap_or_else(|| "999".into());
-        (ka, a).cmp(&(kb, b))
-    });
-    sorted
 }
 
 pub fn cell_total<S: AsRef<str>>(cells: &Cells, block: &str, labels: &[S], field: &str) -> Decimal {

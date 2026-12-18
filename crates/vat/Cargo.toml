@@ -10,11 +10,13 @@ rust-version.workspace = true
 [dependencies]
 calamine = { version = "0.39", features = ["dates"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+pdf-extract = "0.12.1"
 regex = "1"
 rust_decimal = "1"
 rust_xlsxwriter = "0.105"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 serde_json = "1"

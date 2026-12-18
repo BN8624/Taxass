@@ -114,6 +114,7 @@ pub struct VatTab {
     processed: Option<Processed>,
     status: String,
     form: Option<CompanyForm>,
+    review: crate::vat_review::Dialog,
 }
 
 impl Default for VatTab {
@@ -126,6 +127,7 @@ impl Default for VatTab {
             processed: None,
             status: "업체와 엑셀 파일을 선택하세요.".into(),
             form: None,
+            review: Default::default(),
         };
         tab.refresh_companies();
         // 개발용 빌드에서만: 화면 시험 때 매입매출장을 미리 고른다(배포 빌드에는 없다).
@@ -416,10 +418,13 @@ impl VatTab {
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        if let Some(first) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
+        if !self.review.open
+            && let Some(first) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()))
+        {
             self.choose_file(first);
         }
         self.form_ui(&ctx);
+        self.review.show(&ctx);
 
         ui.add_space(6.0);
         egui::Frame::group(ui.style()).fill(Color32::WHITE).corner_radius(8.0).inner_margin(12.0).show(ui, |ui| {
@@ -524,6 +529,9 @@ impl VatTab {
                     egui::Button::new(RichText::new("엑셀 저장").strong().color(Color32::WHITE)).fill(style::ACCENT);
                 if ui.add_enabled(self.processed.is_some(), save).clicked() {
                     self.save();
+                }
+                if ui.button("최종 신고서 대조").clicked() {
+                    self.review.start();
                 }
             });
         });

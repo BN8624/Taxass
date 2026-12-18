@@ -833,3 +833,10 @@ pub fn export_workbook(result: &ProcessingResult, path: &Path) -> Result<(), Str
         }
     })
 }
+
+/// Render only the canonical summary schema for checking a saved workbook. No user files are written.
+pub(crate) fn review_template(r: &ProcessingResult) -> Result<Vec<u8>, XlsxError> {
+    let mut book = Workbook::new();
+    summary_sheet(book.add_worksheet(), r)?;
+    book.save_to_buffer()
+}
