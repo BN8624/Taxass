@@ -7,6 +7,7 @@ pub mod core;
 pub mod export;
 pub mod parse;
 pub mod profiles;
+pub mod review;
 pub mod settings;
 
 pub use core::{Period, ProcessingResult, process_transactions};

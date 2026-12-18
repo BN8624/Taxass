@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rust_decimal::{Decimal, RoundingStrategy};
 
 use crate::parse::Transaction;
-use crate::profiles::{EXEMPT_CARD_COLUMNS, EXEMPT_PAYMENT, INPUT_DEEMED, Profile, profile_for};
+use crate::profiles::{EXEMPT_CARD_COLUMNS, EXEMPT_PAYMENT, INPUT_DEEMED, Profile, ZERO_PAYMENT, profile_for};
 use crate::settings::CompanySettings;
 
 pub const PURCHASE_INVOICE_TYPES: [&str; 5] = ["과세", "불공", "공통", "공통매입", "공통매입세액"];
@@ -335,8 +335,10 @@ fn payment_column(t: &Transaction, profile: &Profile) -> String {
         }
         "현과" => "현영".into(),
         "건별" => "현금".into(),
-        "카면" | "카영" => "카드면세".into(),
-        "현면" | "현영" => "현영면세".into(),
+        "카면" => "카드면세".into(),
+        "현면" => "현영면세".into(),
+        "카영" => "카드영세".into(),
+        "현영" => "현영영세".into(),
         _ => "면세현금".into(),
     }
 }
@@ -390,9 +392,28 @@ fn ordered_extras(present: &BTreeSet<String>, fixed: &[&str]) -> Vec<String> {
 }
 
 fn build_layout(rows: &[Row], placed: &[usize], profile: &Profile) -> (Vec<(&'static str, Vec<Column>)>, Vec<String>) {
+    layout_from_columns(
+        placed.iter().map(|&i| {
+            let row = &rows[i];
+            (row.block, row.column.as_str(), row.t.account_code.as_str())
+        }),
+        profile,
+    )
+}
+
+// Both writing and reviewing a saved template must agree on the data-dependent column order.
+pub(crate) fn layout_from_columns<'a>(
+    placements: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
+    profile: &Profile,
+) -> (Vec<(&'static str, Vec<Column>)>, Vec<String>) {
     let mut present: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-    for &i in placed {
-        present.entry(rows[i].block).or_default().insert(rows[i].column.clone());
+    let mut first_code: BTreeMap<&str, &str> = BTreeMap::new();
+    for (block, label, code) in placements {
+        present.entry(block).or_default().insert(label.to_string());
+        if block == SALES {
+            let entry = first_code.entry(label).or_insert(code);
+            *entry = (*entry).min(code);
+        }
     }
     let empty = BTreeSet::new();
     let get = |b: &str| present.get(b).unwrap_or(&empty);
@@ -444,7 +465,10 @@ fn build_layout(rows: &[Row], placed: &[usize], profile: &Profile) -> (Vec<(&'st
     if accounts.is_empty() {
         accounts.push("세금계산서".into());
     }
-    let accounts = account_order(rows, placed, accounts);
+    accounts.sort_by(|a, b| {
+        (first_code.get(a.as_str()).copied().unwrap_or("999"), a)
+            .cmp(&(first_code.get(b.as_str()).copied().unwrap_or("999"), b))
+    });
     let mut taxable_sales = accounts.clone();
     taxable_sales.push("고정".into());
     let mut cols: Vec<Column> = taxable_sales.iter().map(|l| Column::new(l, "tax", false)).collect();
@@ -466,14 +490,17 @@ fn build_layout(rows: &[Row], placed: &[usize], profile: &Profile) -> (Vec<(&'st
         };
         let extras = ordered_extras(payment_present, &fixed);
         let labels: Vec<String> = fixed.iter().map(|s| s.to_string()).chain(extras.iter().cloned()).collect();
-        let is_cash_or_exempt = |l: &str| l == "현금" || EXEMPT_PAYMENT.contains(&l);
-        let taxable: Vec<String> = labels.iter().filter(|l| !is_cash_or_exempt(l)).cloned().collect();
+        let is_taxable = |l: &str| l != "현금" && !EXEMPT_PAYMENT.contains(&l) && !ZERO_PAYMENT.contains(&l);
+        let taxable: Vec<String> = labels.iter().filter(|l| is_taxable(l)).cloned().collect();
         let exempt: Vec<String> = labels.iter().filter(|l| EXEMPT_PAYMENT.contains(&l.as_str())).cloned().collect();
         let extra = |l: &str| if profile.payment_columns.is_empty() { true } else { extras.iter().any(|e| e == l) };
         let mut cols: Vec<Column> = taxable.iter().map(|l| Column::new(l, "amount", extra(l))).collect();
         cols.push(Column::sum("과세 계", "amount", taxable.clone()));
         if labels.iter().any(|l| l == "현금") {
             cols.push(Column::new("현금", "amount", extra("현금")));
+        }
+        for l in ZERO_PAYMENT.into_iter().filter(|l| payment_present.contains(*l)) {
+            cols.push(Column::new(l, "amount", extra(l)));
         }
         cols.extend(exempt.iter().map(|l| Column::new(l, "amount", extra(l))));
         layout.push((PAYMENT, cols));
@@ -486,26 +513,6 @@ fn build_layout(rows: &[Row], placed: &[usize], profile: &Profile) -> (Vec<(&'st
         added.extend(columns.iter().filter(|c| c.extra).map(|c| format!("{} · {}", block_title(block), c.label)));
     }
     (layout, added)
-}
-
-fn account_order(rows: &[Row], placed: &[usize], accounts: Vec<String>) -> Vec<String> {
-    let mut first_code: BTreeMap<String, String> = BTreeMap::new();
-    for &i in placed {
-        let r = &rows[i];
-        if r.block == SALES && accounts.contains(&r.column) {
-            let e = first_code.entry(r.column.clone()).or_insert_with(|| r.t.account_code.clone());
-            if r.t.account_code < *e {
-                *e = r.t.account_code.clone();
-            }
-        }
-    }
-    let mut sorted = accounts;
-    sorted.sort_by(|a, b| {
-        let ka = first_code.get(a).cloned().unwrap_or_else(|| "999".into());
-        let kb = first_code.get(b).cloned().unwrap_or_else(|| "999".into());
-        (ka, a).cmp(&(kb, b))
-    });
-    sorted
 }
 
 pub fn cell_total<S: AsRef<str>>(cells: &Cells, block: &str, labels: &[S], field: &str) -> Decimal {
@@ -552,13 +559,14 @@ fn summary(
     let sales_supply = cell_total(cells, SALES, &sum_labels(SALES, "계"), "supply");
     let sales_tax = d0(sales_supply * tenth);
     let zero_rated = cell_total(cells, SALES, &["영세"], "supply");
+    let zero_other = cell_total(cells, PAYMENT, &ZERO_PAYMENT, "total");
     let payment_taxable = cell_total(cells, PAYMENT, &sum_labels(PAYMENT, "과세 계"), "total");
     let card_out_supply = u0(payment_taxable / one_one);
     let card_out_tax = payment_taxable - card_out_supply;
     let cash_total = cell_total(cells, PAYMENT, &["현금"], "total");
     let other_supply = u0(cash_total / one_one);
     let other_tax = cash_total - other_supply;
-    let taxable_supply = sales_supply + zero_rated + card_out_supply + other_supply;
+    let taxable_supply = sales_supply + zero_rated + zero_other + card_out_supply + other_supply;
     let taxable_tax = sales_tax + card_out_tax + other_tax;
     let exempt_invoice = cell_total(cells, SALES, &["면세"], "supply");
     let exempt_payment = cell_total(cells, PAYMENT, &EXEMPT_PAYMENT, "total");
@@ -585,6 +593,7 @@ fn summary(
         row("purchase", "매입계", Some(purchase_supply), Some(purchase_tax)),
         row("sales_invoice", "세금계산서", Some(sales_supply), Some(sales_tax)),
         row("zero_rated", "영세", Some(zero_rated), Some(z)),
+        row("zero_other", "기타 영세", Some(zero_other), Some(z)),
         row("card_out", "카드외", Some(card_out_supply), Some(card_out_tax)),
         row("other", "기타(건별)", Some(other_supply), Some(other_tax)),
         row("taxable", "과세계", Some(taxable_supply), Some(taxable_tax)),

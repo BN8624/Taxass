@@ -14,6 +14,7 @@ mod payroll_tab;
 mod shell;
 mod startup;
 mod style;
+mod vat_review;
 mod vat_tab;
 mod widgets;
 mod zeropay_tab;
@@ -190,6 +191,9 @@ impl eframe::App for Taxass {
 }
 
 fn main() {
+    if vat_review::worker() {
+        return;
+    }
     // 크롬·엣지가 확장 프로그램(Taxass 도우미 또는 예전 카드매출 도우미)의 연결 도우미로 띄운 경우에는
     // 화면 없이 메시지만 옮긴다. 붙을 파이프는 확장의 인사말로 정한다.
     if let Some(id) = cardsales::native_host::caller_extension_id() {
