@@ -235,3 +235,20 @@ fn without_payroll_only_the_received_income_shows() {
     l.deferred = true;
     assert_eq!(preview(&review_bytes(&l, &l).unwrap()).unwrap(), p);
 }
+#[test]
+fn income_confirmed_empty_stays_out_of_the_result() {
+    let full = sample();
+    assert!(full.has_daily && full.has_other);
+    let mut l = full.clone();
+    for m in 0..=12 {
+        for c in 13..17 {
+            l.v[m][c] = Some(0);
+        }
+    }
+    l.day_records = 0;
+    let all = preview(&review_bytes(&full, &full).unwrap()).unwrap();
+    let p = preview(&review_bytes(&l, &l).unwrap()).unwrap();
+    assert_eq!(p[0].len(), all[0].len() - 4);
+    let text: Vec<&str> = p.iter().flatten().map(|(t, _)| t.as_str()).collect();
+    assert!(!text.contains(&"일용직") && text.contains(&"기타소득"));
+}

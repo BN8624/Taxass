@@ -237,13 +237,16 @@ impl Layout {
     }
 }
 
-/// 묶음(0 일용직, 1 사업소득, 2 기타소득)의 열이 결과에 보이는지
+/// 묶음(0 일용직, 1 사업소득, 2 기타소득)의 열이 결과에 보이는지. "자료 없음"으로 확인만 한 묶음도
+/// has_* 가 켜지므로 실제 건수나 금액이 있어야 보인다.
 fn group_visible(ledger: &Ledger, g: usize) -> bool {
-    match g {
-        0 => ledger.has_daily,
-        1 => ledger.has_business,
-        _ => ledger.has_other,
-    }
+    let (on, records) = match g {
+        0 => (ledger.has_daily, ledger.day_records),
+        1 => (ledger.has_business, ledger.biz_records),
+        _ => (ledger.has_other, ledger.other_records),
+    };
+    let first = 13 + 4 * g;
+    on && (records > 0 || ledger.v.iter().any(|m| m[first..first + 4].iter().any(|v| v.unwrap_or(0) != 0)))
 }
 
 /// 월 열을 넣은 뒤 원래 열(c)의 열 이름
