@@ -375,3 +375,19 @@ fn a_corrected_month_splits_its_tall_row_so_the_page_keeps_its_shape() {
     let page = |ws: &Element| ws.child("pageSetup").unwrap().attr("scale").map(String::from);
     assert_eq!(page(&ws), page(&sheet(&review_bytes(&old, &old).unwrap())));
 }
+#[test]
+fn changed_headcounts_and_taxes_are_marked_red_like_amounts() {
+    let old = sample();
+    let mut cur = old.clone();
+    let cols = [2, 5, 6, 7, 9, 10, 13, 15, 16];
+    for c in cols {
+        cur.v[4][c] = Some(old.v[4][c].unwrap_or(0) + 1);
+    }
+    let bytes = review_bytes(&cur, &old).unwrap();
+    let p = preview(&bytes).unwrap();
+    for c in cols {
+        assert_eq!(p[9][c - 1], (num(cur.v[4][c].unwrap()), true), "{}열 4월", col(c));
+        assert_eq!(p[10][c - 1].0, shown(old.v[4][c].unwrap_or(0)), "{}열 4월", col(c));
+        assert!(p[13][c - 1].1, "{}열 상반기 계", col(c));
+    }
+}
