@@ -48,10 +48,10 @@ pub enum Flag {
     ZeroPay(Vec<u32>),
     /// 환급이 있었지만 이후에도 등재돼 있다.
     RefundThenStayed(u32),
-    /// 대장에서 빠졌지만 중도퇴사자 명단에 없어 무급휴직으로 보았다.
+    /// 대장에서 빠졌지만 중도퇴사자 명단에 없어 퇴사로 보지 않았다(무급휴직일 수도, 정산 안 한 퇴사자일 수도 있다).
     UnpaidLeave(u32),
-    /// 12월 환급이 있지만 중도퇴사자 명단에 없어 퇴사로 보지 않았다.
-    DecemberRefundKept,
+    /// 마지막 등재월에 환급이 있지만 중도퇴사자 명단에 없어 퇴사로 보지 않았다(정산 안 한 퇴사자일 수 있다).
+    UnlistedRefund(u32),
 }
 
 fn month_list(ms: &[u32]) -> String {
@@ -75,11 +75,11 @@ impl Flag {
             }
             Flag::ZeroPay(ms) => format!("{} 지급액 0원 → 그 달 급여 인원에서 제외(B열)", month_list(ms)),
             Flag::UnpaidLeave(m) => format!(
-                "{m}월 이후 대장에서 빠짐 → 중도퇴사자 목록에 없어 무급휴직으로 보고 중도퇴사(G~J열)에 넣지 않았습니다(세액은 {m}월 E·F열)"
+                "{m}월 이후 대장에서 빠졌지만 중도퇴사자 목록에 없음 → 중도퇴사(G~J열)에 넣지 않음(세액은 {m}월 E·F열). 무급휴직인지, 중도퇴사 정산을 하지 않은 퇴사자인지 확인하세요"
             ),
-            Flag::DecemberRefundKept => {
-                "12월 환급 → 중도퇴사자 목록에 없어 퇴사로 보지 않음(환급 세액은 12월 E·F열)".into()
-            }
+            Flag::UnlistedRefund(m) => format!(
+                "{m}월 환급이 있지만 중도퇴사자 목록에 없음 → 퇴사로 보지 않음(환급 세액은 {m}월 E·F열). 중도퇴사 정산을 하지 않은 퇴사자인지 확인하세요"
+            ),
             Flag::RefundThenStayed(m) => {
                 format!("{m}월 환급 후에도 계속 등재 → 환급 세액을 {m}월 급여 세액에 포함(E·F열)")
             }
@@ -140,19 +140,24 @@ impl Ledger {
                     .into_iter()
                     .filter_map(|f| match f {
                         Flag::LeftWithoutRefund(_) | Flag::DecemberRefund if self.exits_given && in_list => None,
-                        Flag::LeftWithoutRefund(_) if decided => None,
-                        Flag::DecemberRefund if decided => Some(Flag::DecemberRefundKept),
+                        Flag::LeftWithoutRefund(_) | Flag::DecemberRefund if decided => None,
                         f => Some(f),
                     })
                     .collect();
-                // 환급이 있었든 없든 12월 전에 빠진 사람은 명단에 없으면 무급휴직으로 보았다. 다만 다음 달이
-                // 확정됐을 때만 빠졌다고 본다: 대장이 들어왔거나 급여 없음(0)으로 확정해 v[다음 달][2]가 있을 때.
-                // 아직 넣지 않은 달(연도 중간까지만 넣은 장부)은 빠진 것이 아니다.
+                // 명단에 없는데 퇴사처럼 보이는 사람은 사용자가 걸러야 한다(무급휴직일 수도, 중도퇴사 정산을 안 한
+                // 퇴사자일 수도 있다). 마지막 등재월의 환급, 그리고 12월 전에 대장에서 빠진 것을 알린다.
+                // 빠졌다고 보는 것은 다음 달이 확정됐을 때뿐이다: 대장이 들어왔거나 급여 없음(0)으로 확정해
+                // v[다음 달][2]가 있을 때. 아직 넣지 않은 달(연도 중간까지만 넣은 장부)은 빠진 것이 아니다.
                 if decided
                     && !in_list
-                    && let Some(&last) = e.listed().last().filter(|&&m| m < 12 && self.v[m as usize + 1][2].is_some())
+                    && let Some(&last) = e.listed().last()
                 {
-                    flags.insert(0, Flag::UnpaidLeave(last));
+                    if e.months[last as usize].is_some_and(|r| r.refund()) {
+                        flags.insert(0, Flag::UnlistedRefund(last));
+                    }
+                    if last < 12 && self.v[last as usize + 1][2].is_some() {
+                        flags.insert(0, Flag::UnpaidLeave(last));
+                    }
                 }
                 if flags.is_empty() {
                     return None;

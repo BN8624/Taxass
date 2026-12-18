@@ -300,6 +300,7 @@ impl Data {
         let l = &self.ledger;
         let mut fresh = Ledger::empty();
         fresh.year = l.year;
+        fresh.deferred = l.deferred;
         fresh.employees = l.employees.clone();
         if let Some(s) = inputs[4] {
             fresh.read_exits(s)?;

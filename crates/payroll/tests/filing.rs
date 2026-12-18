@@ -562,7 +562,7 @@ fn with_an_exit_list_an_unlisted_leaver_is_unpaid_leave_not_an_exit() {
     assert_eq!((v[7], v[8], v[9], v[10]), (Some(0), Some(0), Some(0), Some(0)), "6월 G~J");
     assert_eq!((v[5], v[6]), (Some(10 - 40), Some(1 - 4)), "6월 세액은 E·F");
     let n = notes(&b);
-    assert!(n.contains("02 가상을 · 6월 이후 대장에서 빠짐 → 중도퇴사자 목록에 없어 무급휴직"), "{n}");
+    assert!(n.contains("02 가상을 · 6월 이후 대장에서 빠졌지만 중도퇴사자 목록에 없음"), "{n}");
     assert!(!n.contains("6월 퇴사로 집계"), "{n}");
 
     // 명단이 없으면 지금처럼 6월 퇴사로 추정한다.
@@ -632,7 +632,7 @@ fn first_half_with_list() -> (Store, Book) {
 fn a_month_not_yet_imported_does_not_make_anyone_an_unpaid_leaver() {
     let (_db, b) = first_half_with_list();
     let n = notes(&b);
-    assert!(!n.contains("무급휴직"), "{n}");
+    assert!(!n.contains("대장에서 빠졌지만"), "{n}");
 }
 
 #[test]
@@ -640,7 +640,7 @@ fn the_next_salary_month_without_the_person_makes_the_unpaid_leave_note() {
     let (mut db, mut b) = first_half_with_list();
     import(&mut db, &mut b, All, &[salary_month(7, 6, 20)], &[], &[]);
     let n = notes(&b);
-    assert!(n.contains("02 가상을 · 6월 이후 대장에서 빠짐 → 중도퇴사자 목록에 없어 무급휴직"), "{n}");
+    assert!(n.contains("02 가상을 · 6월 이후 대장에서 빠졌지만 중도퇴사자 목록에 없음"), "{n}");
 }
 
 #[test]
@@ -648,7 +648,7 @@ fn the_next_month_confirmed_without_pay_makes_the_unpaid_leave_note() {
     let (mut db, mut b) = first_half_with_list();
     import(&mut db, &mut b, All, &[], &[7], &[]);
     let n = notes(&b);
-    assert!(n.contains("02 가상을 · 6월 이후 대장에서 빠짐 → 중도퇴사자 목록에 없어 무급휴직"), "{n}");
+    assert!(n.contains("02 가상을 · 6월 이후 대장에서 빠졌지만 중도퇴사자 목록에 없음"), "{n}");
 }
 
 #[test]
@@ -660,7 +660,7 @@ fn an_unlisted_december_refund_stays_in_monthly_tax() {
     assert_eq!((v[5], v[6]), (Some(-40), Some(-4)), "02의 환급은 E·F");
     assert_eq!(b.ledger().net[12], [Some(-30), Some(-3)]);
     let n = notes(&b);
-    assert!(n.contains("02 가상을 · 12월 환급 → 중도퇴사자 목록에 없어 퇴사로 보지 않음"), "{n}");
+    assert!(n.contains("02 가상을 · 12월 환급이 있지만 중도퇴사자 목록에 없음 → 퇴사로 보지 않음"), "{n}");
 }
 
 #[test]
@@ -687,4 +687,62 @@ fn a_list_imported_later_recomputes_exits_and_keeps_the_ledger_total() {
     let v = &l.v[6];
     assert_eq!((v[7], v[8], v[9], v[10]), (Some(1), Some(12_000), Some(30), Some(3)));
     assert_eq!((v[5], v[6]), (Some(10), Some(1)));
+}
+
+/// 위하고 '연말정산현황 > 중도퇴직자 연말정산현황' 엑셀 모양: 머리글 세 줄, 한 사람이 세 줄(사원코드/사원명/정산년월),
+/// 사원코드가 빈 묶음은 정산월별 합계, 맨 아래는 '총 계' 묶음.
+fn settlement_status(people: &[(&str, &str, &str)]) -> Sheet {
+    let mut rows: Vec<Vec<String>> = vec![
+        vec!["No".into(), "사원코드".into(), "급여총액(현)".into()],
+        vec!["".into(), "사원명".into(), "상여+인정상여".into()],
+        vec!["".into(), "정산년월".into(), "주식매수".into()],
+    ];
+    let mut no = 0;
+    for &(code, name, month) in people {
+        for (c, n) in [(code, name), ("", "합계")] {
+            no += 1;
+            rows.push(vec![no.to_string(), c.into(), "1000".into()]);
+            rows.push(vec!["".into(), n.into(), "0".into()]);
+            rows.push(vec!["".into(), month.into(), "0".into()]);
+        }
+    }
+    rows.push(vec!["".into(), "총  계".into(), "2000".into()]);
+    rows.push(vec!["".into(), "".into(), "0".into()]);
+    rows.push(vec!["".into(), format!("{}명", people.len()), "0".into()]);
+    sheet(EXITS, 12, rows)
+}
+
+#[test]
+fn the_settlement_status_file_names_the_leavers_and_their_months() {
+    let (mut db, mut b) = setup(false);
+    let mut files: Vec<Sheet> = (1..=12).map(|m| salary_month(m, 6, 30)).collect();
+    files.push(settlement_status(&[("02", "가상을", "2024-06")]));
+    import(&mut db, &mut b, All, &files, &[], &[1, 2, 3, 5]);
+    let l = b.ledger();
+    assert_eq!(l.exits.len(), 1, "합계·총계 묶음은 퇴사자가 아니다");
+    assert_eq!((l.exits[0].code.as_str(), l.exits[0].month, l.exits[0].reported_month), ("02", Some(6), Some(6)));
+    let v = &l.v[6];
+    assert_eq!((v[7], v[8], v[9], v[10]), (Some(1), Some(12_000), Some(30), Some(3)));
+    close(&mut db, &mut b, First);
+}
+
+#[test]
+fn with_deferred_pay_the_settlement_month_is_one_month_after_the_exit() {
+    let (mut db, mut b) = setup(true);
+    let mut files: Vec<Sheet> = (1..=12).map(|m| salary_month(m, 6, 30)).collect();
+    // 02는 6월 귀속 퇴사라 7월에 정산했고, 99는 정산년월 1월(전년도 12월 귀속 퇴사)이라 이 해 명단이 아니다.
+    files.push(settlement_status(&[("99", "가상전년", "2024-01"), ("02", "가상을", "2024-07")]));
+    import(&mut db, &mut b, All, &files, &[], &[1, 2, 3, 5]);
+    let l = b.ledger();
+    assert_eq!(l.exits.len(), 1);
+    assert_eq!((l.exits[0].code.as_str(), l.exits[0].month), ("02", Some(6)));
+}
+
+#[test]
+fn an_unlisted_leaver_with_a_refund_is_flagged_for_both() {
+    let (_db, b) = year_with(6, -40, Some(&[["01", "가상갑", ""]]));
+    let n = notes(&b);
+    assert!(n.contains("02 가상을 · 6월 이후 대장에서 빠졌지만 중도퇴사자 목록에 없음"), "{n}");
+    assert!(n.contains("6월 환급이 있지만 중도퇴사자 목록에 없음"), "{n}");
+    assert!(n.contains("중도퇴사 정산을 하지 않은 퇴사자인지 확인하세요"), "{n}");
 }

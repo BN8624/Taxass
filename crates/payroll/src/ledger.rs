@@ -463,6 +463,9 @@ impl Ledger {
     /// 중도퇴사자 목록의 사원을 사원코드로 급여대장에서 찾아 퇴사월을 붙인다. 사원코드가 빈 행은 건너뛴다.
     /// 퇴사월은 원본 규칙으로 추정한 퇴사월, 없으면 마지막 등재월이다.
     pub(crate) fn read_exits(&mut self, s: &Sheet) -> Result<(), String> {
+        if s.header(3, "정산년월") > 0 {
+            return self.read_settlements(s);
+        }
         let code_col = s.need(1, "Code")?;
         let name_col = s.need(1, "사원명")?;
         let date_cols = exit_date_columns(s);
@@ -476,16 +479,53 @@ impl Ledger {
             }
             let mut exit = Exit { code, name, month: None, reported_month: None, employee: None, retirement: None };
             exit.record_date(s, row, &date_cols, self.year)?;
+            exits.push(exit);
+        }
+        self.set_exits(exits);
+        Ok(())
+    }
+
+    /// 위하고 '연말정산현황 > 중도퇴직자 연말정산현황'(정산년월 1~12월) 엑셀. 한 사람이 세 줄이다:
+    /// 사원코드 / 사원명 / 정산년월. 사원코드가 빈 묶음은 정산월별 합계, 맨 아래 '총 계' 묶음은 전체 합계다.
+    /// 정산년월이 퇴사월이다. 익월지급이면 정산년월은 귀속월의 다음 달이므로 한 달 앞으로 옮긴다.
+    /// 그래서 익월지급의 정산년월 1월은 전년도 12월 퇴사자이고 이 해 명단이 아니다.
+    fn read_settlements(&mut self, s: &Sheet) -> Result<(), String> {
+        let no_col = s.need(1, "No")?;
+        let code_col = s.need(1, "사원코드")?;
+        let name_col = s.need(2, "사원명")?;
+        let month_col = s.need(3, "정산년월")?;
+        let mut exits = Vec::new();
+        for row in s.rows_after(3) {
+            let code = s.at(row, code_col).to_string();
+            if s.at(row, no_col).parse::<u32>().is_err() || code.is_empty() {
+                continue;
+            }
+            let text = s.at(row + 2, month_col).trim();
+            let (y, m) = parse_year_month(text, s.date1904).ok_or_else(|| s.err(row + 2, "정산년월을 확인하세요."))?;
+            let (y, m) = if self.deferred { if m == 1 { (y - 1, 12) } else { (y, m - 1) } } else { (y, m) };
+            if self.deferred && y == self.year - 1 && m == 12 {
+                continue;
+            }
+            if y != self.year {
+                return Err(s.err(row + 2, "정산년월의 연도가 일치하지 않습니다."));
+            }
+            let name = s.at(row + 1, name_col).to_string();
+            exits.push(Exit { code, name, month: None, reported_month: Some(m), employee: None, retirement: None });
+        }
+        self.set_exits(exits);
+        Ok(())
+    }
+
+    fn set_exits(&mut self, mut exits: Vec<Exit>) {
+        for exit in &mut exits {
             if let Some(found) = exit.match_employee(&self.employees) {
                 exit.month = found.inferred_exit.or_else(|| found.listed().last().copied());
                 exit.employee = Some(found.code.clone());
             }
-            exits.push(exit);
         }
         exits.sort_by_key(|e| e.month.unwrap_or(13));
         self.exits = exits;
         self.exits_given = true;
-        Ok(())
     }
 
     /// 퇴직소득 자료의 퇴직금·소득세·지방소득세를 중도퇴사자 목록의 사람에게 붙인다(사원코드, 없으면 성명).

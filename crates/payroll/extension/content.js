@@ -363,7 +363,9 @@
   }
   // 기간 칸 두 개를 1~12월로 채운다.
   // 사용자 방식: 기간 칸에서 엔터만 치면 위하고가 1~12월을 채운다. 채워졌는지 화면 값으로 보고, 안 됐을 때만 숫자를 넣는다.
-  async function fullYear(i) {
+  // enterOnly면 숫자를 넣지 않는다: 연말정산현황·사업소득조회·기타소득조회·퇴직금정산조회는 엔터로 채워진다
+  // (2026-12-18 실제 화면에서 확인). 일용직 화면은 엔터로 채워지지 않아 숫자를 넣어야 한다.
+  async function fullYear(i, enterOnly = false) {
     const ok = () => {
       const f = fields();
       return scope ? f[i] === scope.year + ".01" && f[i + 1] === scope.year + ".12"
@@ -377,7 +379,11 @@
       await typeIn(c, "");
       await dismiss();
     }
-    if (ok()) return;
+    if (ok() || enterOnly) {
+      if (ok()) return;
+      const f = fields();
+      throw new Error(`기간을 1~12월로 넣지 못했습니다(${f[i] || "빈칸"} ~ ${f[i + 1] || "빈칸"}).`);
+    }
     for (const [j, mm] of [
       [i, "01"],
       [i + 1, "12"],
@@ -592,41 +598,23 @@
     return `받음(${hint})`;
   }
 
-  // 연말정산 화면 왼쪽 아래 '총인원 | 마감인원 | 0 | () | 명' 줄. 어느 칸이 총인원인지 확인하지 못해 그 줄 숫자 중 가장 큰 값을 쓴다. 숫자가 없으면 null.
-  function headcount() {
-    const row = leafText("총인원")[0]?.closest("tr");
-    const nums = (row?.textContent.match(/\d[\d,]*/g) ?? []).map((n) => Number(n.replace(/,/g, "")));
-    return nums.length ? Math.max(...nums) : null;
-  }
   async function exits(ctx) {
     // 중도퇴사자는 급여가 있을 때만 필요하다(사용자). 12개월 모두 급여가 없으면 열지 않는다.
     if (ctx.empty.length === 12) return "급여가 없어 받지 않음";
-    await menu(G_WAGE, "연말정산 근로소득원천징수영수증");
-    const b = button("중도");
-    if (!b) throw new Error("중도 탭을 찾지 못했습니다.");
-    const open = async () => {
-      const n = apiCount();
-      button("중도").click();
-      await settle(n);
-      await dismiss();
-    };
-    await open();
-    // 중도퇴사자가 없으면 표에 '데이터가 없습니다' 대신 빈 줄 하나가 남고 아래 총인원이 0이다(2026-12-18 실제 화면).
-    const g = await filledGrid(leftGrid, open, (c) => isEmpty(c) || headcount() === 0);
+    // 사용자 방식: 연말정산현황(첫 탭 '중도퇴직자 연말정산현황') → 정산년월 칸에서 엔터, 엔터(1~12월이 채워지고
+    // 저절로 조회된다) → 표 우클릭 엑셀변환. 한 사람이 세 줄(사원코드/사원명/정산년월)이고 정산년월이 퇴사월이다.
+    await menu(G_WAGE, "연말정산현황");
+    await fullYear(0, true);
+    const g = await filledGrid(() => gridBelow(null));
     if (!g) return NONE;
-    if (!has("건 선택됨")) {
-      const { tgt, x, y } = await pointAt(g, 14, 12);
-      mouse(tgt, x, y, 0, ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]);
-      await waitFor(() => has("건 선택됨"), 3000);
-    }
-    if (!has("건 선택됨")) throw new Error("사원을 모두 체크하지 못했습니다.");
-    await exportGrid(g, 40, `${ctx.folder}/${ctx.company}-중도퇴사자-${ctx.year}.xlsx`);
+    // 머리글이 세 줄(약 80px)이라 그 아래 첫 사람 줄을 우클릭한다.
+    await exportGrid(g, 100, `${ctx.folder}/${ctx.company}-중도퇴사자-${ctx.year}.xlsx`);
     return "받음";
   }
 
   async function incomeList(ctx, name, kind) {
     await menu(G_BIZ, name);
-    await fullYear(1);
+    await fullYear(1, true);
     await typeIn(controls()[4], "");
     await dismiss();
     await queryOrFail();
@@ -638,7 +626,7 @@
 
   async function retirement(ctx) {
     await menu(G_RETIRE, "퇴직금정산조회");
-    await fullYear(0);
+    await fullYear(0, true);
     await queryOrFail();
     const g = await filledGrid(() => gridBelow(null));
     if (!g) return NONE;

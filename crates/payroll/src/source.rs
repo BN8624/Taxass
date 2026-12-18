@@ -234,7 +234,9 @@ impl Sheet {
                 s.kind = BUSINESS;
             } else if s.header(1, "Code") > 0 && s.header(1, "퇴직금") > 0 && s.header(1, "지방소득세") > 0 {
                 s.kind = RETIREMENT;
-            } else if s.header(1, "Code") > 0 && s.header(1, "사원명") > 0 && s.header(1, "완료") > 0 {
+            } else if (s.header(1, "Code") > 0 && s.header(1, "사원명") > 0 && s.header(1, "완료") > 0)
+                || (s.header(1, "사원코드") > 0 && s.header(2, "사원명") > 0 && s.header(3, "정산년월") > 0)
+            {
                 s.kind = EXITS;
             }
             // 급여대장 외 자료는 파일 이름이 `업체-유형-연도`일 때만 업체·연도를 안다(급여대장이 없는 업체의 집계에 쓴다).
