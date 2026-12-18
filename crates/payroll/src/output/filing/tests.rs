@@ -279,3 +279,45 @@ fn saving_over_a_file_open_in_excel_says_to_close_it() {
     save_review(&path, &l, &l, &[], true).unwrap();
     std::fs::remove_file(&path).unwrap();
 }
+#[test]
+fn print_salary_on_page_one_other_income_next_and_exits_last() {
+    let mut l = sample();
+    let bytes = review_bytes(&l, &l).unwrap();
+    let ws = sheet(&bytes);
+    let heights: Vec<(u32, Option<&str>)> =
+        ws.child("sheetData").unwrap().children_named("row").map(|r| (row_no(r), r.attr("ht"))).collect();
+    let ht = |n: u32| heights.iter().find(|(r, _)| *r == n).and_then(|(_, h)| *h);
+    for n in 7..=21 {
+        assert_eq!(ht(n), Some("33"), "{n}행");
+    }
+    assert_eq!(ht(6), None);
+    assert_eq!(ht(22), None, "총계 아래는 기본 높이");
+    let setup = ws.child("pageSetup").unwrap();
+    assert_eq!(setup.attr("scale"), Some("69"), "줄을 넓혀도 배율은 그대로");
+    assert!(ws.child("rowBreaks").is_none());
+
+    l.exits.push(Exit {
+        code: "9".into(),
+        name: "퇴사자".into(),
+        month: Some(3),
+        reported_month: None,
+        employee: None,
+        retirement: Some([1_000_000, 0, 0]),
+    });
+    let ws = sheet(&review_bytes(&l, &l).unwrap());
+    let setup = ws.child("pageSetup").unwrap();
+    assert_eq!(setup.attr("pageOrder"), Some("overThenDown"));
+    assert_eq!(setup.attr("scale"), Some("69"));
+    let brk = ws.child("rowBreaks").unwrap().child("brk").unwrap();
+    assert_eq!(brk.attr("id"), Some("27"));
+    let names: Vec<&str> = ws
+        .children
+        .iter()
+        .filter_map(|n| match n {
+            Node::Element(e) => Some(e.local()),
+            _ => None,
+        })
+        .collect();
+    let at = |n: &str| names.iter().position(|x| *x == n).unwrap();
+    assert!(at("pageSetup") < at("rowBreaks") && at("rowBreaks") < at("colBreaks"));
+}
