@@ -116,7 +116,7 @@ impl Dialog {
     fn contents(&mut self, ui: &mut egui::Ui) {
         match &self.state {
             State::Pick | State::Error(_) => {
-                ui.label("녹색 칸 입력을 마치고 저장한 Taxass 결과 엑셀과 일반과세자 신고서 PDF를 선택하세요.");
+                ui.label("저장한 Taxass 결과 엑셀과 일반과세자 신고서 PDF를 선택하세요. 빈 녹색 칸은 0으로 봅니다.");
                 ui.label("지원: 2026. 3. 20. 개정 본지 1쪽, 텍스트 PDF. 파일을 수정하거나 전송하지 않습니다.");
                 if let State::Error(e) = &self.state {
                     ui.colored_label(crate::style::ERROR, e);

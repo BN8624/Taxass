@@ -5,7 +5,7 @@ use calamine::{Data, Range, Reader, Xlsx};
 use chrono::NaiveDate;
 use regex::Regex;
 use rust_decimal::Decimal;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Cursor, Read};
 type Cell = (u32, u32);
 type Val = Result<Decimal, String>;
@@ -27,8 +27,10 @@ fn string(sheet: &Range<Data>, p: Cell) -> &str {
 fn formula(sheet: &Range<String>, p: Cell) -> &str {
     sheet.get_value(p).map_or("", String::as_str)
 }
-fn number(v: Option<&Data>) -> Val {
+fn number(v: Option<&Data>, blank_zero: bool) -> Val {
     match v {
+        None | Some(Data::Empty) if blank_zero => Ok(Decimal::ZERO),
+        Some(Data::String(s)) if blank_zero && s.is_empty() => Ok(Decimal::ZERO),
         Some(Data::Int(i)) => Ok(Decimal::from(*i)),
         Some(Data::Float(n)) if n.is_finite() => n.to_string().parse().map_err(|_| "숫자 범위 초과".into()),
         _ => Err("빈칸 또는 숫자가 아닌 값".into()),
@@ -64,7 +66,7 @@ struct Values<'a> {
     expected: &'a Range<Data>,
     rules: &'a Range<String>,
     // Only cells colored green by the exporter can replace a prefilled formula by a number.
-    optional_prefill: Vec<Cell>,
+    green: HashSet<Cell>,
     summary_col: u32,
     cache: HashMap<Cell, Val>,
 }
@@ -84,18 +86,18 @@ impl Values<'_> {
         } else if !rule.is_empty() {
             if rule == input {
                 eval::eval(rule, &mut |q| self.read(q, depth + 1))
-            } else if input.is_empty() && self.optional_prefill.contains(&p) {
-                number(self.actual.get_value(p)).map_err(|s| format!("{at}: {s}"))
+            } else if input.is_empty() && self.green.contains(&p) {
+                number(self.actual.get_value(p), self.green.contains(&p)).map_err(|s| format!("{at}: {s}"))
             } else {
                 Err(format!("{at}: 집계표 원본 수식이 바뀌었거나 없습니다."))
             }
         } else if !input.is_empty() {
             Err(format!("{at}: 입력 칸의 수식은 지원하지 않습니다."))
         } else {
-            let n = number(self.actual.get_value(p)).map_err(|s| format!("{at}: {s}"));
+            let n = number(self.actual.get_value(p), self.green.contains(&p)).map_err(|s| format!("{at}: {s}"));
             if p.1 > self.summary_col
-                && number(self.expected.get_value(p)).is_ok()
-                && n != number(self.expected.get_value(p))
+                && number(self.expected.get_value(p), false).is_ok()
+                && n != number(self.expected.get_value(p), false)
             {
                 Err(format!("{at}: 양식의 고정값이 바뀌었습니다."))
             } else {
@@ -158,18 +160,27 @@ pub(super) fn read(bytes: &[u8]) -> Result<Summary, String> {
     }
     let mut reference = process_transactions(&[], &settings, Some(period))?;
     let blocks = [core::PURCHASE, core::SALES, core::CARD, core::PAYMENT, core::EXEMPT];
-    let cols = detail.rows().skip(3).filter_map(|r| {
-        let get = |i| match r.get(i) {
+    let mut cols = Vec::new();
+    for row in detail.rows().skip(3) {
+        let get = |i| match row.get(i) {
             Some(Data::String(v)) => v.as_str(),
             _ => "",
         };
         if get(6) != "포함" {
-            return None;
+            continue;
         }
-        let b = blocks.iter().find(|&&b| core::block_title(b) == get(18))?;
-        Some((*b, get(19), get(14)))
-    });
-    reference.layout = core::layout_from_columns(cols, &reference.profile).0;
+        // An older workbook with zero-rated sales booked as exempt cannot be reconciled correctly.
+        if get(4) == "매출" && matches!(get(16), "카영" | "현영") {
+            let correct = if get(16) == "카영" { "카드영세" } else { "현영영세" };
+            if get(18) != core::block_title(core::PAYMENT) || get(19) != correct {
+                return Err("매출 카영·현영이 구 양식으로 분류되어 있습니다. 원장에서 집계표를 다시 생성하세요.".into());
+            }
+        }
+        if let Some(b) = blocks.iter().find(|&&b| core::block_title(b) == get(18)) {
+            cols.push((*b, get(19), get(14)));
+        }
+    }
+    reference.layout = core::layout_from_columns(cols.into_iter(), &reference.profile).0;
     let bytes = crate::export::review_template(&reference).map_err(|_| "집계표 서식 구성 실패")?;
     let mut baseline = Xlsx::new(Cursor::new(bytes)).map_err(|_| "집계표 기준을 읽을 수 없습니다.")?;
     let expected = baseline.worksheet_range("집계표").map_err(|_| "기준 표 없음")?;
@@ -181,24 +192,26 @@ pub(super) fn read(bytes: &[u8]) -> Result<Summary, String> {
             return Err(format!("{}: 집계표 행·열 표지가 원본과 다릅니다.", address((r as u32, c as u32))));
         }
     }
+    let specs = crate::export::summary_rows(&reference);
+    let mut green = HashSet::new();
+    for (i, (_, _, kind)) in specs.iter().enumerate() {
+        for (j, editable) in crate::export::green_columns(kind).into_iter().enumerate() {
+            if editable {
+                green.insert((3 + i as u32, col + 1 + j as u32));
+            }
+        }
+    }
     let mut engine = Values {
         package: &package,
         actual: &sheet,
         forms: &forms,
         expected: &expected,
         rules: &rules,
-        optional_prefill: vec![],
+        green,
         summary_col: col,
         cache: HashMap::new(),
     };
     let mut amounts = BTreeMap::new();
-    for r in 3..=rmax {
-        match string(&expected, (r, col)) {
-            "의제" => engine.optional_prefill.push((r, col + 1)),
-            "택시 경감세액" => engine.optional_prefill.push((r, col + 2)),
-            _ => {}
-        }
-    }
     for r in 3..=rmax {
         let label = string(&expected, (r, col));
         if label.is_empty() {
@@ -210,6 +223,10 @@ pub(super) fn read(bytes: &[u8]) -> Result<Summary, String> {
         if amounts.insert(label.to_string(), [engine.read((r, col + 1), 0), engine.read((r, col + 2), 0)]).is_some() {
             return Err(format!("요약 항목 중복: {label}"));
         }
+    }
+    // The export omits this row only when there are no corresponding ledger entries.
+    if !specs.iter().any(|(key, _, _)| *key == "zero_other") {
+        amounts.insert("기타 영세".into(), [Ok(Decimal::ZERO), Ok(Decimal::ZERO)]);
     }
     let months = period.months();
     let first = format!("{}-01", months[0]);

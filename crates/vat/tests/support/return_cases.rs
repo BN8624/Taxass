@@ -65,10 +65,17 @@ fn change_cell(input: String, addr: &str, body: &str) -> String {
     result
 }
 #[test]
-fn unknown_and_blank_cells_are_not_zero_and_do_not_disable_other_rows() {
-    for x in
-        [sheet_edit(|s| change_cell(s, "R9", "<v></v>")), sheet_edit(|s| change_cell(s, "R9", "<f>1+1</f><v>2500</v>"))]
-    {
+fn blank_and_unsupported_inputs_do_not_disable_unrelated_rows() {
+    let blank = sheet_edit(|s| change_cell(s, "R9", "<v></v>"));
+    let r0 = prepare_bytes(&blank, P).unwrap().confirm();
+    assert_eq!(r(&r0.rows, "(15)").workbook, Ok(11_000));
+    assert_eq!(r(&r0.rows, "(30)").workbook, Ok(55_900));
+    let formula = sheet_edit(|s| change_cell(s, "R9", "<f>1+1</f><v>2500</v>"));
+    let text = sheet_edit(|s| {
+        let s = change_cell(s, "R9", "<is><t>미정</t></is>");
+        s.replace("r=\"R9\" s=\"7\" t=\"n\"", "r=\"R9\" s=\"7\" t=\"inlineStr\"")
+    });
+    for x in [formula, text] {
         let t = prepare_bytes(&x, P).unwrap().confirm();
         assert!(r(&t.rows, "(15)").difference().is_none());
         assert!(r(&t.rows, "(30)").difference().is_none());
@@ -76,7 +83,7 @@ fn unknown_and_blank_cells_are_not_zero_and_do_not_disable_other_rows() {
     }
     let blank = overlay("240.87975 Tm", |_| String::new());
     let t = prepare_bytes(X, &blank).unwrap().confirm();
-    assert!(r(&t.rows, "(29)").pdf.is_err());
+    assert_eq!(r(&t.rows, "(29)").pdf, Ok(0));
     assert_eq!(r(&t.rows, "(20)").pdf, Ok(0));
 }
 #[test]
@@ -250,7 +257,7 @@ fn declared_dimensions_are_checked_even_when_the_sheet_has_only_normal_cells() {
 #[test]
 fn blank_zero_and_manual_edits_keep_their_meanings() {
     for (cell, value) in
-        [("<v></v>", None), ("<v>0</v>", Some(54100)), ("<v>700</v>", Some(53400)), ("<v>710</v>", Some(53390))]
+        [("<v></v>", Some(54100)), ("<v>0</v>", Some(54100)), ("<v>700</v>", Some(53400)), ("<v>710</v>", Some(53390))]
     {
         let x = sheet_edit(|s| change_cell(s, "R29", cell));
         let report = prepare_bytes(&x, P).unwrap().confirm();
@@ -258,11 +265,20 @@ fn blank_zero_and_manual_edits_keep_their_meanings() {
     }
 }
 #[test]
-fn zero_rate_tax_blank_and_zero_are_different_on_both_filing_lines() {
+fn zero_rate_tax_blank_and_zero_are_both_clear_on_the_separate_filing_lines() {
     let blank = overlay("522.552 526.59976 Tm", |_| String::new());
     let report = prepare_bytes(X, &blank).unwrap().confirm();
-    assert!(report.outside.iter().any(|m| m.starts_with("(6) 세액")));
+    assert!(!report.outside.iter().any(|m| m.starts_with("(6) 세액")));
     assert!(!report.outside.iter().any(|m| m.starts_with("(5) 세액")));
+    // A change in one zero-rated supply box must not cause an equal difference on the other.
+    for (y, first, second) in [("541.47976", 1, 0), ("526.59976", 0, 1)] {
+        let p = overlay(&format!("366.552 {y} Tm"), |s| s.replace("<30>", "<31>"));
+        let t = prepare_bytes(X, &p).unwrap().confirm();
+        for (prefix, want) in [("(5)", first), ("(6)", second)] {
+            let row = t.rows.iter().find(|r| r.item.starts_with(prefix) && r.item.ends_with("공급가액")).unwrap();
+            assert_eq!((row.workbook.clone(), row.pdf.clone()), (Ok(0), Ok(want)));
+        }
+    }
 }
 
 #[test]

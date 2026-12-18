@@ -64,7 +64,7 @@ fn joined(g: &[&Glyph]) -> String {
 static WON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)$").unwrap());
 fn money(g: Vec<&Glyph>) -> Result<i64, String> {
     if g.is_empty() {
-        return Err("신고서 빈칸".into());
+        return Ok(0);
     }
     if g.iter().any(|c| !c.readable) {
         return Err("보이는 금액인지 확인할 수 없습니다.".into());
@@ -108,6 +108,23 @@ fn cell_amount(p: &Page, x: f64, y: f64) -> Result<i64, String> {
         return Err("금액 위치가 칸 경계에 걸려 있습니다.".into());
     }
     g.sort_by(|a, b| a.x.total_cmp(&b.x));
+    if g.is_empty() {
+        // A number straddling a rule can have its center just outside this
+        // cell. A numeric orphan just past the table edge on this baseline
+        // also cannot be treated as a confirmed blank.
+        let at_right_edge = p.bounds(r.r + 0.5, y).is_none();
+        if p.chars.iter().any(|g| {
+            let crosses_row_edge = g.x < r.r && g.end > r.x && g.y - 0.7 * g.em < r.b && g.y + 0.15 * g.em > r.y;
+            let beyond_table = at_right_edge
+                && g.x >= r.r
+                && g.x < r.r + 2. * g.em
+                && (g.y - y).abs() < 4.3
+                && (!g.readable || g.text.chars().any(|c| c.is_ascii_digit()));
+            crosses_row_edge || beyond_table
+        }) {
+            return Err("금액 위치가 칸 경계에 걸려 있습니다.".into());
+        }
+    }
     money(g)
 }
 fn checked(p: &Page, ls: &[Line<'_>], at: f64, k: &str) -> Result<bool, String> {
@@ -293,7 +310,7 @@ fn parse_body(p: &Page, pages: usize) -> Result<Return, String> {
     Ok(Return { name, start, end, half, kind, values, pages })
 }
 pub(super) fn read(bytes: &[u8]) -> Result<Return, String> {
-    let d = Document::load_mem(bytes).map_err(|_| "PDF를 열 수 없습니다(손상·암호 여부 확인).")?;
+    let mut d = Document::load_mem(bytes).map_err(|_| "PDF를 열 수 없습니다(손상·암호 여부 확인).")?;
     if d.is_encrypted() {
         return Err("암호화된 PDF는 지원하지 않습니다.".into());
     }
@@ -301,71 +318,65 @@ pub(super) fn read(bytes: &[u8]) -> Result<Return, String> {
     if pages.is_empty() || pages.len() > 60 {
         return Err("PDF 쪽 수를 확인하세요(최대 60쪽).".into());
     }
-    let mut first = None;
-    for (&i, &id) in &pages {
-        let mut oid = id;
-        for _ in 0..32 {
-            let dict = d.get_dictionary(oid).map_err(|_| "PDF 페이지 구조 오류")?;
-            if let Ok(rot) = dict.get(b"Rotate")
-                && rot.as_i64().ok().is_none_or(|n| n % 360 != 0)
-            {
-                return Err("회전된 PDF는 지원하지 않습니다.".into());
-            }
-            if i == 1
-                && dict.get(b"Annots").is_ok()
-                && !d.get_page_annotations(id).map_err(|_| "주석 판독 오류")?.is_empty()
-            {
-                return Err("첫 장의 주석·입력필드를 평면화한 인쇄 PDF를 선택하세요.".into());
-            }
-            match dict.get(b"Parent").and_then(Object::as_reference) {
-                Ok(parent) => oid = parent,
-                Err(_) => break,
-            }
+    let &id = pages.get(&1).ok_or("본지 없음")?;
+
+    // Cropping can hide otherwise valid extracted text. Check inherited boxes, not just the page dictionary.
+    let mut page = id;
+    let mut media = None;
+    let mut crop = None;
+    for _ in 0..32 {
+        let dict = d.get_dictionary(page).map_err(|_| "PDF 페이지 구조 오류")?;
+        if let Ok(rot) = dict.get(b"Rotate")
+            && rot.as_i64().ok().is_none_or(|n| n % 360 != 0)
+        {
+            return Err("회전된 PDF는 지원하지 않습니다.".into());
         }
-        if i == 1 {
-            // Cropping can hide otherwise valid extracted text. Check inherited boxes, not just the page dictionary.
-            let mut page = id;
-            let mut media = None;
-            let mut crop = None;
-            for _ in 0..32 {
-                let dict = d.get_dictionary(page).map_err(|_| "PDF 페이지 오류")?;
-                if dict.get(b"UserUnit").is_ok_and(|v| v.as_float().ok() != Some(1.)) {
-                    return Err("PDF 페이지 단위가 지원되지 않습니다.".into());
-                }
-                if media.is_none() {
-                    media = dict.get(b"MediaBox").ok();
-                }
-                if crop.is_none() {
-                    crop = dict.get(b"CropBox").ok();
-                }
-                let Ok(parent) = dict.get(b"Parent").and_then(Object::as_reference) else {
-                    break;
-                };
-                page = parent;
-            }
-            if let Some(crop) = crop
-                && media != Some(crop)
-            {
-                return Err("잘린 PDF 표시 영역의 원본을 확인하세요.".into());
-            }
+        if dict.get(b"Annots").is_ok() && !d.get_page_annotations(id).map_err(|_| "주석 판독 오류")?.is_empty() {
+            return Err("첫 장의 주석·입력필드를 평면화한 인쇄 PDF를 선택하세요.".into());
         }
-        let mut p = Page::default();
-        if i == 1 {
-            p.paint = Some(Paint::scan(&d, id)?);
+        if dict.get(b"UserUnit").is_ok_and(|v| v.as_float().ok() != Some(1.)) {
+            return Err("PDF 페이지 단위가 지원되지 않습니다.".into());
         }
-        pdf_extract::output_doc_page(&d, &mut p, i).map_err(|_| "PDF 글자 위치 판독 실패")?;
-        if p.chars.is_empty() {
-            return Err(format!("{i}쪽에 읽을 수 있는 텍스트가 없습니다. 스캔본은 지원하지 않습니다."));
+        if media.is_none() {
+            media = dict.get(b"MediaBox").ok();
         }
-        if i == 1 {
-            first = Some(parse_body(&p, pages.len())?)
-        } else {
-            let ls = lines(&p);
-            let top: String = ls.iter().take(12).map(|l| l.text.as_str()).collect();
-            if top.contains("일반과세자부가가치세") && ls.iter().any(|l| l.text.contains("신고기간")) {
-                return Err("본지 1쪽이 두 번 들어 있습니다. 한 신고서만 선택하세요.".into());
-            }
+        if crop.is_none() {
+            crop = dict.get(b"CropBox").ok();
+        }
+        let Ok(parent) = dict.get(b"Parent").and_then(Object::as_reference) else {
+            break;
+        };
+        page = parent;
+    }
+    if let Some(crop) = crop
+        && media != Some(crop)
+    {
+        return Err("잘린 PDF 표시 영역의 원본을 확인하세요.".into());
+    }
+
+    let mut p = Page { paint: Some(Paint::scan_for_extraction(&mut d, id)?), ..Page::default() };
+    pdf_extract::output_doc_page(&d, &mut p, 1).map_err(|_| "PDF 글자 위치 판독 실패")?;
+    if p.chars.is_empty() {
+        return Err("1쪽에 읽을 수 있는 텍스트가 없습니다. 스캔본은 지원하지 않습니다.".into());
+    }
+    let first = parse_body(&p, pages.len())?;
+    for (&number, &later_id) in pages.iter().skip(1) {
+        // Attachments may be scans or use an unavailable font. Only look for
+        // another form header; no positional extraction, paint, or amounts.
+        let mut text = String::new();
+        for chunk in d.extract_text_chunks(&[number]).into_iter().flatten() {
+            text.extend(chunk.chars().filter(|c| !c.is_whitespace()));
+        }
+        // The title may be drawn in a Type 3 font and absent from text-only
+        // extraction. Fall back to the combination of main-form row labels.
+        let is_main_form = text.contains("신고기간")
+            && (text.contains("일반과세자부가가치세")
+                || ["별지제21호서식", "세금계산서발급분(1)", "납부할세액(환급받을세액)", "(30)"]
+                    .iter()
+                    .all(|label| text.contains(label)));
+        if later_id == id || is_main_form {
+            return Err("본지 1쪽이 두 번 들어 있습니다. 한 신고서만 선택하세요.".into());
         }
     }
-    first.ok_or_else(|| "본지 없음".into())
+    Ok(first)
 }

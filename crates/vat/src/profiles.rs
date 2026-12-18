@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const TAXABLE_PAYMENT_DEFAULT: [&str; 3] = ["카드", "현영", "제로페이"];
+pub const ZERO_PAYMENT: [&str; 2] = ["카드영세", "현영영세"];
 pub const EXEMPT_PAYMENT: [&str; 3] = ["카드면세", "현영면세", "면세현금"];
 pub const INPUT_DEEMED: &str = "의제";
 pub const INPUT_COMMON: &str = "공통매입 면세사업분";

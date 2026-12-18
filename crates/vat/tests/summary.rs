@@ -144,3 +144,90 @@ fn duplicated_row_id_stops_processing() {
     rows[1].row_id = rows[0].row_id.clone();
     assert!(process_transactions(&rows, &settings("기본", true), None).is_err());
 }
+
+#[test]
+fn wehago_zero_rated_card_and_receipt_reach_box_six_not_exempt_or_deduction() {
+    // Synthesize a real .xlsx with the same type prefixes used in WEHAGO sales exports.
+    let mut book = rust_xlsxwriter::Workbook::new();
+    let sh = book.add_worksheet();
+    for (c, name) in vat::parse::REQUIRED_COLUMNS.into_iter().enumerate() {
+        sh.write_string(0, c as u16, if name == "계정코드" { "code" } else { name }).unwrap();
+    }
+    for (r, (kind, supply, tax)) in
+        [("17.카과", 10_000, 1_000), ("19.카영", 50_000, 0), ("24.현영", 30_000, 0)].into_iter().enumerate()
+    {
+        let r = r as u32 + 1;
+        for (c, value) in
+            [(0, "매출"), (1, "2026-02-10"), (2, "가상거래처"), (3, "시험"), (7, kind), (8, "401"), (9, "상품매출")]
+        {
+            sh.write_string(r, c, value).unwrap();
+        }
+        for (c, n) in [(4, supply), (5, tax), (6, supply + tax)] {
+            sh.write_number(r, c, n as f64).unwrap();
+        }
+    }
+    let path = std::env::temp_dir().join(format!("taxass-zero-rated-{}.xlsx", std::process::id()));
+    book.save(&path).unwrap();
+    let parsed = vat::parse_workbook(&path);
+    std::fs::remove_file(path).unwrap();
+    let mut company = CompanySettings::basic("가상상사", "기본").unwrap();
+    company.card_deduction_eligible = true;
+    let result = process_transactions(&parsed.unwrap(), &company, None).unwrap();
+    assert!(result.validation_passed);
+    for (key, supply, tax) in [
+        ("zero_rated", 0, 0),
+        ("zero_other", 80_000, 0),
+        ("card_out", 10_000, 1_000),
+        ("taxable", 90_000, 1_000),
+        ("exempt_payment", 0, 0),
+        ("exempt", 0, 0),
+        ("card_deduction", 0, 143),
+    ] {
+        assert_eq!((v(&result, key, false), v(&result, key, true)), (supply, tax), "{key}");
+    }
+    // Recalculate the generated Excel formulas with the same review path as the GUI.
+    let report = vat::review::prepare_bytes(
+        &vat::workbook_bytes(&result).unwrap(),
+        include_bytes!("review-fixtures/return.pdf"),
+    )
+    .unwrap()
+    .confirm();
+    for (prefix, suffix, value) in [
+        ("(3)", "공급가액", 10_000),
+        ("(5)", "공급가액", 0),
+        ("(6)", "공급가액", 80_000),
+        ("(9)", "공급가액", 90_000),
+        ("(9)", "세액", 1_000),
+        ("(20)", "세액", 143),
+    ] {
+        assert_eq!(
+            report.rows.iter().find(|r| r.item.starts_with(prefix) && r.item.ends_with(suffix)).unwrap().workbook,
+            Ok(value),
+            "{prefix} {suffix}"
+        );
+    }
+    // Old exports booked these same transactions as exempt. Never silently report (6) as zero from one.
+    let mut old = result;
+    old.rows.iter_mut().find(|r| r.t.original_type == "카영").unwrap().column = "카드면세".into();
+    let error =
+        vat::review::prepare_bytes(&vat::workbook_bytes(&old).unwrap(), include_bytes!("review-fixtures/return.pdf"))
+            .unwrap_err();
+    assert!(error.contains("다시 생성"), "{error}");
+}
+
+#[test]
+fn zero_rated_columns_follow_cash_and_precede_exempt_payments() {
+    let rows =
+        ["건별", "카영", "현영", "카면", "현면"].map(|typ| t(1, "매출", typ, 330, 0, "401", "상품매출", "가상상사"));
+    let mut rows = rows.to_vec();
+    for (i, row) in rows.iter_mut().enumerate() {
+        row.row_id = i.to_string();
+    }
+    let result = process_transactions(&rows, &settings("기본", true), None).unwrap();
+    let cols = &result.layout.iter().find(|(b, _)| *b == vat::core::PAYMENT).unwrap().1;
+    let idx = |l| cols.iter().position(|c| c.label == l).unwrap();
+    assert!(idx("현금") < idx("카드영세") && idx("카드영세") < idx("현영영세") && idx("현영영세") < idx("카드면세"));
+    assert!(idx("현영영세") < idx("현영면세"));
+    assert_eq!(v(&result, "zero_other", false), 660);
+    assert_eq!(v(&result, "exempt_payment", false), 660);
+}

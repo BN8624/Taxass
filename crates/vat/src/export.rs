@@ -15,7 +15,7 @@ use rust_xlsxwriter::{
 use crate::core::{
     CARD, CheckValue, Column, EXEMPT, NONDEDUCTIBLE, PAYMENT, PURCHASE, ProcessingResult, Row, SALES, block_title,
 };
-use crate::profiles::{EXEMPT_PAYMENT, INPUT_CARD_EXEMPT, INPUT_COMMON, INPUT_DEEMED};
+use crate::profiles::{EXEMPT_PAYMENT, INPUT_CARD_EXEMPT, INPUT_COMMON, INPUT_DEEMED, ZERO_PAYMENT};
 
 const MONEY_FORMAT: &str = "#,##0;-#,##0;\"-\"";
 const NAVY: u32 = 0x1F4E78;
@@ -289,7 +289,7 @@ fn cell_lookup<'a>(
 }
 
 /// 요약 블록의 행: (키, 표시, 종류)
-fn summary_rows(result: &ProcessingResult) -> Vec<(&'static str, String, &'static str)> {
+pub(crate) fn summary_rows(result: &ProcessingResult) -> Vec<(&'static str, String, &'static str)> {
     let p = &result.profile;
     let mut rows: Vec<(&'static str, String, &'static str)> = vec![("section", "매입".into(), "")];
     rows.extend([
@@ -307,6 +307,15 @@ fn summary_rows(result: &ProcessingResult) -> Vec<(&'static str, String, &'stati
     }
     rows.extend([("purchase", "매입계".into(), "formula"), ("section", "매출".into(), "")]);
     rows.extend([("sales_invoice", "세금계산서".into(), "formula"), ("zero_rated", "영세".into(), "formula")]);
+    // Like a dynamic ledger column, only add this line when the period contains a zero-rated payment.
+    // This keeps existing saved forms and all ordinary ledgers cell-for-cell compatible.
+    if result
+        .layout
+        .iter()
+        .any(|(b, cols)| *b == PAYMENT && cols.iter().any(|c| ZERO_PAYMENT.contains(&c.label.as_str())))
+    {
+        rows.push(("zero_other", "기타 영세".into(), "formula"));
+    }
     if p.has_input(INPUT_CARD_EXEMPT) {
         rows.push(("card_exempt", format!("{INPUT_CARD_EXEMPT}(합계금액)"), "input1"));
     }
@@ -346,6 +355,13 @@ fn summary_rows(result: &ProcessingResult) -> Vec<(&'static str, String, &'stati
         ]);
     }
     rows
+}
+
+pub(crate) fn green_columns(kind: &str) -> [bool; 2] {
+    [
+        matches!(kind, "input1" | "input2" | "prefill_supply"),
+        matches!(kind, "input2" | "input_tax" | "prefill_supply" | "prefill_tax"),
+    ]
 }
 
 fn render_summary(
@@ -425,15 +441,23 @@ fn render_summary(
                 (f(format!("={}", r(SALES, "계", "supply"))), f(format!("=ROUNDDOWN({}*0.1,0)", s("sales_invoice"))))
             }
             "zero_rated" => (f(format!("={}", r(SALES, "영세", "supply"))), Some(V::Num(0.0))),
+            "zero_other" => (
+                f(format!("={}+{}", r(PAYMENT, ZERO_PAYMENT[0], "total"), r(PAYMENT, ZERO_PAYMENT[1], "total"))),
+                Some(V::Num(0.0)),
+            ),
             "card_out" => (f(format!("=ROUNDUP({card_base}/1.1,0)")), f(format!("={card_base}-{}", s("card_out")))),
             "other" => {
                 let cash = r(PAYMENT, "현금", "total");
                 (f(format!("=ROUNDUP({cash}/1.1,0)")), f(format!("={cash}-{}", s("other"))))
             }
-            "taxable" => (
-                f(format!("={}+{}+{}+{}", s("sales_invoice"), s("zero_rated"), s("card_out"), s("other"))),
-                f(format!("={}+{}+{}+{}", t("sales_invoice"), t("zero_rated"), t("card_out"), t("other"))),
-            ),
+            "taxable" => {
+                let keys = ["sales_invoice", "zero_rated", "zero_other", "card_out", "other"];
+                let present: Vec<_> = keys.into_iter().filter(|k| row_of.contains_key(k)).collect();
+                (
+                    f(format!("={}", present.iter().map(|k| s(k)).collect::<Vec<_>>().join("+"))),
+                    f(format!("={}", present.iter().map(|k| t(k)).collect::<Vec<_>>().join("+"))),
+                )
+            }
             "exempt_invoice" => (f(format!("={}", r(SALES, "면세", "supply"))), None),
             "exempt_payment" => (f(format!("={}", exempt_payment_refs.join("+"))), None),
             "exempt" => (f(format!("={}+{}", s("exempt_invoice"), s("exempt_payment"))), None),
@@ -477,8 +501,7 @@ fn render_summary(
         out.text(row, label_column, label, bold, None)?;
         let (supply, tax) =
             if *kind == "formula" || kind.starts_with("prefill") { formulas(key) } else { (None, None) };
-        let supply_fill = ["input1", "input2", "prefill_supply"].contains(kind).then_some(INPUT_FILL);
-        let tax_fill = ["input2", "input_tax", "prefill_supply", "prefill_tax"].contains(kind).then_some(INPUT_FILL);
+        let [supply_fill, tax_fill] = green_columns(kind).map(|green| green.then_some(INPUT_FILL));
         out.put(
             row,
             supply_column,

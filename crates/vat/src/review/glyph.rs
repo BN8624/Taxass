@@ -82,21 +82,24 @@ impl OutputDev for Page {
         if self.chars.len() >= 150_000 {
             return Err(std::io::Error::other("문자 수 제한").into());
         }
-        if !c.trim().is_empty() {
+        // pdf-extract emits an empty string for a CID without a Unicode mapping.
+        // A shown but undecodable glyph must not turn an amount cell into a blank.
+        if c.is_empty() || !c.trim().is_empty() {
             let em = (size * trm.m22).abs();
             let end = trm.m31 + w * (size * trm.m11).abs();
-            let readable = self.active.is_none_or(|w| {
-                let r = w.clip;
-                w.dark
-                    && trm.m11 > 0.
-                    && trm.m22 > 0.
-                    && trm.m21.abs() < 0.001
-                    && trm.m12.abs() < 0.001
-                    && trm.m31 >= r.x - 0.2
-                    && end <= r.r + 0.2
-                    && trm.m32 >= r.y - 0.2
-                    && trm.m32 + em * 0.68 <= r.b + 0.2
-            });
+            let readable = !c.is_empty()
+                && self.active.is_none_or(|w| {
+                    let r = w.clip;
+                    w.dark
+                        && trm.m11 > 0.
+                        && trm.m22 > 0.
+                        && trm.m21.abs() < 0.001
+                        && trm.m12.abs() < 0.001
+                        && trm.m31 >= r.x - 0.2
+                        && end <= r.r + 0.2
+                        && trm.m32 >= r.y - 0.2
+                        && trm.m32 + em * 0.68 <= r.b + 0.2
+                });
             self.chars.push(Glyph {
                 em,
                 readable,
@@ -104,7 +107,7 @@ impl OutputDev for Page {
                 x: trm.m31,
                 end: trm.m31 + w * (size * trm.m11).abs(),
                 y: self.height - trm.m32,
-                text: c.into(),
+                text: if c.is_empty() { "�".into() } else { c.into() },
             });
         }
         Ok(())
