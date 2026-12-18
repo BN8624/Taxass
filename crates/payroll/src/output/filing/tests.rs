@@ -199,8 +199,39 @@ fn a_review_without_any_payroll_saves_even_for_deferred_pay() {
     let saved = std::fs::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     let guide = preview::part(&saved, "xl/worksheets/guide.xml").unwrap().text();
-    assert!(guide.contains("미입력"), "{guide}");
+    assert!(guide.contains("급여대장 받지 않음"), "{guide}");
     l.v[1][3] = Some(0);
     assert!(l.needs_prior_december());
     assert!(save_review(&path, &l, &l, &[], false).is_err());
+}
+
+#[test]
+fn without_payroll_only_the_received_income_shows() {
+    let full = sample();
+    assert!(full.has_daily && full.has_salary());
+    let mut l = full.clone();
+    for m in 0..=12 {
+        for c in 2..=SALARY_LAST_COL {
+            l.v[m][c] = None;
+        }
+        l.net[m] = [None; 2];
+    }
+    l.exits.clear();
+    assert!(!l.has_salary());
+    let all = preview(&review_bytes(&full, &full).unwrap()).unwrap();
+    let p = preview(&review_bytes(&l, &l).unwrap()).unwrap();
+    assert_eq!(p[0].len(), all[0].len() - (SALARY_LAST_COL - 1));
+    assert_eq!(p.len(), all.len() - 6);
+    let text: Vec<&str> = p.iter().flatten().map(|(t, _)| t.as_str()).collect();
+    assert!(!text.contains(&"급여대장") && !text.contains(&"연말") && text.contains(&"일용직"));
+    assert_eq!(p[20][0].0, "총계");
+    let daily = all[4].iter().position(|(t, _)| t == "일용직").unwrap();
+    let here = p[4].iter().position(|(t, _)| t == "일용직").unwrap();
+    for r in 6..21 {
+        assert_eq!(p[r][here..], all[r][daily..], "row {}", r + 1);
+    }
+    let guide = preview::part(&review_bytes(&l, &l).unwrap(), "xl/worksheets/guide.xml").unwrap().text();
+    assert!(guide.contains("급여대장 받지 않음") && !guide.contains("연말 대조"), "{guide}");
+    l.deferred = true;
+    assert_eq!(preview(&review_bytes(&l, &l).unwrap()).unwrap(), p);
 }

@@ -139,6 +139,7 @@ impl Rows {
 #[derive(Clone, Copy)]
 struct Layout {
     semiannual: bool,
+    salary: bool,
     /// 익월지급(반기 신고만): 급여 열(A~L)은 4행 전년도 12월, 1~5, 계, 6~11, 계, 12, 총계
     deferred: bool,
     /// 반기 신고에서 급여·일용직·사업소득·기타소득 묶음의 행. 일용직은 늘 귀속 = 지급이다. 사업·기타소득은
@@ -152,14 +153,18 @@ const GROUP_NAMES: [&str; 3] = ["일용직", "사업소득", "기타소득"];
 
 impl Layout {
     fn of(ledger: &Ledger) -> Self {
+        Self::with(ledger, ledger.has_salary())
+    }
+
+    fn with(ledger: &Ledger, salary: bool) -> Self {
         let s = ledger.semiannual;
-        let deferred = s && ledger.deferred;
-        let salary = if deferred { Rows { halves: Halves::NEXT_MONTH, prior: true } } else { Rows::TEMPLATE };
+        let deferred = s && ledger.deferred && salary;
+        let rows = if deferred { Rows { halves: Halves::NEXT_MONTH, prior: true } } else { Rows::TEMPLATE };
         let income = |i: usize| match &ledger.paid_later[i] {
             Some(p) => Rows { halves: p.halves, prior: ledger.v[0][GROUP_FIRST_COLS[i + 1]].is_some() },
             None => Rows::TEMPLATE,
         };
-        Layout { semiannual: s, deferred, groups: [salary, Rows::TEMPLATE, income(0), income(1)] }
+        Layout { semiannual: s, salary, deferred, groups: [rows, Rows::TEMPLATE, income(0), income(1)] }
     }
 
     /// 열(c)이 속한 묶음의 행(반기 신고)
@@ -447,7 +452,7 @@ impl Writer {
     }
 
     fn fill(&mut self, worksheet: &mut Element, ledger: &Ledger, layout: Layout) {
-        self.incomplete = (1..=12).any(|m| ledger.v[m][3].is_none());
+        self.incomplete = layout.salary && (1..=12).any(|m| ledger.v[m][3].is_none());
         let (grid_pos, mut grid) = take_child(worksheet, "sheetData");
         let r = |half_row: usize| layout.row(half_row);
         for m in 1..=12 {
@@ -539,6 +544,12 @@ impl Writer {
             }
         }
         let last_row = self.exit_rows(&mut grid, ledger, layout);
+        if !layout.salary {
+            let hide = r(22)..=r(27);
+            for row in grid.elements_mut().filter(|e| e.local() == "row" && hide.contains(&(row_no(e) as usize))) {
+                row.set_attr("hidden", "1");
+            }
+        }
         worksheet.children[grid_pos] = Node::Element(grid);
         if let Some(d) = worksheet.child_mut("dimension") {
             d.set_attr("ref", format!("A1:X{}", last_row.max(r27)));
@@ -562,7 +573,9 @@ impl Writer {
             if c == 1 && !ledger.employer.is_empty() {
                 width = width.max(text_width(&ledger.employer).min(EMPLOYER_MAX_WIDTH));
             }
-            if c >= GROUP_FIRST_COLS[0] && !group_visible(ledger, (c - GROUP_FIRST_COLS[0]) / 4) {
+            if (c >= GROUP_FIRST_COLS[0] && !group_visible(ledger, (c - GROUP_FIRST_COLS[0]) / 4))
+                || ((2..=SALARY_LAST_COL).contains(&c) && !layout.salary)
+            {
                 col_el.set_attr("hidden", "1");
             }
             for (key, value) in numbers {
@@ -1030,6 +1043,7 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
     // 급여 없는 달로 0을 넣은 달은 급여대장이 없으므로 세지 않고 따로 적는다.
     let unfilled: Vec<_> = (1..=12).filter(|&m| ledger.v[m][3].is_none()).map(|m| format!("{m}월")).collect();
     let monthly = match ledger.no_pay.len() {
+        _ if !layout.salary => "월별 급여대장 받지 않음(급여 열 숨김)".to_string(),
         n if !unfilled.is_empty() => format!(
             "월별 급여대장 {}개(급여 없음 {n}개월, 미입력 {})",
             12usize.saturating_sub(n + unfilled.len()),
@@ -1057,11 +1071,13 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
             count(ledger.has_other, ledger.other_records)
         ),
     );
-    line("급여 인원", "지급액계가 양수인 사원코드를 월별로 셉니다. 지급액이 0원인 무급 육아휴직자는 제외하며 공제 내역은 그대로 반영합니다.".into());
-    line("중도퇴사 추정", "12월 전 마지막 등재 이후 연말까지 다시 나타나지 않은 사원을 포함합니다. 12월은 일반 세목에 음수 환급이 있는 경우만 포함합니다.".into());
-    line("인원과 급여", "퇴사 추정월에 사원의 해당 연도 누적 지급액을 집계합니다. 휴직·재입사나 12월 퇴사는 급여대장만으로 확정하기 어렵습니다.".into());
-    line("급여 세액", "퇴사 추정월에 발생한 일반 소득세·지방소득세의 음수분을 I·J열에 배분합니다. E·F열과 더하면 급여대장 월별 세목 합계와 같습니다.".into());
-    line("연말정산", "급여대장의 별도 연말정산 세액은 E1:F2에 양수·음수로 나누며 E3:F3에 합산합니다.".into());
+    if layout.salary {
+        line("급여 인원", "지급액계가 양수인 사원코드를 월별로 셉니다. 지급액이 0원인 무급 육아휴직자는 제외하며 공제 내역은 그대로 반영합니다.".into());
+        line("중도퇴사 추정", "12월 전 마지막 등재 이후 연말까지 다시 나타나지 않은 사원을 포함합니다. 12월은 일반 세목에 음수 환급이 있는 경우만 포함합니다.".into());
+        line("인원과 급여", "퇴사 추정월에 사원의 해당 연도 누적 지급액을 집계합니다. 휴직·재입사나 12월 퇴사는 급여대장만으로 확정하기 어렵습니다.".into());
+        line("급여 세액", "퇴사 추정월에 발생한 일반 소득세·지방소득세의 음수분을 I·J열에 배분합니다. E·F열과 더하면 급여대장 월별 세목 합계와 같습니다.".into());
+        line("연말정산", "급여대장의 별도 연말정산 세액은 E1:F2에 양수·음수로 나누며 E3:F3에 합산합니다.".into());
+    }
     line(
         "일용직·사업소득",
         format!(
@@ -1077,35 +1093,37 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
             other[0], other[1], other[2], other[3]
         ),
     );
-    line(
+    let (r22, r23, r26, r27) = (layout.row(22), layout.row(23), layout.row(26), layout.row(27));
+    if layout.salary {
+        line(
         "제출·미제출 비과세",
         "K열은 식대, L열은 자가운전 또는 자가운전보조비입니다. 월 지급액계에 이미 포함된 수당을 항목별로 집계합니다."
             .into(),
     );
-    if layout.deferred {
-        line("신고서 계산액", "12행 계(1~5월)·19행 계(6~11월)·20행 12월에 지급액(C)에서 미제출비과세(L)를 뺀 값을 D열에 표시합니다. 상반기 신고서와 대조할 때는 4행(전년도 12월)을 직접 더하세요. 12월(귀속)분은 다음 해 상반기에 신고하지만 연간 대조(27행)를 위해 D20에 넣었습니다.".into());
-    } else if layout.semiannual {
-        line("신고서 계산액", "상·하반기 소계에서 지급액(C)에서 미제출비과세(L)를 뺀 값을 D13·D20에 표시합니다. 월별 행의 D열은 비워 둡니다. 반기 금액을 직접 보완했다면 그 값을 우선합니다.".into());
-    } else {
-        line("신고서 계산액", "월마다 지급액(C)에서 미제출비과세(L)를 뺀 값을 D열에 표시합니다.".into());
+        if layout.deferred {
+            line("신고서 계산액", "12행 계(1~5월)·19행 계(6~11월)·20행 12월에 지급액(C)에서 미제출비과세(L)를 뺀 값을 D열에 표시합니다. 상반기 신고서와 대조할 때는 4행(전년도 12월)을 직접 더하세요. 12월(귀속)분은 다음 해 상반기에 신고하지만 연간 대조(27행)를 위해 D20에 넣었습니다.".into());
+        } else if layout.semiannual {
+            line("신고서 계산액", "상·하반기 소계에서 지급액(C)에서 미제출비과세(L)를 뺀 값을 D13·D20에 표시합니다. 월별 행의 D열은 비워 둡니다. 반기 금액을 직접 보완했다면 그 값을 우선합니다.".into());
+        } else {
+            line("신고서 계산액", "월마다 지급액(C)에서 미제출비과세(L)를 뺀 값을 D열에 표시합니다.".into());
+        }
+        line(
+            "중도퇴사 금액",
+            "H열은 해당 사원의 누적 지급액에서 같은 기간 자가운전보조비를 뺀 금액입니다. 식대는 포함합니다.".into(),
+        );
+        line(
+            "연말 대조",
+            format!(
+                "H{r22}(계속제비)의 기본값은 연말 계속근무자로 분류된 사원의 연간 식대입니다. H{r23}은 같은 사원의 누적 지급액에서 식대와 자가운전을 뺀 연말 급여입니다."
+            ),
+        );
+        line(
+            "최종 대조",
+            format!(
+                "{r26}행(미비)에 연간 미제출비과세를 한 번 가산합니다. {r27}행은 급여대장(C), 신고 계산액 대조(D), 퇴사·연말 급여 대조(H)의 최종 합계입니다."
+            ),
+        );
     }
-    line(
-        "중도퇴사 금액",
-        "H열은 해당 사원의 누적 지급액에서 같은 기간 자가운전보조비를 뺀 금액입니다. 식대는 포함합니다.".into(),
-    );
-    let (r22, r23, r26, r27) = (layout.row(22), layout.row(23), layout.row(26), layout.row(27));
-    line(
-        "연말 대조",
-        format!(
-            "H{r22}(계속제비)의 기본값은 연말 계속근무자로 분류된 사원의 연간 식대입니다. H{r23}은 같은 사원의 누적 지급액에서 식대와 자가운전을 뺀 연말 급여입니다."
-        ),
-    );
-    line(
-        "최종 대조",
-        format!(
-            "{r26}행(미비)에 연간 미제출비과세를 한 번 가산합니다. {r27}행은 급여대장(C), 신고 계산액 대조(D), 퇴사·연말 급여 대조(H)의 최종 합계입니다."
-        ),
-    );
     line(
         "연인원",
         format!(
@@ -1226,7 +1244,7 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
         if !ledger.semiannual {
             return Err("익월지급은 반기 신고에서만 집계합니다.".into());
         }
-        if !ledger.has_prior_december() && original.is_none() {
+        if ledger.needs_prior_december() && original.is_none() {
             return Err(prior_december_missing(ledger));
         }
     }
@@ -1262,7 +1280,7 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
     } else {
         ledger
     };
-    let layout = Layout::of(ledger);
+    let layout = Layout::with(ledger, ledger.has_salary() || original.is_some_and(Ledger::has_salary));
     let name = sheet_name(ledger);
     let mut sheet = part("xl/worksheets/sheet1.xml")?;
     layout.shape(&mut sheet);

@@ -536,9 +536,14 @@ impl Ledger {
         self.v[0][3].is_some()
     }
 
-    /// 급여대장을 하나도 넣지 않은 장부(일용직·사업·기타소득만 검토)는 전년도 12월 줄이 필요 없다.
+    /// 급여대장(급여 없음 확인 포함)·중도퇴사자가 하나라도 있으면 true. false면 결과표에서 급여 열(B~L)과
+    /// 급여 전용 아래 행(22~27)을 숨기고, 전년도 12월 줄도 요구하지 않는다.
+    pub fn has_salary(&self) -> bool {
+        (0..=12).any(|m| self.v[m][3].is_some()) || !self.exits.is_empty()
+    }
+
     pub fn needs_prior_december(&self) -> bool {
-        self.deferred && !self.has_prior_december() && (1..=12).any(|m| self.v[m][3].is_some())
+        self.deferred && !self.has_prior_december() && self.has_salary()
     }
 
     /// 익월지급 업체의 전년도 12월(귀속) 급여대장을 `v[0]`에 모은다. 결과 시트 맨 위 한 줄로만 쓰고

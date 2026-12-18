@@ -11,7 +11,7 @@ pub(super) fn part(bytes: &[u8], path: &str) -> Result<Element, String> {
     xml::parse(&data)
 }
 
-/// 각 칸은 (표시 문자열, 당초값 여부)다. 빈칸과 0원(-)을 구분하고 숨긴 열은 건너뛴다.
+/// 각 칸은 (표시 문자열, 당초값 여부)다. 빈칸과 0원(-)을 구분하고 숨긴 열·행은 건너뛴다.
 pub fn preview(bytes: &[u8]) -> Result<Preview, String> {
     let sheet = part(bytes, "xl/worksheets/sheet1.xml")?;
     let styles = part(bytes, "xl/styles.xml")?;
@@ -41,8 +41,12 @@ pub fn preview(bytes: &[u8]) -> Result<Preview, String> {
         index.insert(number, index.len());
     }
     let mut result = Vec::new();
+    let mut hidden = vec![];
     for row in sheet.child("sheetData").ok_or("급여 표가 없습니다.")?.children_named("row") {
         let r = row_no(row) as usize;
+        if row.attr("hidden") == Some("1") {
+            hidden.push(r);
+        }
         if !(1..=1_048_576).contains(&r) || r <= result.len() {
             return Err("행 번호 오류".into());
         }
@@ -67,6 +71,9 @@ pub fn preview(bytes: &[u8]) -> Result<Preview, String> {
             };
             out[i] = (text, red);
         }
+    }
+    for r in hidden.into_iter().rev() {
+        result.remove(r - 1);
     }
     Ok(result)
 }
