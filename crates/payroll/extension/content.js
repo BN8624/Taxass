@@ -398,6 +398,17 @@
       throw new Error(`기간을 1~12월로 넣지 못했습니다(${f[i] || "빈칸"} ~ ${f[i + 1] || "빈칸"}).`);
     }
   }
+  async function nextJanuary(i, y) {
+    const want = `${y}.01`;
+    for (const text of [`${y}01`, `${y}.01`]) {
+      if (fields()[i] === want) return;
+      const c = controls()[i];
+      if (!c) break;
+      await typeIn(c, text);
+      await dismiss();
+    }
+    if (fields()[i] !== want) throw new Error(`정산년월 끝을 ${want}로 넣지 못했습니다(${fields()[i] || "빈칸"}).`);
+  }
   async function queryOrFail() {
     await query();
     if (await dismiss()) throw new Error("조회 조건이 빠졌다고 나옵니다.");
@@ -605,6 +616,12 @@
     // 저절로 조회된다) → 표 우클릭 엑셀변환. 한 사람이 세 줄(사원코드/사원명/정산년월)이고 정산년월이 퇴사월이다.
     await menu(G_WAGE, "연말정산현황");
     await fullYear(0, true);
+    // 익월지급이면 정산년월이 귀속월 다음 달이라 12월 귀속 퇴사자는 다음 해 1월에 정산된다(사용자).
+    // 앞 칸은 엔터로 둔 채 끝 칸에만 다음 해 1월을 넣고 다시 조회한다. 앱이 정산년월을 한 달 앞으로 옮겨 읽는다.
+    if (ctx.deferred) {
+      await nextJanuary(1, Number(ctx.year) + 1);
+      await queryOrFail();
+    }
     const g = await filledGrid(() => gridBelow(null));
     if (!g) return NONE;
     // 머리글이 세 줄(약 80px)이라 그 아래 첫 사람 줄을 우클릭한다.
@@ -661,7 +678,7 @@
     stopped = false;
     stopReason = DISCONNECTED;
     mainHref = location.href;
-    const ctx = { year: m[1], company: safe(m[2]), status: ui.status, months, empty: [] };
+    const ctx = { year: m[1], company: safe(m[2]), status: ui.status, months, empty: [], deferred: !!ui.prior?.() };
     ctx.folder = `Taxass 급여자료/${ctx.company} ${ctx.year}`;
     ui.log(`${m[2].trim()} ${ctx.year}년 자료를 받습니다. 끝날 때까지 이 탭을 누르지 마세요.`);
     ui.log(`(크롬 창 ${document.hasFocus() ? "앞" : "뒤"} · 화면 ${document.visibilityState === "visible" ? "보임" : "가려짐"})`);

@@ -739,6 +739,23 @@ fn with_deferred_pay_the_settlement_month_is_one_month_after_the_exit() {
 }
 
 #[test]
+fn with_deferred_pay_a_december_leaver_settled_next_january_is_a_december_exit() {
+    let (mut db, mut b) = setup(true);
+    let mut files: Vec<Sheet> = (1..=12).map(|m| salary_month(m, 12, 30)).collect();
+    files.push(settlement_status(&[("02", "가상을", "2025-01")]));
+    import(&mut db, &mut b, All, &files, &[], &[1, 2, 3, 5]);
+    let l = b.ledger();
+    assert_eq!(l.exits.len(), 1);
+    assert_eq!((l.exits[0].code.as_str(), l.exits[0].month), ("02", Some(12)));
+    let v = &l.v[12];
+    assert_eq!((v[7], v[9], v[10]), (Some(1), Some(30), Some(3)));
+    let guide = payroll::guide_lines(l);
+    let basis = guide.iter().find(|(k, _)| k == "중도퇴사 기준").map(|(_, v)| v.as_str()).unwrap_or("");
+    assert!(basis.contains("익월지급이라 한 달 앞 귀속월로 봄"), "{guide:?}");
+    assert!(!guide.iter().any(|(k, _)| k == "중도퇴사 추정"), "{guide:?}");
+}
+
+#[test]
 fn an_unlisted_leaver_with_a_refund_is_flagged_for_both() {
     let (_db, b) = year_with(6, -40, Some(&[["01", "가상갑", ""]]));
     let n = notes(&b);
