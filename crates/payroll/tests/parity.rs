@@ -296,13 +296,16 @@ fn full_with(extra: Vec<payroll::Sheet>) -> payroll::Ledger {
 
 #[test]
 fn matching_never_overrides_conflicting_codes_or_ambiguous_names() {
-    let exits = exit_list(&[&["999", "가상이"], &["", "가상삼"], &["", "동명이인"], &["", "동명이인"]]);
+    // 사원코드가 빈 줄(맨 아래 합계 줄 등)은 퇴사자가 아니다.
+    let exits = exit_list(&[&["999", "가상이"], &["103", "가상삼"], &["", "동명이인"]]);
     let retirement = retirement_list(&[
         &["근로", "퇴직", "102", "가상이", "", "", "120"],
         &["근로", "퇴직", "103", "가상삼", "", "", "230"],
         &["근로", "퇴직", "991", "동명이인", "", "", "340"],
     ]);
     let l = full_with(vec![exits, retirement]);
+    assert_eq!(l.exits.len(), 2);
+    assert!(!l.exits.iter().any(|x| x.name == "동명이인"));
     let conflict = l.exits.iter().find(|x| x.code == "999").unwrap();
     assert_eq!(conflict.employee, None);
     assert_eq!(conflict.retirement, None);
@@ -313,8 +316,9 @@ fn matching_never_overrides_conflicting_codes_or_ambiguous_names() {
 }
 
 #[test]
-fn one_uncoded_exit_cannot_collect_two_peoples_retirement_pay() {
-    let exits = exit_list(&[&["", "가상동명"]]);
+fn one_exit_cannot_collect_two_namesakes_retirement_pay() {
+    // 이름이 같아도 사원코드가 다른 퇴직소득은 붙이지도 합치지도 않는다.
+    let exits = exit_list(&[&["780", "가상동명"]]);
     let retirement = retirement_list(&[
         &["근로", "퇴직", "781", "가상동명", "", "", "100"],
         &["근로", "퇴직", "782", "가상동명", "", "", "200"],

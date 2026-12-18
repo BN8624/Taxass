@@ -453,7 +453,7 @@ impl Ledger {
         Ok(data)
     }
 
-    /// 중도퇴사자 목록의 사원을 사원코드(없으면 성명)로 급여대장에서 찾아 퇴사월을 붙인다.
+    /// 중도퇴사자 목록의 사원을 사원코드로 급여대장에서 찾아 퇴사월을 붙인다. 사원코드가 빈 행은 건너뛴다.
     /// 퇴사월은 원본 규칙으로 추정한 퇴사월, 없으면 마지막 등재월이다.
     pub(crate) fn read_exits(&mut self, s: &Sheet) -> Result<(), String> {
         let code_col = s.need(1, "Code")?;
@@ -463,7 +463,8 @@ impl Ledger {
         for row in s.rows_after(1) {
             let code = s.at(row, code_col).to_string();
             let name = s.at(row, name_col).to_string();
-            if code.is_empty() && name.is_empty() {
+            // 사원코드는 비어 있을 수 없다. 빈 줄은 맨 아래 합계 줄 등이다(read_retirement와 같은 규칙).
+            if code.is_empty() {
                 continue;
             }
             let mut exit = Exit { code, name, month: None, reported_month: None, employee: None, retirement: None };
