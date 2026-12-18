@@ -73,6 +73,8 @@ fn download_checks_annual_type_employer_and_year_before_replacing() {
     assert!(b.ledger().has_daily);
     // 일용직만 받은 경우 급여를 12개월 모두 없음으로 간주하지 않는다.
     assert_eq!(b.status()[0], [Status::Missing; 13]);
+    let (_, _, name) = t.save_ready().expect("일용직만 받은 장부도 검토용 결과는 저장된다");
+    assert!(name.ends_with("_원천_2024.xlsx"), "{name}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 #[test]
@@ -122,6 +124,24 @@ fn partial_download_applies_what_arrived_and_retries_only_the_rest() {
     assert!(t.error.is_empty(), "{}", t.error);
     assert!(t.retry.is_none());
     assert_eq!(t.selected().unwrap().status()[0][1], Status::Data);
+}
+#[test]
+fn retry_skips_what_was_confirmed_empty_after_the_download() {
+    let mut t = tab();
+    t.period = Period::First;
+    let kinds = ["monthly", "exits", "business", "retirement"];
+    receive(&mut t, &kinds, vec![sal(2)], &["사업소득", "중도퇴사자"], &[3, 4, 5, 6], &[]);
+    let r = t.retry.clone().unwrap();
+    assert_eq!(r.kinds, ["monthly", "business", "exits", "retirement"]);
+    for k in [4, 5] {
+        t.change(Change::Import(Period::First, Batch { empty_types: &[k], ..Default::default() })).unwrap();
+    }
+    let left = r.left(t.selected().unwrap()).unwrap();
+    assert_eq!(left.kinds, ["monthly", "business"]);
+    assert_eq!(left.months, [1]);
+    t.change(Change::Import(Period::First, Batch { empty_pay: &[1], ..Default::default() })).unwrap();
+    t.change(Change::Import(Period::First, Batch { empty_types: &[2], ..Default::default() })).unwrap();
+    assert_eq!(r.left(t.selected().unwrap()), None);
 }
 #[test]
 fn nothing_received_keeps_the_book_and_offers_retry() {
@@ -356,4 +376,18 @@ fn db_view_is_locked_and_deleting_the_open_book_closes_it() {
     egui::__run_test_ui(|ui| t.ui(ui));
     assert!(!t.db_unlocked);
     assert_eq!(local_time("not a time"), "not a time");
+}
+#[test]
+fn print_copy_is_the_saved_result_in_its_own_folder() {
+    let mut t = tab();
+    let s = Sheet::read(&sal(1)).unwrap();
+    t.change(Change::Import(Period::All, Batch { files: &[s], ..Default::default() })).unwrap();
+    let dir = std::env::temp_dir().join(format!("taxass-print-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let first = t.print_copy(&dir).unwrap();
+    let second = t.print_copy(&dir).unwrap();
+    assert!(second.file_name().unwrap().to_string_lossy().contains("_원천_2024_"), "{second:?}");
+    assert!(!first.exists() || first == second, "이전 사본은 지운다");
+    assert!(std::fs::metadata(&second).unwrap().len() > 0);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

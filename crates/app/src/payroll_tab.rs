@@ -75,6 +75,26 @@ struct Retry {
 }
 
 impl Retry {
+    // 받은 뒤 사용자가 "자료 없음 확인"이나 "급여 없음"으로 채운 것은 다시 받지 않는다.
+    fn left(&self, b: &Book) -> Option<Retry> {
+        if b.office().code != self.code || b.ledger().year != self.year {
+            return None;
+        }
+        let months: Vec<u32> =
+            self.months.iter().copied().filter(|m| b.status()[0][*m as usize] == Status::Missing).collect();
+        let kinds: Vec<&'static str> = self
+            .kinds
+            .iter()
+            .copied()
+            .filter(|k| match KEYS.iter().position(|x| x == k) {
+                Some(0) => !months.is_empty(),
+                Some(i) => b.unfilled(self.period, i),
+                None => false,
+            })
+            .collect();
+        (!kinds.is_empty()).then(|| Retry { kinds, months, ..self.clone() })
+    }
+
     fn describe(&self) -> String {
         let mut parts = vec![];
         if !self.months.is_empty() {
@@ -179,6 +199,36 @@ fn confirm(title: &str, text: impl Into<String>) -> bool {
         == rfd::MessageDialogResult::Yes
 }
 
+#[cfg(test)]
+fn shell_print(_: &std::path::Path) -> Result<(), String> {
+    Ok(())
+}
+
+// 탐색기의 '인쇄'와 같다: 엑셀이 기본 프린터로 찍고 닫는다.
+#[cfg(all(windows, not(test)))]
+fn shell_print(path: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let verb = wide("print".as_ref());
+    let file = wide(path.as_os_str());
+    // SAFETY: 두 문자열은 0으로 끝나고 호출 동안 살아 있다.
+    let result = unsafe {
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_HIDE)
+    };
+    if result as usize > 32 {
+        Ok(())
+    } else {
+        Err("인쇄를 보내지 못했습니다. 엑셀이 설치돼 있는지 확인하세요.".into())
+    }
+}
+
+#[cfg(all(not(windows), not(test)))]
+fn shell_print(_: &std::path::Path) -> Result<(), String> {
+    Err("인쇄는 윈도우에서만 됩니다.".into())
+}
+
 fn confirm_reopen(company: &str, year: i32, p: Period) -> bool {
     confirm(
         "마감 해제",
@@ -276,11 +326,9 @@ impl PayrollTab {
         Ok(())
     }
 
-    fn save(&mut self) -> Result<(), String> {
+    // 검토용 저장이라 미입력 달은 막지 않는다(결과표에 빈칸·안내 시트 '미입력'으로 남는다). 마감(Change::Close)은 따로 엄격하다.
+    fn save_ready(&self) -> Result<(Ledger, Ledger, String), String> {
         let b = self.selected()?;
-        if b.status()[0][1..].contains(&Status::Missing) {
-            return Err("미입력 월이 있습니다. 원천을 추가하거나 빠진 달의 급여 없음을 확인하세요.".into());
-        }
         if b.ledger().exits.iter().any(|e| e.month.is_none()) {
             return Err(
                 "퇴사월 미확정(?) 건이 있습니다. 중도퇴사자 명단과 급여대장을 대조하고 해당 기간을 다시 반영하세요."
@@ -288,15 +336,21 @@ impl PayrollTab {
             );
         }
         let (l, o) = self.outputs()?;
-        if l.deferred && !l.has_prior_december() {
+        if l.needs_prior_december() {
             return Err(payroll::prior_december_missing(&l));
         }
         let filename = format!(
-            "{}_최종결과물_{}{}.xlsx",
+            "{}_원천_{}{}.xlsx",
             paths::file_name_part(&l.employer),
             l.year,
             if b.draft().is_some() { "_정정초안" } else { "" }
         );
+        Ok((l, o, filename))
+    }
+
+    fn save(&mut self) -> Result<(), String> {
+        let (l, o, filename) = self.save_ready()?;
+        let b = self.selected()?;
         let Some(mut path) = rfd::FileDialog::new()
             .set_title("결과 엑셀 저장")
             .add_filter("Excel 통합 문서", &["xlsx"])
@@ -318,6 +372,36 @@ impl PayrollTab {
             self.status.push_str(&format!(" · 업체명 저장 실패: {e}"));
         }
         Ok(())
+    }
+
+    // 저장과 같은 결과를 임시 폴더에 만들어 기본 프린터로 바로 보낸다. 결과에 사무실 프린터(코니카)의
+    // 트레이1 설정이 들어 있어 기본 프린터가 그 프린터면 트레이1에서 나온다.
+    fn print(&mut self) -> Result<(), String> {
+        let dir = std::env::temp_dir().join("Taxass 인쇄");
+        let path = self.print_copy(&dir)?;
+        if !confirm("결과 인쇄", format!("{}을(를) 기본 프린터로 인쇄할까요?", self.company)) {
+            let _ = std::fs::remove_file(&path);
+            return Ok(());
+        }
+        shell_print(&path)?;
+        self.status = "인쇄를 보냈습니다. 엑셀이 잠깐 열렸다 닫힐 수 있습니다.".into();
+        Ok(())
+    }
+
+    // 인쇄용 사본. 이전 사본은 지우되, 아직 인쇄 중이라 잠긴 것은 남겨 둔다.
+    fn print_copy(&self, dir: &std::path::Path) -> Result<PathBuf, String> {
+        let (l, o, filename) = self.save_ready()?;
+        let sources = self.selected()?.sources();
+        std::fs::create_dir_all(dir).map_err(|e| format!("인쇄 파일을 만들 수 없습니다: {e}"))?;
+        if let Ok(old) = std::fs::read_dir(dir) {
+            for e in old.flatten() {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let path = dir.join(format!("{}_{stamp}.xlsx", filename.trim_end_matches(".xlsx")));
+        save_review(&path, &l, &o, &sources, false)?;
+        Ok(path)
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
@@ -372,7 +456,7 @@ impl PayrollTab {
                     ui.colored_label(style::ERROR, format!("{} 정정 초안", p.label()));
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                 if ui
                     .add_enabled(
                         self.book.is_some() && !busy,
@@ -381,6 +465,10 @@ impl PayrollTab {
                     .clicked()
                 {
                     let r = self.save();
+                    self.notify(r);
+                }
+                if ui.add_enabled(self.book.is_some() && !busy, egui::Button::new("결과 인쇄")).clicked() {
+                    let r = self.print();
                     self.notify(r);
                 }
             });
@@ -666,11 +754,7 @@ impl PayrollTab {
                 self.start_fetch();
             }
         });
-        if let Some(r) = self
-            .retry
-            .clone()
-            .filter(|r| self.book.as_ref().is_some_and(|b| b.office().code == r.code && b.ledger().year == r.year))
-        {
+        if let Some(r) = self.retry.as_ref().zip(self.book.as_ref()).and_then(|(r, b)| r.left(b)) {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(style::ERROR, format!("받지 못한 자료: {}", r.describe()));
                 if ui.add_enabled(self.queued.is_empty(), egui::Button::new("다시 받기")).clicked() {
@@ -867,8 +951,8 @@ impl PayrollTab {
         let token = rendered.version.clone();
         ui.horizontal_wrapped(|ui| {
             ui.strong("결과 엑셀 미리보기");
-            ui.label(RichText::new("빨간색 윗줄: 당초 신고값").color(style::ERROR));
-            ui.label("검은색: 현재값");
+            ui.label(RichText::new("빨간색 윗줄: 정정값").color(style::ERROR));
+            ui.label("검은색: 당초 신고값");
             ui.add(egui::Slider::new(&mut self.zoom, 0.55..=1.5).show_value(false).text("배율"));
         });
         ui.horizontal_wrapped(|ui| {

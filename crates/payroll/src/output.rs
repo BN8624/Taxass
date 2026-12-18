@@ -29,6 +29,10 @@ pub const REVIEW_KEY: &str = "확인할 사원";
 pub const CHECK_KEY: &str = "확인 사항";
 
 const TEMPLATE: &[u8] = include_bytes!("../assets/template.xlsx");
+/// 사무실 프린터(KONICA MINOLTA 367SeriesPCL)에서 급지 트레이1을 고른 엑셀 인쇄 설정(DEVMODE, 급지 값 257).
+/// 사용자가 엑셀에서 트레이1로 맞춰 저장한 결과 파일(2026-12-18)에서 꺼냈다. 다른 프린터에서는 엑셀이 무시하거나
+/// 그 프린터 기본값을 쓴다. 안의 문자열은 프린터·트레이·글꼴 이름과 윈도우 계정명 "USER"뿐이다.
+const PRINTER_SETTINGS: &[u8] = include_bytes!("../assets/printer-konica-tray1.bin");
 const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const WORKSHEET_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
@@ -52,7 +56,12 @@ const AMOUNT_STYLE: u32 = 4;
 /// 양식에서 인원수 열(B·G·M·Q·U의 월·반기·총계 행)만 쓰는 스타일 번호
 const COUNT_STYLE: usize = 3;
 /// 회계 서식(쉼표, 0은 -). 금액 열과 표 아래 인원 칸이 이미 쓰는 서식이다.
-const ACCOUNTING_FORMAT: u32 = 41;
+const ACCOUNTING_FORMAT: u32 = 176;
+/// 양식이 쓰던 엑셀 기본 회계 서식(음수는 앞에 "-")
+const TEMPLATE_ACCOUNTING_FORMAT: &str = "41";
+/// 결과의 숫자 서식. 음수는 괄호로 감싼다("-"가 잘 안 보인다, 2026-12-18 사용자). 양수·0은 괄호 폭만큼
+/// 오른쪽을 비워 음수와 끝자리를 맞춘다.
+const ACCOUNTING_CODE: &str = r#"_-* #,##0_)_-;_-* (#,##0)_-;_-* "-"_)_-;_-@_-"#;
 
 /// 급여 열의 마지막(L열). 그 다음부터 일용직·사업소득·기타소득 열이다.
 const SALARY_LAST_COL: usize = 12;
@@ -139,6 +148,7 @@ impl Rows {
 #[derive(Clone, Copy)]
 struct Layout {
     semiannual: bool,
+    salary: bool,
     /// 익월지급(반기 신고만): 급여 열(A~L)은 4행 전년도 12월, 1~5, 계, 6~11, 계, 12, 총계
     deferred: bool,
     /// 반기 신고에서 급여·일용직·사업소득·기타소득 묶음의 행. 일용직은 늘 귀속 = 지급이다. 사업·기타소득은
@@ -152,14 +162,18 @@ const GROUP_NAMES: [&str; 3] = ["일용직", "사업소득", "기타소득"];
 
 impl Layout {
     fn of(ledger: &Ledger) -> Self {
+        Self::with(ledger, ledger.has_salary())
+    }
+
+    fn with(ledger: &Ledger, salary: bool) -> Self {
         let s = ledger.semiannual;
-        let deferred = s && ledger.deferred;
-        let salary = if deferred { Rows { halves: Halves::NEXT_MONTH, prior: true } } else { Rows::TEMPLATE };
+        let deferred = s && ledger.deferred && salary;
+        let rows = if deferred { Rows { halves: Halves::NEXT_MONTH, prior: true } } else { Rows::TEMPLATE };
         let income = |i: usize| match &ledger.paid_later[i] {
             Some(p) => Rows { halves: p.halves, prior: ledger.v[0][GROUP_FIRST_COLS[i + 1]].is_some() },
             None => Rows::TEMPLATE,
         };
-        Layout { semiannual: s, deferred, groups: [salary, Rows::TEMPLATE, income(0), income(1)] }
+        Layout { semiannual: s, salary, deferred, groups: [rows, Rows::TEMPLATE, income(0), income(1)] }
     }
 
     /// 열(c)이 속한 묶음의 행(반기 신고)
@@ -232,13 +246,16 @@ impl Layout {
     }
 }
 
-/// 묶음(0 일용직, 1 사업소득, 2 기타소득)의 열이 결과에 보이는지
+/// 묶음(0 일용직, 1 사업소득, 2 기타소득)의 열이 결과에 보이는지. "자료 없음"으로 확인만 한 묶음도
+/// has_* 가 켜지므로 실제 건수나 금액이 있어야 보인다.
 fn group_visible(ledger: &Ledger, g: usize) -> bool {
-    match g {
-        0 => ledger.has_daily,
-        1 => ledger.has_business,
-        _ => ledger.has_other,
-    }
+    let (on, records) = match g {
+        0 => (ledger.has_daily, ledger.day_records),
+        1 => (ledger.has_business, ledger.biz_records),
+        _ => (ledger.has_other, ledger.other_records),
+    };
+    let first = 13 + 4 * g;
+    on && (records > 0 || ledger.v.iter().any(|m| m[first..first + 4].iter().any(|v| v.unwrap_or(0) != 0)))
 }
 
 /// 월 열을 넣은 뒤 원래 열(c)의 열 이름
@@ -447,7 +464,7 @@ impl Writer {
     }
 
     fn fill(&mut self, worksheet: &mut Element, ledger: &Ledger, layout: Layout) {
-        self.incomplete = (1..=12).any(|m| ledger.v[m][3].is_none());
+        self.incomplete = layout.salary && (1..=12).any(|m| ledger.v[m][3].is_none());
         let (grid_pos, mut grid) = take_child(worksheet, "sheetData");
         let r = |half_row: usize| layout.row(half_row);
         for m in 1..=12 {
@@ -539,6 +556,12 @@ impl Writer {
             }
         }
         let last_row = self.exit_rows(&mut grid, ledger, layout);
+        if !layout.salary {
+            let hide = r(22)..=r(27);
+            for row in grid.elements_mut().filter(|e| e.local() == "row" && hide.contains(&(row_no(e) as usize))) {
+                row.set_attr("hidden", "1");
+            }
+        }
         worksheet.children[grid_pos] = Node::Element(grid);
         if let Some(d) = worksheet.child_mut("dimension") {
             d.set_attr("ref", format!("A1:X{}", last_row.max(r27)));
@@ -562,7 +585,9 @@ impl Writer {
             if c == 1 && !ledger.employer.is_empty() {
                 width = width.max(text_width(&ledger.employer).min(EMPLOYER_MAX_WIDTH));
             }
-            if c >= GROUP_FIRST_COLS[0] && !group_visible(ledger, (c - GROUP_FIRST_COLS[0]) / 4) {
+            if (c >= GROUP_FIRST_COLS[0] && !group_visible(ledger, (c - GROUP_FIRST_COLS[0]) / 4))
+                || ((2..=SALARY_LAST_COL).contains(&c) && !layout.salary)
+            {
                 col_el.set_attr("hidden", "1");
             }
             for (key, value) in numbers {
@@ -580,7 +605,7 @@ impl Writer {
         }
     }
 
-    /// 표 아래 중도퇴사자 목록. 머리글(B열 "퇴직소득") 다음 줄부터 퇴사월(B, 그 달 첫 줄에만)·성명(C)과
+    /// 표 아래 중도퇴사자 목록. 머리글(`exit_heading`) 다음 줄부터 퇴사월(B, 그 달 첫 줄에만)·성명(C)과
     /// 퇴직금(E)·퇴직소득세(F)·퇴직지방소득세(G)를 적는다. 같은 달에 두 명 이상이면 월계,
     /// 반기 신고면 급여 표의 두 반기 계(익월지급이면 1~5월·6~11월, 12월은 계 없이)마다 퇴사자가 있으면
     /// 계를 붙인다(C열에 이름표, D열에 인원).
@@ -620,6 +645,8 @@ impl Writer {
         let subtotal = |w: &mut Writer, grid: &mut Element, row: usize, label: &str, people: &[usize]| {
             text(grid, "C", row, label);
             w.put(grid, &format!("D{row}"), Some(people.len() as i64), None);
+            // 인원도 금액처럼 회계 서식(0은 -)으로 둔다. 정정값(빨간 윗줄)도 이 서식을 따른다.
+            cell(grid, &format!("D{row}")).set_attr("s", AMOUNT_STYLE);
             let sums = AMOUNT_COLS.map(|a| {
                 let refs: Vec<String> = people.iter().map(|r| format!("{a}{r}")).collect();
                 refs.iter().any(|x| w.get(x).is_some()).then(|| {
@@ -631,7 +658,7 @@ impl Writer {
         };
 
         let header = layout.row(27) + EXITS_GAP;
-        text(grid, "B", header, "퇴직소득");
+        exit_heading(grid, header);
         let mut row = header + 1;
         // (첫 달, 끝 달, 계를 붙이는지)
         let spans: Vec<(u32, u32, bool)> = if layout.semiannual {
@@ -685,6 +712,8 @@ fn text_width(text: &str) -> f64 {
 
 /// 급여 열(A~L) 다음, 일용직·사업소득·기타소득 열(M~X)이 시작하는 열 번호
 const OTHER_INCOME_FIRST_COL: usize = 13;
+/// 결과 인쇄 배율(%). 급여 표가 A4 가로 한 쪽에 들어가는 배율로 모든 결과에 같게 쓴다.
+const PRINT_SCALE: i64 = 69;
 
 /// 열 너비(글자 수)를 포인트로. 맑은 고딕 11pt의 숫자 폭은 8픽셀 안팎이지만 PC·글꼴에 따라
 /// 넓어질 수 있어, 9픽셀로 넉넉히 잡는다(픽셀 = 너비×9+5, 1픽셀 = 0.75pt).
@@ -692,15 +721,68 @@ fn col_points(width: f64) -> f64 {
     (width * 9.0 + 5.0).trunc() * 0.75
 }
 
+/// 월별 줄(7행)부터 총계 줄까지의 행 높이(pt). 출력물의 숫자 위에 정정값을 손으로 적을 수 있게
+/// 기본 높이(16.5)에 글자 한 줄만큼 여유를 둔다(2026-12-18 사용자). 그 아래 줄은 기본 높이.
+const ROOMY_ROW_HEIGHT: f64 = 33.0;
+
 /// 인쇄 설정. A4 가로로,
-/// - 급여 열만 보이면 한 페이지에 맞춘다.
-/// - 일용직·사업소득·기타소득 열이 보이면 급여(A~L)와 그 밖(M~X) 두 페이지로 나누고,
-///   두 페이지 모두 왼쪽에 월(A열)을 반복한다. 엑셀은 '한 페이지에 맞춤'에서 직접 넣은
-///   페이지 나누기를 무시하므로, 열 너비로 계산한 고정 배율을 쓴다.
+/// - 급여 표(A~L)가 1쪽, 일용직·사업소득·기타소득 열(M~X)이 있으면 2쪽(왼쪽에 월 A열 반복),
+///   중도퇴사자 목록(머리글 B열 "월"·C열 "성명")이 있으면 그 아래를 따로 떼어 마지막 쪽에 둔다(쪽 순서는 옆으로 먼저).
+/// - 쪽을 나누지 않으면 한 페이지에 맞춘다. 엑셀은 '한 페이지에 맞춤'에서 직접 넣은
+///   페이지 나누기를 무시하므로, 나눌 때는 열 너비·행 높이로 계산한 고정 배율을 쓴다.
 ///
-/// 두 페이지로 나눴으면 통합 문서에 넣을 인쇄 제목(A열 반복) 정의를 돌려준다.
+/// 옆으로 나눴으면 통합 문서에 넣을 인쇄 제목(A열 반복) 정의를 돌려준다.
 /// `repeat_first`면 두 번째 쪽에도 A열(월)을 되풀이한다(두 번째 쪽 첫 묶음 앞에 월 열을 넣었으면 되풀이하지 않는다).
-fn print_setup(ws: &mut Element, sheet_index: usize, sheet_name: &str, repeat_first: bool) -> Option<Element> {
+fn print_setup(
+    ws: &mut Element,
+    shared: &[String],
+    sheet_index: usize,
+    sheet_name: &str,
+    repeat_first: bool,
+) -> Vec<Element> {
+    let text_at = |row: &Element, a: &str| {
+        row.elements()
+            .find(|c| {
+                c.local() == "c" && c.attr("r").is_some_and(|r| r.trim_end_matches(|ch: char| ch.is_ascii_digit()) == a)
+            })
+            .map(|c| {
+                let t = c.text().trim().to_string();
+                if c.attr("t") == Some("s") {
+                    t.parse::<usize>().ok().and_then(|i| shared.get(i)).cloned().unwrap_or_default()
+                } else {
+                    t
+                }
+            })
+            .unwrap_or_default()
+    };
+    let (total_row, exit_header) = ws.child("sheetData").map_or((0, None), |d| {
+        let rows: Vec<&Element> = d.children_named("row").collect();
+        let find = |a: &str, t: &str| rows.iter().find(|r| text_at(r, a) == t).map(|r| row_no(r) as usize);
+        let exits =
+            rows.iter().find(|r| text_at(r, "B") == "월" && text_at(r, "C") == "성명").map(|r| row_no(r) as usize);
+        (find("A", "총계").unwrap_or(0), exits)
+    });
+    if let Some(d) = ws.child_mut("sheetData") {
+        let mut half = false;
+        for row in d.elements_mut().filter(|r| r.local() == "row") {
+            let n = row_no(row) as usize;
+            // 6행(인원수·금액 머리글)도 높여야 1월 위 간격이 다른 달 사이와 같다(2026-12-18 사용자).
+            // 정정 초안의 빨간 윗줄(이미 customHeight)과 그 아래 줄은 높은 줄 하나를 반씩 나눠 표 모양을 지킨다.
+            if !(6..=total_row).contains(&n) {
+                half = false;
+                continue;
+            }
+            if std::mem::take(&mut half) {
+                row.set_attr("ht", fmt_width(ROOMY_ROW_HEIGHT / 2.0));
+            } else if row.attr("customHeight").is_some() {
+                row.set_attr("ht", fmt_width(ROOMY_ROW_HEIGHT / 2.0));
+                half = true;
+            } else {
+                row.set_attr("ht", fmt_width(ROOMY_ROW_HEIGHT));
+            }
+            row.set_attr("customHeight", 1);
+        }
+    }
     let widths: Vec<(usize, f64)> = ws
         .child("cols")
         .map(|cols| {
@@ -719,76 +801,127 @@ fn print_setup(ws: &mut Element, sheet_index: usize, sheet_name: &str, repeat_fi
     let setup = ws.child_mut("pageSetup").expect("양식에 인쇄 설정이 없습니다");
     setup.set_attr("paperSize", 9);
     setup.set_attr("orientation", "landscape");
-    if !two_pages {
-        setup.set_attr("fitToWidth", 1);
-        setup.set_attr("fitToHeight", 1);
-        if ws.child("sheetPr").is_none() {
-            let p = ws.position("dimension").unwrap_or(0);
-            ws.children.insert(p, Node::Element(Element::new("sheetPr")));
-        }
-        let pr = ws.child_mut("sheetPr").expect("sheetPr");
-        if pr.child("pageSetUpPr").is_none() {
-            pr.push(Element::new("pageSetUpPr"));
-        }
-        pr.child_mut("pageSetUpPr").expect("pageSetUpPr").set_attr("fitToPage", 1);
-        return None;
-    }
-
     // 페이지마다 들어갈 너비: 1쪽은 A~L, 2쪽은 반복하는 A열 + M~X
     let first_col =
         if repeat_first { widths.iter().find(|&&(c, _)| c == 1).map_or(0.0, |&(_, w)| col_points(w)) } else { 0.0 };
     let page1: f64 = widths.iter().filter(|&&(c, _)| c < OTHER_INCOME_FIRST_COL).map(|&(_, w)| col_points(w)).sum();
-    let page2: f64 = first_col
-        + widths.iter().filter(|&&(c, _)| c >= OTHER_INCOME_FIRST_COL).map(|&(_, w)| col_points(w)).sum::<f64>();
+    let page2: f64 = if two_pages {
+        first_col
+            + widths.iter().filter(|&&(c, _)| c >= OTHER_INCOME_FIRST_COL).map(|&(_, w)| col_points(w)).sum::<f64>()
+    } else {
+        0.0
+    };
     let default_height: f64 =
         ws.child("sheetFormatPr").and_then(|f| f.attr("defaultRowHeight")).and_then(|h| h.parse().ok()).unwrap_or(16.5);
-    let height: f64 = ws
+    let (top, bottom) = ws
         .child("sheetData")
         .map(|d| {
             let rows: Vec<&Element> = d.children_named("row").collect();
-            let last = rows.iter().map(|r| row_no(r)).max().unwrap_or(0);
-            (1..=last)
-                .map(|n| {
-                    rows.iter()
-                        .find(|r| row_no(r) == n)
-                        .and_then(|r| r.attr("ht"))
-                        .and_then(|h| h.parse().ok())
-                        .unwrap_or(default_height)
-                })
-                .sum()
+            let last = rows.iter().map(|r| row_no(r)).max().unwrap_or(0) as usize;
+            let ht = |n: usize| {
+                rows.iter()
+                    .find(|r| row_no(r) as usize == n)
+                    .and_then(|r| r.attr("ht"))
+                    .and_then(|h| h.parse().ok())
+                    .unwrap_or(default_height)
+            };
+            let split = exit_header.map_or(last + 1, |h| h + 1 - EXITS_GAP);
+            // 엑셀은 줄마다 높이를 인쇄 화소에 맞춰 올려 잡는다. 정정 초안(빨간 윗줄로 줄이 많음)에서 69%로 계산한
+            // 1쪽이 넘친 것을 보고(2026-12-18) 줄마다 0.6pt를 더 잡는다.
+            let pages = |r: std::ops::Range<usize>| r.map(|n| ht(n) + 0.6).sum::<f64>();
+            (pages(1..split), pages(split..last + 1))
         })
-        .unwrap_or(0.0);
-    let margin = |name: &str, default: f64| {
-        ws.child("pageMargins").and_then(|m| m.attr(name)).and_then(|v| v.parse::<f64>().ok()).unwrap_or(default)
+        .unwrap_or((0.0, 0.0));
+    // 배율은 어떤 결과든 69%로 같게 둔다(2026-12-18 사용자: "어떤 경우에도 배율은 일정한게 좋은데").
+    // 넘치는 만큼은 여백을 줄여 담는다(좌우 0.7인치·위아래 0.6인치에서 최소 0.25인치까지). 글꼴·줄 높이 반올림
+    // 차이로 1%를 더 잡아 계산한다. 여백을 다 줄여도 안 들어가면 그때만 배율을 낮춘다.
+    let need = PRINT_SCALE as f64 / 100.0 + 0.01;
+    let inches = |room: f64, used: f64, most: f64| {
+        (((room - used * need) / 2.0 / 72.0).clamp(0.25, most) * 100.0).floor() / 100.0
     };
-    // A4 가로 841.9pt × 595.3pt에서 여백(인치)을 뺀 인쇄 영역
-    let page_width = 841.9 - (margin("left", 0.7) + margin("right", 0.7)) * 72.0;
-    let page_height = 595.3 - (margin("top", 0.75) + margin("bottom", 0.75)) * 72.0;
-    let fit = (page_width / page1.max(page2)).min(page_height / height.max(1.0));
-    // 글꼴 렌더링 차이를 생각해 1%를 덜 잡는다.
-    let scale = ((fit * 100.0).floor() as i64 - 1).clamp(10, 100);
+    let side = inches(841.9, page1.max(page2), 0.7);
+    let vertical = inches(595.3, top.max(bottom), 0.6);
+    if let Some(m) = ws.child_mut("pageMargins") {
+        m.set_attr("left", side);
+        m.set_attr("right", side);
+        m.set_attr("top", vertical);
+        m.set_attr("bottom", vertical);
+        for edge in ["header", "footer"] {
+            m.set_attr(edge, 0.2);
+        }
+    }
+    let fit =
+        ((841.9 - side * 144.0) / page1.max(page2).max(1.0)).min((595.3 - vertical * 144.0) / top.max(bottom).max(1.0));
+    let scale = PRINT_SCALE.min((fit * 100.0).floor() as i64 - 1).clamp(10, 100);
 
     let setup = ws.child_mut("pageSetup").expect("pageSetup");
     setup.remove_attr("fitToWidth");
     setup.remove_attr("fitToHeight");
     setup.set_attr("scale", scale);
+    setup.set_attr("pageOrder", "overThenDown");
+    // 배율을 넉넉히 잡아 남는 폭은 가운데 맞춤으로 양쪽에 나눈다. 묶음이 숨어 두 번째 쪽이 훨씬 좁으면
+    // 가운데에 떠 보이므로(2026-12-18 사용자) 두 쪽 모두 왼쪽에 붙인다. 한 쪽으로 합치면 배율이 너무 작아진다.
+    if two_pages && page2 >= page1 * 0.8 {
+        if ws.child("printOptions").is_none() {
+            let p = ws.position("pageMargins").expect("양식에 여백 설정이 없습니다");
+            ws.children.insert(p, Node::Element(Element::new("printOptions")));
+        }
+        ws.child_mut("printOptions").expect("printOptions").set_attr("horizontalCentered", 1);
+    } else if let Some(p) = ws.child_mut("printOptions") {
+        p.remove_attr("horizontalCentered");
+    }
+    let mut after = ws.position("headerFooter").or_else(|| ws.position("pageSetup")).expect("pageSetup");
+    if let Some(header) = exit_header {
+        let breaks = Element::new("rowBreaks").with_attr("count", 1).with_attr("manualBreakCount", 1).with_child(
+            Element::new("brk").with_attr("id", header - EXITS_GAP).with_attr("max", 16383).with_attr("man", 1),
+        );
+        after += 1;
+        ws.children.insert(after, Node::Element(breaks));
+    }
+    if !two_pages {
+        return vec![];
+    }
     let breaks = Element::new("colBreaks").with_attr("count", 1).with_attr("manualBreakCount", 1).with_child(
         Element::new("brk").with_attr("id", OTHER_INCOME_FIRST_COL - 1).with_attr("max", 1048575).with_attr("man", 1),
     );
-    // 배율을 넉넉히 잡아 남는 폭은 가운데 맞춤으로 양쪽에 나눈다.
-    if ws.child("printOptions").is_none() {
-        let p = ws.position("pageMargins").expect("양식에 여백 설정이 없습니다");
-        ws.children.insert(p, Node::Element(Element::new("printOptions")));
-    }
-    ws.child_mut("printOptions").expect("printOptions").set_attr("horizontalCentered", 1);
-    let after = ws.position("headerFooter").or_else(|| ws.position("pageSetup")).expect("pageSetup");
     ws.children.insert(after + 1, Node::Element(breaks));
-    repeat_first.then(|| {
-        Element::new("definedName")
-            .with_attr("name", "_xlnm.Print_Titles")
-            .with_attr("localSheetId", sheet_index)
-            .with_text(&format!("'{sheet_name}'!$A:$A"))
-    })
+    let mut names = Vec::new();
+    // 퇴직소득 쪽은 급여 열(A~G)만 쓰는데, 인쇄 범위를 하나로 두면 그 아래 2쪽 열 범위가 빈 쪽으로 한 장 더
+    // 나온다(2026-12-18 엑셀로 확인). 표와 퇴직소득을 따로 인쇄 범위로 둔다.
+    if let (Some(header), Some(d)) = (exit_header, ws.child("sheetData")) {
+        let split = header + 1 - EXITS_GAP;
+        let rows: Vec<&Element> = d.children_named("row").collect();
+        let last_of = |from: usize, to: usize| {
+            rows.iter()
+                .filter(|r| (from..=to).contains(&(row_no(r) as usize)))
+                .flat_map(|r| r.children_named("c"))
+                .filter_map(|c| c.attr("r").map(col_index))
+                .max()
+                .unwrap_or(1)
+        };
+        let last = rows.iter().map(|r| row_no(r) as usize).max().unwrap_or(split);
+        // 퇴직소득 쪽도 1쪽(급여)과 같은 열 폭으로 잡아 가운데 맞춤이어도 1쪽과 같은 자리에 인쇄되게 한다.
+        let first_page = (OTHER_INCOME_FIRST_COL as u32 - 1).max(last_of(split, last));
+        let (table, exits) = (col_name(last_of(1, split - 1)), col_name(first_page));
+        names.push(
+            Element::new("definedName")
+                .with_attr("name", "_xlnm.Print_Area")
+                .with_attr("localSheetId", sheet_index)
+                .with_text(&format!(
+                    "'{sheet_name}'!$A$1:${table}${},'{sheet_name}'!$A${split}:${exits}${last}",
+                    split - 1
+                )),
+        );
+    }
+    if repeat_first {
+        names.push(
+            Element::new("definedName")
+                .with_attr("name", "_xlnm.Print_Titles")
+                .with_attr("localSheetId", sheet_index)
+                .with_text(&format!("'{sheet_name}'!$A:$A")),
+        );
+    }
+    names
 }
 
 static RE_CELL_REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\$?)([A-Z]{1,3})(\$?)(\d+)\b").unwrap());
@@ -912,6 +1045,17 @@ fn set_text(grid: &mut Element, address: &str, text: &str) {
     c.push(Element::new("is").with_child(Element::new("t").with_text(text)));
 }
 
+/// 퇴직소득 목록의 열 머리글(`header` 행)과 그 한 줄 위 B열 제목 "퇴직소득"(2026-12-18 사용자 요청).
+const EXIT_LABELS: [(&str, &str); 6] =
+    [("B", "월"), ("C", "성명"), ("D", "인원수"), ("E", "퇴직소득"), ("F", "퇴직소득세"), ("G", "퇴직지방세")];
+
+fn exit_heading(grid: &mut Element, header: usize) {
+    *cell(grid, &format!("B{}", header - 1)) = text_cell("B", header - 1, "퇴직소득");
+    for (c, label) in EXIT_LABELS {
+        *cell(grid, &format!("{c}{header}")) = text_cell(c, header, label).with_attr("s", 1);
+    }
+}
+
 fn text_cell(c: &str, row: usize, text: &str) -> Element {
     Element::new("c")
         .with_attr("r", format!("{c}{row}"))
@@ -1030,6 +1174,7 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
     // 급여 없는 달로 0을 넣은 달은 급여대장이 없으므로 세지 않고 따로 적는다.
     let unfilled: Vec<_> = (1..=12).filter(|&m| ledger.v[m][3].is_none()).map(|m| format!("{m}월")).collect();
     let monthly = match ledger.no_pay.len() {
+        _ if !layout.salary => "월별 급여대장 받지 않음(급여 열 숨김)".to_string(),
         n if !unfilled.is_empty() => format!(
             "월별 급여대장 {}개(급여 없음 {n}개월, 미입력 {})",
             12usize.saturating_sub(n + unfilled.len()),
@@ -1057,11 +1202,13 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
             count(ledger.has_other, ledger.other_records)
         ),
     );
-    line("급여 인원", "지급액계가 양수인 사원코드를 월별로 셉니다. 지급액이 0원인 무급 육아휴직자는 제외하며 공제 내역은 그대로 반영합니다.".into());
-    line("중도퇴사 추정", "12월 전 마지막 등재 이후 연말까지 다시 나타나지 않은 사원을 포함합니다. 12월은 일반 세목에 음수 환급이 있는 경우만 포함합니다.".into());
-    line("인원과 급여", "퇴사 추정월에 사원의 해당 연도 누적 지급액을 집계합니다. 휴직·재입사나 12월 퇴사는 급여대장만으로 확정하기 어렵습니다.".into());
-    line("급여 세액", "퇴사 추정월에 발생한 일반 소득세·지방소득세의 음수분을 I·J열에 배분합니다. E·F열과 더하면 급여대장 월별 세목 합계와 같습니다.".into());
-    line("연말정산", "급여대장의 별도 연말정산 세액은 E1:F2에 양수·음수로 나누며 E3:F3에 합산합니다.".into());
+    if layout.salary {
+        line("급여 인원", "지급액계가 양수인 사원코드를 월별로 셉니다. 지급액이 0원인 무급 육아휴직자는 제외하며 공제 내역은 그대로 반영합니다.".into());
+        line("중도퇴사 추정", "12월 전 마지막 등재 이후 연말까지 다시 나타나지 않은 사원을 포함합니다. 12월은 일반 세목에 음수 환급이 있는 경우만 포함합니다.".into());
+        line("인원과 급여", "퇴사 추정월에 사원의 해당 연도 누적 지급액을 집계합니다. 휴직·재입사나 12월 퇴사는 급여대장만으로 확정하기 어렵습니다.".into());
+        line("급여 세액", "퇴사 추정월에 발생한 일반 소득세·지방소득세의 음수분을 I·J열에 배분합니다. E·F열과 더하면 급여대장 월별 세목 합계와 같습니다.".into());
+        line("연말정산", "급여대장의 별도 연말정산 세액은 E1:F2에 양수·음수로 나누며 E3:F3에 합산합니다.".into());
+    }
     line(
         "일용직·사업소득",
         format!(
@@ -1077,35 +1224,37 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
             other[0], other[1], other[2], other[3]
         ),
     );
-    line(
+    let (r22, r23, r26, r27) = (layout.row(22), layout.row(23), layout.row(26), layout.row(27));
+    if layout.salary {
+        line(
         "제출·미제출 비과세",
         "K열은 식대, L열은 자가운전 또는 자가운전보조비입니다. 월 지급액계에 이미 포함된 수당을 항목별로 집계합니다."
             .into(),
     );
-    if layout.deferred {
-        line("신고서 계산액", "12행 계(1~5월)·19행 계(6~11월)·20행 12월에 지급액(C)에서 미제출비과세(L)를 뺀 값을 D열에 표시합니다. 상반기 신고서와 대조할 때는 4행(전년도 12월)을 직접 더하세요. 12월(귀속)분은 다음 해 상반기에 신고하지만 연간 대조(27행)를 위해 D20에 넣었습니다.".into());
-    } else if layout.semiannual {
-        line("신고서 계산액", "상·하반기 소계에서 지급액(C)에서 미제출비과세(L)를 뺀 값을 D13·D20에 표시합니다. 월별 행의 D열은 비워 둡니다. 반기 금액을 직접 보완했다면 그 값을 우선합니다.".into());
-    } else {
-        line("신고서 계산액", "월마다 지급액(C)에서 미제출비과세(L)를 뺀 값을 D열에 표시합니다.".into());
+        if layout.deferred {
+            line("신고서 계산액", "12행 계(1~5월)·19행 계(6~11월)·20행 12월에 지급액(C)에서 미제출비과세(L)를 뺀 값을 D열에 표시합니다. 상반기 신고서와 대조할 때는 4행(전년도 12월)을 직접 더하세요. 12월(귀속)분은 다음 해 상반기에 신고하지만 연간 대조(27행)를 위해 D20에 넣었습니다.".into());
+        } else if layout.semiannual {
+            line("신고서 계산액", "상·하반기 소계에서 지급액(C)에서 미제출비과세(L)를 뺀 값을 D13·D20에 표시합니다. 월별 행의 D열은 비워 둡니다. 반기 금액을 직접 보완했다면 그 값을 우선합니다.".into());
+        } else {
+            line("신고서 계산액", "월마다 지급액(C)에서 미제출비과세(L)를 뺀 값을 D열에 표시합니다.".into());
+        }
+        line(
+            "중도퇴사 금액",
+            "H열은 해당 사원의 누적 지급액에서 같은 기간 자가운전보조비를 뺀 금액입니다. 식대는 포함합니다.".into(),
+        );
+        line(
+            "연말 대조",
+            format!(
+                "H{r22}(계속제비)의 기본값은 연말 계속근무자로 분류된 사원의 연간 식대입니다. H{r23}은 같은 사원의 누적 지급액에서 식대와 자가운전을 뺀 연말 급여입니다."
+            ),
+        );
+        line(
+            "최종 대조",
+            format!(
+                "{r26}행(미비)에 연간 미제출비과세를 한 번 가산합니다. {r27}행은 급여대장(C), 신고 계산액 대조(D), 퇴사·연말 급여 대조(H)의 최종 합계입니다."
+            ),
+        );
     }
-    line(
-        "중도퇴사 금액",
-        "H열은 해당 사원의 누적 지급액에서 같은 기간 자가운전보조비를 뺀 금액입니다. 식대는 포함합니다.".into(),
-    );
-    let (r22, r23, r26, r27) = (layout.row(22), layout.row(23), layout.row(26), layout.row(27));
-    line(
-        "연말 대조",
-        format!(
-            "H{r22}(계속제비)의 기본값은 연말 계속근무자로 분류된 사원의 연간 식대입니다. H{r23}은 같은 사원의 누적 지급액에서 식대와 자가운전을 뺀 연말 급여입니다."
-        ),
-    );
-    line(
-        "최종 대조",
-        format!(
-            "{r26}행(미비)에 연간 미제출비과세를 한 번 가산합니다. {r27}행은 급여대장(C), 신고 계산액 대조(D), 퇴사·연말 급여 대조(H)의 최종 합계입니다."
-        ),
-    );
     line(
         "연인원",
         format!(
@@ -1142,7 +1291,7 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
         line(
             "중도퇴사자",
             format!(
-                "중도퇴사자 목록 {}명을 사원코드로 급여대장과 맞춰 {sheet} 시트 {header}행(B열 \"퇴직소득\") 아래 {}행부터 퇴사월(B열)과 성명(C열)으로 적었습니다. 퇴사월은 급여대장의 마지막 등재월(중도퇴사 정산월)이고 그 달 첫 줄에만 적습니다. {totals} {retirement}",
+                "중도퇴사자 목록 {}명을 사원코드로 급여대장과 맞춰 {sheet} 시트 {header}행(머리글 월·성명·인원수·퇴직소득·퇴직소득세·퇴직지방세) 아래 {}행부터 퇴사월(B열)과 성명(C열)으로 적었습니다. 퇴사월은 급여대장의 마지막 등재월(중도퇴사 정산월)이고 그 달 첫 줄에만 적습니다. {totals} {retirement}",
                 ledger.exits.len(),
                 header + 1
             ),
@@ -1226,7 +1375,7 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
         if !ledger.semiannual {
             return Err("익월지급은 반기 신고에서만 집계합니다.".into());
         }
-        if !ledger.has_prior_december() && original.is_none() {
+        if ledger.needs_prior_december() && original.is_none() {
             return Err(prior_december_missing(ledger));
         }
     }
@@ -1245,47 +1394,55 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
     };
 
     // 결과 시트는 신고 주기에 맞는 한 장(반기별 또는 월별)이다. 양식의 두 번째 시트(sheet2)는 쓰지 않는다.
+    // 정정 초안은 당초 신고값을 바탕(검은 숫자·수식)으로 쓰고, 바뀐 칸 위 빨간 윗줄에 정정값을 적는다
+    // (2026-12-18 사용자: 수기 정정처럼 원래 신고서 위에 빨간 글씨).
+    let (base, corrected) = match original.filter(|old| *old != ledger) {
+        Some(old) => (old, Some(ledger)),
+        None => (ledger, None),
+    };
     let display;
-    let ledger = if let Some(old) = original
-        && ((!ledger.has_daily && old.has_daily)
-            || (!ledger.has_business && old.has_business)
-            || (!ledger.has_other && old.has_other))
-    {
-        // 기존 소득 묶음이 통째로 빠진 경우에도 당초 신고한 열은 숨기지 않는다.
-        display = Ledger {
-            has_daily: ledger.has_daily || old.has_daily,
-            has_business: ledger.has_business || old.has_business,
-            has_other: ledger.has_other || old.has_other,
-            ..ledger.clone()
+    let base = if let Some(new) = corrected {
+        // 한쪽에만 있는 소득 묶음도 열을 숨기지 않는다.
+        let mut d = Ledger {
+            has_daily: base.has_daily || new.has_daily,
+            has_business: base.has_business || new.has_business,
+            has_other: base.has_other || new.has_other,
+            ..base.clone()
         };
+        for g in 0..3 {
+            if group_visible(new, g) && !group_visible(&d, g) {
+                *[&mut d.day_records, &mut d.biz_records, &mut d.other_records][g] = 1;
+            }
+        }
+        display = d;
         &display
     } else {
-        ledger
+        base
     };
-    let layout = Layout::of(ledger);
-    let name = sheet_name(ledger);
+    let layout = Layout::with(base, base.has_salary() || ledger.has_salary());
+    let name = sheet_name(base);
     let mut sheet = part("xl/worksheets/sheet1.xml")?;
     layout.shape(&mut sheet);
     let mut writer = Writer::default();
-    writer.fill(&mut sheet, ledger, layout);
+    writer.fill(&mut sheet, base, layout);
     let mut styles = part("xl/styles.xml")?;
     dash_zero_counts(&mut styles)?;
     let mut guide = guide_sheet(ledger);
     let mut changes = filing::Changes::default();
-    if let Some(old) = original.filter(|old| *old != ledger) {
-        let mut prior = Writer::default();
+    if let Some(new) = corrected {
+        let mut fixed = Writer::default();
         let mut template = part("xl/worksheets/sheet1.xml")?;
-        Layout::of(old).shape(&mut template);
-        prior.fill(&mut template, old, Layout::of(old));
-        changes.compare(&mut sheet, ledger, &writer, old, &prior)?;
+        Layout::of(new).shape(&mut template);
+        fixed.fill(&mut template, new, Layout::of(new));
+        changes.compare(&mut sheet, base, &writer, new, &fixed)?;
     }
-    let month_columns = layout.month_columns(ledger);
+    let month_columns = layout.month_columns(base);
     for &(first, rows) in month_columns.iter().rev() {
         insert_month_column(&mut sheet, first, rows);
     }
     changes.render(&mut sheet, &mut styles, &mut guide, layout, &month_columns)?;
     // 두 번째 쪽 첫 묶음 앞에 월 열을 넣었으면 A열(월)을 되풀이하지 않는다.
-    let first_group = (0..3).find(|&g| group_visible(ledger, g)).map(|g| GROUP_FIRST_COLS[g]);
+    let first_group = (0..3).find(|&g| group_visible(base, g)).map(|g| GROUP_FIRST_COLS[g]);
     let repeat_first = !month_columns.iter().any(|&(f, _)| Some(f) == first_group);
     let mut wb = part("xl/workbook.xml")?;
     let sheets = wb.child_mut("sheets").ok_or("양식 통합 문서에 시트 목록이 없습니다.")?;
@@ -1295,9 +1452,16 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
         _ => true,
     });
     sheets.child_mut("sheet").expect("시트").set_attr("name", name);
-    if let Some(titles) = print_setup(&mut sheet, 0, name, repeat_first) {
+    let shared: Vec<String> =
+        part("xl/sharedStrings.xml")?.children_named("si").map(|si| si.text().trim().to_string()).collect();
+    let names = print_setup(&mut sheet, &shared, 0, name, repeat_first);
+    if !names.is_empty() {
         let p = wb.position("sheets").ok_or("양식 통합 문서에 시트 목록이 없습니다.")? + 1;
-        wb.children.insert(p, Node::Element(Element::new("definedNames").with_child(titles)));
+        let mut defined = Element::new("definedNames");
+        for n in names {
+            defined.push(n);
+        }
+        wb.children.insert(p, Node::Element(defined));
     }
 
     let r_prefix = wb
@@ -1332,7 +1496,36 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
             .with_attr("ContentType", WORKSHEET_TYPE),
     );
 
+    ct.push(
+        Element::new("Default")
+            .with_attr("Extension", "bin")
+            .with_attr("ContentType", "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings"),
+    );
+    let sheet_prefix = sheet
+        .attrs
+        .iter()
+        .find(|(k, v)| k.starts_with("xmlns:") && v == REL_NS)
+        .map(|(k, _)| k.trim_start_matches("xmlns:").to_string());
+    let sheet_prefix = match sheet_prefix {
+        Some(p) => p,
+        None => {
+            sheet.set_attr("xmlns:r", REL_NS);
+            "r".into()
+        }
+    };
+    sheet.child_mut("pageSetup").expect("pageSetup").set_attr(&format!("{sheet_prefix}:id"), "rPrinter");
+    let sheet_rels = Element::new("Relationships")
+        .with_attr("xmlns", "http://schemas.openxmlformats.org/package/2006/relationships")
+        .with_child(
+            Element::new("Relationship")
+                .with_attr("Id", "rPrinter")
+                .with_attr("Type", format!("{REL_NS}/printerSettings"))
+                .with_attr("Target", "../printerSettings/printerSettings1.bin"),
+        );
+
     let replaced: Vec<(&str, Vec<u8>)> = vec![
+        ("xl/printerSettings/printerSettings1.bin", PRINTER_SETTINGS.to_vec()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", xml::write(&sheet_rels)),
         ("xl/worksheets/sheet1.xml", xml::write(&sheet)),
         ("xl/styles.xml", xml::write(&styles)),
         ("docProps/app.xml", app_properties(name)),
@@ -1361,6 +1554,16 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
 /// 칸을 비우면 반기·총계 수식(COUNT로 여섯 달이 다 있는지 확인)이 빈칸이 되고, 빈칸은 아직 안
 /// 채운 칸과 구별되지 않으므로 값은 0으로 두고 서식만 바꾼다.
 fn dash_zero_counts(styles: &mut Element) -> Result<(), String> {
+    let fmts = styles.child_mut("numFmts").ok_or("양식에 숫자 서식이 없습니다.")?;
+    fmts.push(Element::new("numFmt").with_attr("numFmtId", ACCOUNTING_FORMAT).with_attr("formatCode", ACCOUNTING_CODE));
+    let n = fmts.elements().count();
+    fmts.set_attr("count", n);
+    for xf in styles.child_mut("cellXfs").ok_or("양식에 셀 서식이 없습니다.")?.elements_mut() {
+        if xf.attr("numFmtId") == Some(TEMPLATE_ACCOUNTING_FORMAT) {
+            xf.set_attr("numFmtId", ACCOUNTING_FORMAT);
+            xf.set_attr("applyNumberFormat", 1);
+        }
+    }
     let xf = styles
         .child_mut("cellXfs")
         .and_then(|x| x.elements_mut().nth(COUNT_STYLE))
@@ -1392,7 +1595,7 @@ pub fn save_review(
     sources: &[Sheet],
     overwrite: bool,
 ) -> Result<(), String> {
-    if ledger.deferred && !ledger.has_prior_december() {
+    if ledger.needs_prior_december() {
         return Err(prior_december_missing(ledger));
     }
     save_inner(path, ledger, Some(original), sources, overwrite)
@@ -1419,10 +1622,24 @@ fn save_inner(
     }
     let bytes = build_bytes(ledger, original)?;
     let dir = full.parent().ok_or("저장할 폴더를 찾을 수 없습니다.")?;
-    let tmp = dir.join(format!(".taxass-{}.tmp", std::process::id()));
+    // 같은 프로세스에서 동시에 저장해도 임시 파일이 겹치지 않게 번호를 붙인다.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(".taxass-{}-{seq}.tmp", std::process::id()));
     let result = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &full));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    result.map_err(|e| format!("결과 엑셀을 저장할 수 없습니다: {e}"))
+    result.map_err(|e| {
+        // 엑셀이 연 파일을 덮어쓰면 윈도우가 os error 5(거부) 또는 32·33(공유 위반)을 낸다.
+        let locked = e.kind() == std::io::ErrorKind::PermissionDenied || matches!(e.raw_os_error(), Some(32 | 33));
+        if locked && full.exists() {
+            format!(
+                "{}이(가) 엑셀 등 다른 프로그램에 열려 있어 바꿀 수 없습니다. 그 파일을 닫고 다시 저장하세요.",
+                full.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+            )
+        } else {
+            format!("결과 엑셀을 저장할 수 없습니다: {e}")
+        }
+    })
 }

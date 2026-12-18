@@ -536,6 +536,16 @@ impl Ledger {
         self.v[0][3].is_some()
     }
 
+    /// 급여대장(급여 없음 확인 포함)·중도퇴사자가 하나라도 있으면 true. false면 결과표에서 급여 열(B~L)과
+    /// 급여 전용 아래 행(22~27)을 숨기고, 전년도 12월 줄도 요구하지 않는다.
+    pub fn has_salary(&self) -> bool {
+        (0..=12).any(|m| self.v[m][3].is_some()) || !self.exits.is_empty()
+    }
+
+    pub fn needs_prior_december(&self) -> bool {
+        self.deferred && !self.has_prior_december() && self.has_salary()
+    }
+
     /// 익월지급 업체의 전년도 12월(귀속) 급여대장을 `v[0]`에 모은다. 결과 시트 맨 위 한 줄로만 쓰고
     /// 계·총계에는 넣지 않는다. 퇴사 추정은 12월 규칙과 같다: 올해 대장에 다시 나오지 않고 일반 세목에
     /// 음수 환급이 있으면 중도퇴사(G·I·J열). 누적 지급액(H열)은 전년도 자료가 없어 비운다.

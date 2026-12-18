@@ -212,11 +212,11 @@ fn one_result_sheet_per_filing_cycle() {
 
 #[test]
 fn print_on_one_or_two_landscape_pages() {
-    // 급여만 있으면 A4 가로 한 페이지에 맞춘다.
+    // 급여만 있어도 A4 가로 한 페이지, 배율은 다른 결과와 같은 69%다.
     let only = payroll::workbook_bytes(&ledger("payroll_only")).unwrap();
     let text = part(&only, SHEET);
-    assert!(text.contains(r#"<pageSetUpPr fitToPage="1" />"#));
-    assert!(text.contains(r#"orientation="landscape" fitToWidth="1" fitToHeight="1""#));
+    assert!(!text.contains("fitToPage"));
+    assert!(text.contains(r#"orientation="landscape""#) && text.contains(r#"scale="69""#));
     assert!(!text.contains("colBreaks"));
     assert!(!part(&only, "xl/workbook.xml").contains("Print_Titles"));
 
@@ -229,7 +229,7 @@ fn print_on_one_or_two_landscape_pages() {
         assert!(!text.contains("fitToPage"));
         assert!(text.contains(r#"<brk id="12" max="1048575" man="1" />"#));
         let scale: i64 = text.split(r#"scale=""#).nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
-        assert!((50..=100).contains(&scale), "배율 {scale}");
+        assert_eq!(scale, 69);
         let name = if semiannual { "반기별" } else { "월별" };
         assert!(part(&full, "xl/workbook.xml").contains(&format!(r#"localSheetId="0">'{name}'!$A:$A</definedName>"#)));
     }
@@ -345,9 +345,11 @@ fn exit_list_with_month_and_half_totals_and_retirement_pay() {
 
     let bytes = payroll::workbook_bytes(&l).unwrap();
     let c = cells(&bytes, SHEET);
-    // 27행(계) 다음 두 행을 비우고 30행 B열에 머리글, 31행부터 퇴사월(B, 그 달 첫 줄만)·성명(C)·
+    // 27행(계) 다음 한 행을 비우고 29행 B열에 제목, 30행에 열 머리글, 31행부터 퇴사월(B, 그 달 첫 줄만)·성명(C)·
     // 퇴직금(E)·퇴직소득세(F)·퇴직지방소득세(G). 월계·반기 계는 C열 이름표와 D열 인원.
-    assert_eq!(value(&c, "B30"), "퇴직소득");
+    assert_eq!(value(&c, "B29"), "퇴직소득");
+    let header: Vec<String> = ["B", "C", "D", "E", "F", "G"].iter().map(|a| value(&c, &format!("{a}30"))).collect();
+    assert_eq!(header, ["월", "성명", "인원수", "퇴직소득", "퇴직소득세", "퇴직지방세"]);
     let row = |r: usize| -> Vec<String> {
         ["A", "B", "C", "D", "E", "F", "G"].iter().map(|a| value(&c, &format!("{a}{r}"))).collect()
     };
@@ -364,7 +366,7 @@ fn exit_list_with_month_and_half_totals_and_retirement_pay() {
     for (r, want) in expect {
         assert_eq!(row(r), want, "{r}행");
     }
-    assert!(!c.contains_key("A29") && !c.contains_key("B29") && !c.contains_key("C39"));
+    assert!(!c.contains_key("A28") && !c.contains_key("B28") && !c.contains_key("C39"));
     assert_eq!(c["E36"].0, "SUM(E34,E35)");
     assert_eq!(c["E37"].0, "SUM(E33,E34,E35)");
     let text = part(&bytes, SHEET);
@@ -379,11 +381,12 @@ fn exit_list_with_month_and_half_totals_and_retirement_pay() {
     assert!(notes.contains("888 모르는사람 · 퇴직소득 자료에 있지만 중도퇴사자 목록에 없어"), "{notes}");
     assert!(!notes.contains("목록에 없습니다."), "{notes}");
 
-    // 월별 신고: 반기 계 없이 25행(계) 다음 두 행 비우고 28행 머리글, 29행부터
+    // 월별 신고: 반기 계 없이 25행(계) 다음 한 행 비우고 27행 제목, 28행 머리글, 29행부터
     let mut monthly = l.clone();
     monthly.semiannual = false;
     let c = cells(&payroll::workbook_bytes(&monthly).unwrap(), SHEET);
-    assert_eq!(value(&c, "B28"), "퇴직소득");
+    assert_eq!(value(&c, "B27"), "퇴직소득");
+    assert_eq!(value(&c, "C28"), "성명");
     let lines: Vec<(String, String)> =
         (29..=34).map(|r| (value(&c, &format!("B{r}")), value(&c, &format!("C{r}")))).collect();
     let want = [("5", "가상이"), ("8", "가상삼"), ("12", "가상사"), ("", "가상일"), ("", "월계"), ("?", "없는사람")];
@@ -449,13 +452,15 @@ fn no_exit_list_means_no_exit_notes() {
 
 #[test]
 fn zero_headcounts_show_dash_like_amounts() {
-    // 인원수 열(B·G·M·Q·U)도 금액처럼 회계 서식(0은 -)이다. 값 0이 남아야 반기·총계 수식(COUNT=6)이 맞는다.
+    // 인원수 열(B·G·M·Q·U)도 금액처럼 회계 서식(0은 -, 음수는 괄호)이다. 값 0이 남아야 반기·총계 수식(COUNT=6)이 맞는다.
     let l = ledger("full");
     let bytes = payroll::workbook_bytes(&l).unwrap();
     let styles = part(&bytes, "xl/styles.xml");
     let xfs = &styles[styles.find("<cellXfs").unwrap()..];
     let fourth = xfs.match_indices("<xf ").nth(3).unwrap().0;
-    assert!(xfs[fourth..].starts_with(r#"<xf numFmtId="41""#), "{}", &xfs[fourth..fourth + 80]);
+    assert!(xfs[fourth..].starts_with(r#"<xf numFmtId="176""#), "{}", &xfs[fourth..fourth + 80]);
+    // 결과의 회계 서식은 음수를 괄호로 감싼다.
+    assert!(styles.contains(r#"<numFmt numFmtId="176" formatCode="_-* #,##0_)_-;_-* (#,##0)_-;"#), "{styles}");
     let sheet = part(&bytes, SHEET);
     for col in ["B", "G", "M", "Q", "U"] {
         for r in 7..=21 {

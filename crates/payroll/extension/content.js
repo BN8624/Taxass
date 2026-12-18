@@ -155,6 +155,10 @@
     while (await dialogOk("누락된 부분", ms)) n++;
     return n;
   }
+  // 자료가 없는 화면에서 위하고가 띄우는 알림. 닫지 않으면 화면을 옮겨도 남아 다음 자료의 표를 덮는다.
+  async function clearNoData() {
+    while (await dialogOk("조회할 데이터가 존재하지 않습니다", 100));
+  }
   async function query() {
     front();
     const b = button("조회");
@@ -248,6 +252,7 @@
     });
   }
   async function pointAt(canvas, dx, dy) {
+    await clearNoData();
     canvas.scrollIntoView({ block: "center" });
     await sleep(400);
     const r = canvas.getBoundingClientRect();
@@ -255,12 +260,21 @@
     const y = Math.min(r.top + dy, r.bottom - 5);
     const tgt = document.elementFromPoint(x, y);
     if (!tgt) throw new Error("표 위치를 찾지 못했습니다.");
+    // 남은 위하고 알림창이 표를 덮으면 누르는 것이 창으로 가서 메뉴·체크가 안 된다(2026-12-18 실제 실행 기록).
+    const box = tgt.closest("._isDialog");
+    if (box) throw new Error(`표 위를 위하고 알림창이 덮고 있습니다(${flat(box.textContent).slice(0, 30)}).`);
     return { tgt, x, y };
   }
 
   // ---------- 메뉴 옮겨 다니기 ----------
   const isMain = () => document.title.startsWith("메인화면");
   let mainHref = "";
+  // 위하고 메뉴 링크는 href가 javascript:void(0)이다. 그대로 누르면 크롬이 그 주소 실행을 CSP로 막고 확장 오류에
+  // 기록을 남기므로 기본 동작만 막는다. 화면 이동은 위하고의 클릭 처리가 한다(2026-12-18 실제 화면에서 확인).
+  function follow(a) {
+    if ((a.getAttribute("href") || "").startsWith("javascript:")) a.addEventListener("click", (e) => e.preventDefault(), { once: true });
+    a.click();
+  }
   async function menu(group, name) {
     front();
     if (scope && !isMain()) halt(CHANGED);
@@ -269,17 +283,18 @@
     if (!a) {
       const g = [...document.querySelectorAll("a")].find((x) => vis(x) && x.textContent.trim() === group);
       if (!g) throw new Error(`메뉴 묶음을 찾지 못했습니다(${group}).`);
-      g.click();
+      follow(g);
       a = await waitFor(find, 5000);
     }
     if (!a) throw new Error(`메뉴를 찾지 못했습니다(${name}).`);
     const n = apiCount();
-    a.click();
+    follow(a);
     if (!(await waitFor(() => document.title.startsWith(flat(name)), 15000))) throw new Error(`${name} 화면이 열리지 않았습니다.`);
     await settle(n);
   }
   async function goMain() {
     front();
+    await clearNoData();
     for (let i = 0; i < 3 && !isMain(); i++) {
       if (document.activeElement) document.activeElement.blur();
       history.back();
@@ -382,7 +397,7 @@
     if (await dismiss()) throw new Error("조회 조건이 빠졌다고 나옵니다.");
   }
   // 자료가 든 표를 찾는다. 비어 보이면 더 기다려 보고, 다시 조회해 본 뒤에야 비었다고 본다.
-  async function filledGrid(find, again = queryOrFail) {
+  async function filledGrid(find, again = queryOrFail, blank = isEmpty) {
     for (let t = 0; t < 3; t++) {
       if (t === 1) await quiet(2000);
       if (t === 2) {
@@ -391,7 +406,7 @@
       }
       const g = find();
       if (!g && t === 2) throw new Error("다시 조회해도 결과 표를 찾지 못했습니다.");
-      if (g && !isEmpty(g) && !fault("grid")) return g;
+      if (g && !blank(g) && !fault("grid")) return g;
     }
     return null;
   }
@@ -577,6 +592,12 @@
     return `받음(${hint})`;
   }
 
+  // 연말정산 화면 왼쪽 아래 '총인원 | 마감인원 | 0 | () | 명' 줄. 어느 칸이 총인원인지 확인하지 못해 그 줄 숫자 중 가장 큰 값을 쓴다. 숫자가 없으면 null.
+  function headcount() {
+    const row = leafText("총인원")[0]?.closest("tr");
+    const nums = (row?.textContent.match(/\d[\d,]*/g) ?? []).map((n) => Number(n.replace(/,/g, "")));
+    return nums.length ? Math.max(...nums) : null;
+  }
   async function exits(ctx) {
     // 중도퇴사자는 급여가 있을 때만 필요하다(사용자). 12개월 모두 급여가 없으면 열지 않는다.
     if (ctx.empty.length === 12) return "급여가 없어 받지 않음";
@@ -590,7 +611,8 @@
       await dismiss();
     };
     await open();
-    const g = await filledGrid(leftGrid, open);
+    // 중도퇴사자가 없으면 표에 '데이터가 없습니다' 대신 빈 줄 하나가 남고 아래 총인원이 0이다(2026-12-18 실제 화면).
+    const g = await filledGrid(leftGrid, open, (c) => isEmpty(c) || headcount() === 0);
     if (!g) return NONE;
     if (!has("건 선택됨")) {
       const { tgt, x, y } = await pointAt(g, 14, 12);
@@ -733,6 +755,8 @@
     box.append(head, log);
     document.body.append(box);
     return {
+      // 다 받으면 앱에도 같은 기록이 있으므로 잠시 보여 준 뒤 닫는다. 손으로 할 일이 남으면 닫지 않는다.
+      done: () => setTimeout(() => { if (!running) box.remove(); }, 5000),
       status: (t) => (state.textContent = t),
       log: (t, bad) => {
         const line = document.createElement("div");
@@ -769,7 +793,10 @@
       kinds: () => kinds,
     };
     run(ui).then(
-      (r) => inform({ type: "finished", ...r }),
+      (r) => {
+        inform({ type: "finished", ...r });
+        if (!r.todo.length) panel.done?.();
+      },
       (e) => {
         ui.log(`멈춤 - ${e.message}`, true);
         if (e.message === CHANGED) inform({ type: "siteChanged" });
