@@ -29,6 +29,10 @@ pub const REVIEW_KEY: &str = "확인할 사원";
 pub const CHECK_KEY: &str = "확인 사항";
 
 const TEMPLATE: &[u8] = include_bytes!("../assets/template.xlsx");
+/// 사무실 프린터(KONICA MINOLTA 367SeriesPCL)에서 급지 트레이1을 고른 엑셀 인쇄 설정(DEVMODE, 급지 값 257).
+/// 사용자가 엑셀에서 트레이1로 맞춰 저장한 결과 파일(2026-12-18)에서 꺼냈다. 다른 프린터에서는 엑셀이 무시하거나
+/// 그 프린터 기본값을 쓴다. 안의 문자열은 프린터·트레이·글꼴 이름과 윈도우 계정명 "USER"뿐이다.
+const PRINTER_SETTINGS: &[u8] = include_bytes!("../assets/printer-konica-tray1.bin");
 const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const WORKSHEET_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
@@ -751,7 +755,8 @@ fn print_setup(
         for row in d.elements_mut().filter(|r| r.local() == "row") {
             let n = row_no(row) as usize;
             // 정정 초안의 빨간 윗줄(customHeight)은 그대로 둔다.
-            if (7..=total_row).contains(&n) && row.attr("customHeight").is_none() {
+            // 6행(인원수·금액 머리글)도 높여야 1월 위 간격이 다른 달 사이와 같다(2026-12-18 사용자).
+            if (6..=total_row).contains(&n) && row.attr("customHeight").is_none() {
                 row.set_attr("ht", fmt_width(ROOMY_ROW_HEIGHT));
                 row.set_attr("customHeight", 1);
             }
@@ -818,6 +823,11 @@ fn print_setup(
             ((1..split).map(ht).sum::<f64>(), (split..=last).map(ht).sum::<f64>())
         })
         .unwrap_or((0.0, 0.0));
+    // 6행~총계를 높인 만큼 위아래 여백을 줄여 1쪽 배율(급여 표 폭으로 정해지는 69%)을 지킨다.
+    if let Some(m) = ws.child_mut("pageMargins") {
+        m.set_attr("top", "0.6");
+        m.set_attr("bottom", "0.6");
+    }
     let margin = |name: &str, default: f64| {
         ws.child("pageMargins").and_then(|m| m.attr(name)).and_then(|v| v.parse::<f64>().ok()).unwrap_or(default)
     };
@@ -1415,7 +1425,36 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
             .with_attr("ContentType", WORKSHEET_TYPE),
     );
 
+    ct.push(
+        Element::new("Default")
+            .with_attr("Extension", "bin")
+            .with_attr("ContentType", "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings"),
+    );
+    let sheet_prefix = sheet
+        .attrs
+        .iter()
+        .find(|(k, v)| k.starts_with("xmlns:") && v == REL_NS)
+        .map(|(k, _)| k.trim_start_matches("xmlns:").to_string());
+    let sheet_prefix = match sheet_prefix {
+        Some(p) => p,
+        None => {
+            sheet.set_attr("xmlns:r", REL_NS);
+            "r".into()
+        }
+    };
+    sheet.child_mut("pageSetup").expect("pageSetup").set_attr(&format!("{sheet_prefix}:id"), "rPrinter");
+    let sheet_rels = Element::new("Relationships")
+        .with_attr("xmlns", "http://schemas.openxmlformats.org/package/2006/relationships")
+        .with_child(
+            Element::new("Relationship")
+                .with_attr("Id", "rPrinter")
+                .with_attr("Type", format!("{REL_NS}/printerSettings"))
+                .with_attr("Target", "../printerSettings/printerSettings1.bin"),
+        );
+
     let replaced: Vec<(&str, Vec<u8>)> = vec![
+        ("xl/printerSettings/printerSettings1.bin", PRINTER_SETTINGS.to_vec()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", xml::write(&sheet_rels)),
         ("xl/worksheets/sheet1.xml", xml::write(&sheet)),
         ("xl/styles.xml", xml::write(&styles)),
         ("docProps/app.xml", app_properties(name)),

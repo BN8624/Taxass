@@ -287,10 +287,10 @@ fn print_salary_on_page_one_other_income_next_and_exits_last() {
     let heights: Vec<(u32, Option<&str>)> =
         ws.child("sheetData").unwrap().children_named("row").map(|r| (row_no(r), r.attr("ht"))).collect();
     let ht = |n: u32| heights.iter().find(|(r, _)| *r == n).and_then(|(_, h)| *h);
-    for n in 7..=21 {
+    for n in 6..=21 {
         assert_eq!(ht(n), Some("33"), "{n}행");
     }
-    assert_eq!(ht(6), None);
+    assert_eq!(ht(5), None);
     assert_eq!(ht(22), None, "총계 아래는 기본 높이");
     let setup = ws.child("pageSetup").unwrap();
     assert_eq!(setup.attr("scale"), Some("69"), "줄을 넓혀도 배율은 그대로");
@@ -320,4 +320,21 @@ fn print_salary_on_page_one_other_income_next_and_exits_last() {
         .collect();
     let at = |n: &str| names.iter().position(|x| *x == n).unwrap();
     assert!(at("pageSetup") < at("rowBreaks") && at("rowBreaks") < at("colBreaks"));
+}
+#[test]
+fn result_carries_the_office_printer_tray_setting() {
+    let l = sample();
+    let bytes = review_bytes(&l, &l).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut bin = Vec::new();
+    zip.by_name("xl/printerSettings/printerSettings1.bin").unwrap().read_to_end(&mut bin).unwrap();
+    assert_eq!(bin, PRINTER_SETTINGS);
+    let rels = preview::part(&bytes, "xl/worksheets/_rels/sheet1.xml.rels").unwrap();
+    let rel = rels.child("Relationship").unwrap();
+    assert_eq!(rel.attr("Target"), Some("../printerSettings/printerSettings1.bin"));
+    assert_eq!(sheet(&bytes).child("pageSetup").unwrap().attr("r:id"), Some("rPrinter"));
+    let ct = preview::part(&bytes, "[Content_Types].xml").unwrap();
+    assert!(ct.children_named("Default").any(|d| d.attr("Extension") == Some("bin")));
+    let tray = i16::from_le_bytes([PRINTER_SETTINGS[88], PRINTER_SETTINGS[89]]);
+    assert_eq!(tray, 257, "DEVMODE dmDefaultSource");
 }

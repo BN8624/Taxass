@@ -124,10 +124,19 @@ fn without_employer(mut p: BTreeMap<String, Element>) -> BTreeMap<String, Elemen
     p
 }
 
+/// 원본에 없는 사무실 프린터 급지 설정(시트 rels와 bin 형식 등록)을 뺀다.
+fn without_printer(mut p: BTreeMap<String, Element>) -> BTreeMap<String, Element> {
+    p.remove("xl/worksheets/_rels/sheet1.xml.rels");
+    if let Some(ct) = p.get_mut("[Content_Types].xml") {
+        ct.children.retain(|n| !matches!(n, xml::Node::Element(e) if e.attr("Extension") == Some("bin")));
+    }
+    p
+}
+
 /// 차이 목록(비었으면 같다). 원본에 없는 '확인할 사원' 줄, 업체명 칸, 한 페이지 인쇄 설정은 보지 않는다.
 pub fn compare(expected: &[u8], actual: &[u8]) -> Vec<String> {
-    let a = without_monthly_sheet(without_employer(without_review_rows(parts(expected))));
-    let b = without_monthly_sheet(without_employer(without_review_rows(parts(actual))));
+    let a = without_printer(without_monthly_sheet(without_employer(without_review_rows(parts(expected)))));
+    let b = without_printer(without_monthly_sheet(without_employer(without_review_rows(parts(actual)))));
     let mut diffs = Vec::new();
     let names_a: BTreeSet<_> = a.keys().collect();
     let names_b: BTreeSet<_> = b.keys().collect();
