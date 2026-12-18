@@ -2,10 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
     tags: ["v*"]
-    paths-ignore: ["docs/**", "**/*.md"]
-  pull_request:
     paths-ignore: ["docs/**", "**/*.md"]
   workflow_dispatch:
     inputs:
@@ -16,7 +14,7 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') }}
 
 permissions:
   contents: read
