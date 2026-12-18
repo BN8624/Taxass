@@ -272,7 +272,16 @@ fn saving_over_a_file_open_in_excel_says_to_close_it() {
     let l = sample();
     let path = std::env::temp_dir().join(format!("taxass-review-open-{}.xlsx", std::process::id()));
     save_review(&path, &l, &l, &[], true).unwrap();
-    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+    // 방금 쓴 파일은 백신 검사 등으로 잠깐 잡혀 있을 수 있어 독점 열기를 몇 번 다시 해 본다.
+    let held = (0..50)
+        .find_map(|_| {
+            let f = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).ok();
+            if f.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            f
+        })
+        .expect("저장한 파일을 독점으로 열지 못함");
     let e = save_review(&path, &l, &l, &[], true).unwrap_err();
     drop(held);
     assert!(e.contains("열려 있어") && e.contains("닫고"), "{e}");

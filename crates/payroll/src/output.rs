@@ -1541,7 +1541,10 @@ fn save_inner(
     }
     let bytes = build_bytes(ledger, original)?;
     let dir = full.parent().ok_or("저장할 폴더를 찾을 수 없습니다.")?;
-    let tmp = dir.join(format!(".taxass-{}.tmp", std::process::id()));
+    // 같은 프로세스에서 동시에 저장해도 임시 파일이 겹치지 않게 번호를 붙인다.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(".taxass-{}-{seq}.tmp", std::process::id()));
     let result = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &full));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
