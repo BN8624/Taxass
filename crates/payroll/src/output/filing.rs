@@ -8,6 +8,7 @@ mod preview;
 pub use preview::{Preview, preview};
 
 const RED: &str = "FFB91C1C";
+const RED_TEXT_FMT: usize = 190;
 
 #[derive(Clone, Hash, Eq, PartialEq)]
 pub(super) enum ExitKey {
@@ -258,7 +259,7 @@ type ReviewStyles = (usize, Vec<usize>, Vec<usize>);
 fn styles_for_review(styles: &mut Element) -> Result<ReviewStyles, String> {
     let fonts = styles.child_mut("fonts").ok_or("양식에 글꼴 정보가 없습니다.")?;
     let font = Element::new("font")
-        .with_child(Element::new("sz").with_attr("val", 9))
+        .with_child(Element::new("sz").with_attr("val", 11))
         .with_child(Element::new("color").with_attr("rgb", RED))
         .with_child(Element::new("name").with_attr("val", "맑은 고딕"));
     let red_font = append(fonts, font);
@@ -286,6 +287,11 @@ fn styles_for_review(styles: &mut Element) -> Result<ReviewStyles, String> {
             .with_child(Element::new("bottom"))
             .with_child(Element::new("diagonal")),
     );
+    // 빨간 정정값(텍스트)도 아래 당초 숫자(회계 서식 `#,##0_-`)와 같은 글자 크기·오른쪽 여백으로 끝을 맞춘다.
+    let num_fmts = styles.child_mut("numFmts").ok_or("양식에 숫자 서식이 없습니다.")?;
+    num_fmts.push(Element::new("numFmt").with_attr("numFmtId", RED_TEXT_FMT).with_attr("formatCode", "@_-"));
+    let n = num_fmts.elements().count();
+    num_fmts.set_attr("count", n);
     let xfs = styles.child_mut("cellXfs").ok_or("양식에 셀 서식이 없습니다.")?;
     let old: Vec<_> = xfs.elements().cloned().collect();
     let mut pale = Vec::new();
@@ -303,7 +309,8 @@ fn styles_for_review(styles: &mut Element) -> Result<ReviewStyles, String> {
             .with_attr("borderId", border)
             .with_attr("applyBorder", 1)
             .with_attr("xfId", 0)
-            .with_attr("numFmtId", 0)
+            .with_attr("numFmtId", RED_TEXT_FMT)
+            .with_attr("applyNumberFormat", 1)
             .with_attr("applyFont", 1)
             .with_attr("applyFill", 1)
             .with_attr("applyAlignment", 1)
