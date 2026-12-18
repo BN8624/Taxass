@@ -733,6 +733,8 @@
     box.append(head, log);
     document.body.append(box);
     return {
+      // 다 받으면 앱에도 같은 기록이 있으므로 잠시 보여 준 뒤 닫는다. 손으로 할 일이 남으면 닫지 않는다.
+      done: () => setTimeout(() => { if (!running) box.remove(); }, 5000),
       status: (t) => (state.textContent = t),
       log: (t, bad) => {
         const line = document.createElement("div");
@@ -769,7 +771,10 @@
       kinds: () => kinds,
     };
     run(ui).then(
-      (r) => inform({ type: "finished", ...r }),
+      (r) => {
+        inform({ type: "finished", ...r });
+        if (!r.todo.length) panel.done?.();
+      },
       (e) => {
         ui.log(`멈춤 - ${e.message}`, true);
         if (e.message === CHANGED) inform({ type: "siteChanged" });
