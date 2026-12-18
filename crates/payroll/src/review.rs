@@ -145,10 +145,12 @@ impl Ledger {
                         f => Some(f),
                     })
                     .collect();
-                // 환급이 있었든 없든 12월 전에 빠진 사람은 명단에 없으면 무급휴직으로 보았다.
+                // 환급이 있었든 없든 12월 전에 빠진 사람은 명단에 없으면 무급휴직으로 보았다. 다만 다음 달이
+                // 확정됐을 때만 빠졌다고 본다: 대장이 들어왔거나 급여 없음(0)으로 확정해 v[다음 달][2]가 있을 때.
+                // 아직 넣지 않은 달(연도 중간까지만 넣은 장부)은 빠진 것이 아니다.
                 if decided
                     && !in_list
-                    && let Some(&last) = e.listed().last().filter(|&&m| m < 12)
+                    && let Some(&last) = e.listed().last().filter(|&&m| m < 12 && self.v[m as usize + 1][2].is_some())
                 {
                     flags.insert(0, Flag::UnpaidLeave(last));
                 }

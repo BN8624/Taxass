@@ -618,3 +618,73 @@ fn a_listed_leaver_with_zero_tax_counts_with_zero_exit_tax() {
     assert_eq!((v[7], v[8], v[9], v[10]), (Some(1), Some(12_000), Some(0), Some(0)));
     assert_eq!((v[5], v[6]), (Some(10), Some(1)));
 }
+
+fn first_half_with_list() -> (Store, Book) {
+    // 01은 명단에 있고, 02는 명단에 없이 1~6월 계속 등재. 7월 이후 대장은 아직 넣지 않았다.
+    let (mut db, mut b) = setup(false);
+    let mut files: Vec<Sheet> = (1..=6).map(|m| salary_month(m, 12, 20)).collect();
+    files.push(exit_names(&[["01", "가상갑", ""]]));
+    import(&mut db, &mut b, All, &files, &[], &[1, 2, 3, 5]);
+    (db, b)
+}
+
+#[test]
+fn a_month_not_yet_imported_does_not_make_anyone_an_unpaid_leaver() {
+    let (_db, b) = first_half_with_list();
+    let n = notes(&b);
+    assert!(!n.contains("무급휴직"), "{n}");
+}
+
+#[test]
+fn the_next_salary_month_without_the_person_makes_the_unpaid_leave_note() {
+    let (mut db, mut b) = first_half_with_list();
+    import(&mut db, &mut b, All, &[salary_month(7, 6, 20)], &[], &[]);
+    let n = notes(&b);
+    assert!(n.contains("02 가상을 · 6월 이후 대장에서 빠짐 → 중도퇴사자 목록에 없어 무급휴직"), "{n}");
+}
+
+#[test]
+fn the_next_month_confirmed_without_pay_makes_the_unpaid_leave_note() {
+    let (mut db, mut b) = first_half_with_list();
+    import(&mut db, &mut b, All, &[], &[7], &[]);
+    let n = notes(&b);
+    assert!(n.contains("02 가상을 · 6월 이후 대장에서 빠짐 → 중도퇴사자 목록에 없어 무급휴직"), "{n}");
+}
+
+#[test]
+fn an_unlisted_december_refund_stays_in_monthly_tax() {
+    // 02는 12월까지 등재하고 12월 환급 -40. 명단에는 01만 있다.
+    let (_db, b) = year_with(12, -40, Some(&[["01", "가상갑", ""]]));
+    let v = &b.ledger().v[12];
+    assert_eq!((v[7], v[8], v[9], v[10]), (Some(1), Some(12_000), Some(10), Some(1)), "12월 G~J는 01만");
+    assert_eq!((v[5], v[6]), (Some(-40), Some(-4)), "02의 환급은 E·F");
+    assert_eq!(b.ledger().net[12], [Some(-30), Some(-3)]);
+    let n = notes(&b);
+    assert!(n.contains("02 가상을 · 12월 환급 → 중도퇴사자 목록에 없어 퇴사로 보지 않음"), "{n}");
+}
+
+#[test]
+fn a_list_imported_later_recomputes_exits_and_keeps_the_ledger_total() {
+    // 명단 없이 넣으면 02의 6월 추가 납부 30은 추정 퇴사라도 E·F에 남는다.
+    let (mut db, mut b) = year_with(6, 30, None);
+    let v = &b.ledger().v[6];
+    assert_eq!((v[7], v[9], v[10]), (Some(1), Some(0), Some(0)));
+    assert_eq!((v[5], v[6]), (Some(40), Some(4)));
+    import(&mut db, &mut b, All, &[exit_names(&[["02", "가상을", ""]])], &[], &[]);
+    let l = b.ledger();
+    assert_eq!(l.exits.len(), 1);
+    assert_eq!(l.exits[0].month, Some(6));
+    for m in 1..=12 {
+        let v = &l.v[m];
+        for t in 0..2 {
+            assert_eq!(
+                Some(v[5 + t].unwrap_or(0) + v[9 + t].unwrap_or(0)),
+                l.net[m][t],
+                "{m}월 E·F + I·J = 대장 세목 합계"
+            );
+        }
+    }
+    let v = &l.v[6];
+    assert_eq!((v[7], v[8], v[9], v[10]), (Some(1), Some(12_000), Some(30), Some(3)));
+    assert_eq!((v[5], v[6]), (Some(10), Some(1)));
+}
