@@ -1450,5 +1450,16 @@ fn save_inner(
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    result.map_err(|e| format!("결과 엑셀을 저장할 수 없습니다: {e}"))
+    result.map_err(|e| {
+        // 엑셀이 연 파일을 덮어쓰면 윈도우가 os error 5(거부) 또는 32·33(공유 위반)을 낸다.
+        let locked = e.kind() == std::io::ErrorKind::PermissionDenied || matches!(e.raw_os_error(), Some(32 | 33));
+        if locked && full.exists() {
+            format!(
+                "{}이(가) 엑셀 등 다른 프로그램에 열려 있어 바꿀 수 없습니다. 그 파일을 닫고 다시 저장하세요.",
+                full.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+            )
+        } else {
+            format!("결과 엑셀을 저장할 수 없습니다: {e}")
+        }
+    })
 }

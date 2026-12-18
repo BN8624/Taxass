@@ -265,3 +265,17 @@ fn income_confirmed_empty_stays_out_of_the_result() {
     l.other_records = 0;
     assert!(!centered(&l), "사업소득만 남은 두 번째 쪽은 왼쪽에 붙인다");
 }
+#[cfg(windows)]
+#[test]
+fn saving_over_a_file_open_in_excel_says_to_close_it() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let l = sample();
+    let path = std::env::temp_dir().join(format!("taxass-review-open-{}.xlsx", std::process::id()));
+    save_review(&path, &l, &l, &[], true).unwrap();
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+    let e = save_review(&path, &l, &l, &[], true).unwrap_err();
+    drop(held);
+    assert!(e.contains("열려 있어") && e.contains("닫고"), "{e}");
+    save_review(&path, &l, &l, &[], true).unwrap();
+    std::fs::remove_file(&path).unwrap();
+}
