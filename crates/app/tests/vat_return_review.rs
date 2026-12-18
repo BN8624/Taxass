@@ -24,3 +24,24 @@ fn shipped_worker_accepts_real_files_and_rejects_wrong_company() {
         }
     }
 }
+
+// Drive the review corpus through the very same executable protocol the dialog uses.
+// Test-only synthetic documents are isolated; verify that the process never rewrites them.
+fn prepare_bytes(x: &[u8], p: &[u8]) -> Result<Preview, String> {
+    let t = tempfile::tempdir().unwrap();
+    let (xlsx, pdf) = (t.path().join("final.xlsx"), t.path().join("return.pdf"));
+    std::fs::write(&xlsx, x).unwrap();
+    std::fs::write(&pdf, p).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_Taxass"))
+        .arg("--vat-return-review-worker")
+        .arg(&xlsx)
+        .arg(&pdf)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out.status);
+    assert_eq!(std::fs::read(&xlsx).unwrap(), x);
+    assert_eq!(std::fs::read(&pdf).unwrap(), p);
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+#[path = "../../vat/tests/support/return_cases.rs"]
+mod cases;

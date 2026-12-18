@@ -8,6 +8,9 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 use vat::review::{Preview, Report};
 
+#[path = "vat_review_budget.rs"]
+mod budget;
+
 const FLAG: &str = "--vat-return-review-worker";
 pub(crate) fn worker() -> bool {
     let mut args = std::env::args_os().skip(1);
@@ -15,7 +18,7 @@ pub(crate) fn worker() -> bool {
         return false;
     }
     let result = match (args.next(), args.next(), args.next()) {
-        (Some(x), Some(p), None) => vat::review::prepare(Path::new(&x), Path::new(&p)),
+        (Some(x), Some(p), None) => budget::install().and_then(|()| vat::review::prepare(Path::new(&x), Path::new(&p))),
         _ => Err("두 입력 파일이 필요합니다.".into()),
     };
     if let Ok(bytes) = serde_json::to_vec(&result) {

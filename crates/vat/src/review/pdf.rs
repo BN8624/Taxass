@@ -1,4 +1,5 @@
 use super::glyph::{Glyph, Page};
+use super::paint::{Paint, Rect};
 use chrono::NaiveDate;
 use pdf_extract::{Document, Object};
 use regex::Regex;
@@ -65,7 +66,15 @@ fn money(g: Vec<&Glyph>) -> Result<i64, String> {
     if g.is_empty() {
         return Err("신고서 빈칸".into());
     }
-    if g.windows(2).any(|p| p[1].x - p[0].end > 3.5 || p[1].x <= p[0].x + 0.05 || (p[1].y - p[0].y).abs() > 1.9) {
+    if g.iter().any(|c| !c.readable) {
+        return Err("보이는 금액인지 확인할 수 없습니다.".into());
+    }
+    if g.windows(2).any(|p| {
+        p[0].group != p[1].group
+            || p[1].x - p[0].end > 0.12 * p[0].em
+            || p[1].x <= p[0].x + 0.05
+            || (p[1].y - p[0].y).abs() > 1.9
+    }) {
         return Err("금액 위치가 겹치거나 둘 이상입니다.".into());
     }
     let raw = joined(&g).replace(['−', '△'], "-");
@@ -82,26 +91,58 @@ fn money(g: Vec<&Glyph>) -> Result<i64, String> {
     }
     s.replace(',', "").parse::<i64>().map_err(|_| "금액 범위 초과".into())
 }
-fn cell_amount(p: &Page, left: f64, right: f64, y: f64) -> Result<i64, String> {
-    for g in &p.chars {
-        let dy = (g.y - y).abs();
-        if dy < 6.1
-            && g.x < right
-            && g.end > left
-            && g.text.bytes().any(|c| c.is_ascii_digit())
-            && (dy >= 4.3 || g.x < left || g.end > right)
-        {
-            return Err("금액이 칸 경계에 걸려 있습니다.".into());
-        }
+fn interior(r: Rect) -> Rect {
+    Rect::new(r.x + 0.32, r.y + 0.32, r.r - 0.32, r.b - 0.32)
+}
+fn within(g: &Glyph, r: Rect) -> bool {
+    let center = g.y - g.em * 0.35;
+    g.x < r.r && g.end > r.x && center >= r.y && center <= r.b
+}
+fn cell_amount(p: &Page, x: f64, y: f64) -> Result<i64, String> {
+    let r = p.bounds(x, y).ok_or("금액 칸 테두리 확인 불가")?;
+    if p.marked(interior(r)) {
+        return Err("금액 칸의 도형·부호를 확인하세요.".into());
     }
-    money(region(p, left, right, y, 4.3))
+    let mut g: Vec<_> = p.chars.iter().filter(|g| within(g, r)).collect();
+    if g.iter().any(|g| g.x < r.x || g.end > r.r || (g.y - y).abs() > 4.3) {
+        return Err("금액 위치가 칸 경계에 걸려 있습니다.".into());
+    }
+    g.sort_by(|a, b| a.x.total_cmp(&b.x));
+    money(g)
+}
+fn checked(p: &Page, ls: &[Line<'_>], at: f64, k: &str) -> Result<bool, String> {
+    let mut matches = ls.iter().filter(|l| l.y < at && l.text.contains(k));
+    let l = matches.next().ok_or("신고종류 체크 칸 누락")?;
+    if matches.next().is_some() {
+        return Err("신고종류 체크 칸 중복".into());
+    }
+    let start = l.span(k).unwrap().0;
+    let right = l.g.iter().rev().find(|g| g.text == "]" && g.x < start).ok_or("체크 칸 오른쪽 경계 누락")?;
+    let left = l.g.iter().rev().find(|g| g.text == "[" && g.x < right.x).ok_or("체크 칸 왼쪽 경계 누락")?;
+    let size = left.em;
+    let boxr = Rect::new(left.end + 0.05, l.y - size * 0.89, right.x - 0.05, l.y + size * 0.17);
+    if boxr.r - boxr.x <= 1. || p.marked(boxr) {
+        return Err("선·도형으로 표시된 체크 칸을 판독하지 못했습니다.".into());
+    }
+    let g: Vec<_> = p.chars.iter().filter(|g| within(g, boxr) && g.text != "[" && g.text != "]").collect();
+    match g.as_slice() {
+        [] => Ok(false),
+        [v] if v.readable && matches!(v.text.as_str(), "V" | "v" | "√" | "✓" | "✔" | "∨" | "☑" | "■") => {
+            Ok(true)
+        }
+        _ => Err("모호한 신고종류 체크 표시입니다.".into()),
+    }
 }
 fn compact(s: &str) -> String {
     s.replace(['ㆍ', '·', '･', '.', ' ', '’'], "")
 }
 fn metadata(p: &Page, ls: &[Line<'_>]) -> Result<(String, NaiveDate, NaiveDate, u8, String), String> {
     let at = ls.iter().find(|l| l.text.contains("신고기간")).ok_or("PDF 신고기간 누락")?;
-    let band = joined(&region(p, f64::NEG_INFINITY, f64::INFINITY, at.y, 3.5));
+    let date_glyphs = region(p, f64::NEG_INFINITY, f64::INFINITY, at.y, 3.5);
+    if date_glyphs.iter().any(|g| !g.readable && g.text.chars().any(|v| v.is_ascii_digit())) {
+        return Err("신고기간의 보이는 숫자를 확인할 수 없습니다.".into());
+    }
+    let band = joined(&date_glyphs);
     let re = Regex::new(r"신고기간(\d{4})년제([12])기\((\d{1,2})월(\d{1,2})일[~∼～](\d{1,2})월(\d{1,2})일\)").unwrap();
     let c = re.captures(&band).ok_or("PDF의 신고기간(시작일·종료일)을 읽지 못했습니다.")?;
     let y = c[1].parse().map_err(|_| "연도 오류")?;
@@ -129,33 +170,32 @@ fn metadata(p: &Page, ls: &[Line<'_>]) -> Result<(String, NaiveDate, NaiveDate, 
         .filter_map(|l| l.span("(법인명)"))
         .map(|v| v.1)
         .fold(h_left.1, f64::max);
-    let ng = region(p, end_label + 0.8, h_right - 3., h.y + 2.5, 6.5);
-    let name = joined(&ng);
-    if name.is_empty() || name.len() > 220 {
-        return Err("PDF 상호(법인명) 값이 없거나 모호합니다.".into());
+    let bounds = p.bounds((end_label + h_right) / 2., h.y + 1.).ok_or("PDF 상호 칸 테두리 누락")?;
+    if bounds.x < end_label || bounds.r > h_right || p.marked(interior(bounds)) {
+        return Err("PDF 상호 칸 전체를 확인할 수 없습니다.".into());
     }
-    // A date range does NOT prove which box was checked.
-    let options = ls
-        .iter()
-        .find(|l| l.text.contains("예정") && l.text.contains("확정") && l.y < at.y)
-        .ok_or("예정·확정 선택칸 누락")?;
-    let check = joined(&region(p, f64::NEG_INFINITY, f64::INFINITY, options.y, 5.));
-    let marked = |k: &str| {
-        ["[V]", "[v]", "[√]", "[✓]", "[✔]", "[∨]", "☑", "■"].iter().any(|m| check.contains(&format!("{m}{k}")))
-    };
-    let kind = match (marked("예정"), marked("확정")) {
+    let mut name = String::new();
+    for line in ls {
+        let g: Vec<_> = line.g.iter().copied().filter(|g| within(g, bounds)).collect();
+        if g.iter().any(|g| !g.readable || g.x < bounds.x || g.end > bounds.r) {
+            return Err("상호 칸 글자를 판독할 수 없습니다.".into());
+        }
+        name.push_str(&joined(&g));
+    }
+    if name.is_empty() || name.len() > 220 {
+        return Err("PDF 상호가 비었거나 모호합니다.".into());
+    }
+    if ls.iter().any(|l| l.y < at.y && l.text.contains("수정"))
+        || checked(p, ls, at.y, "기한후과세표준")?
+        || checked(p, ls, at.y, "영세율등조기환급")?
+    {
+        return Err("수정·기한후·조기환급은 대조 대상이 아닙니다.".into());
+    }
+    let kind = match (checked(p, ls, at.y, "예정")?, checked(p, ls, at.y, "확정")?) {
         (true, false) => "예정",
         (false, true) => "확정",
         _ => return Err("예정·확정 체크 표시를 구분하지 못했습니다.".into()),
     };
-    if ls.iter().filter(|l| l.y < at.y).any(|l| {
-        l.text.contains("수정")
-            || ["기한후과세표준", "영세율등조기환급"]
-                .iter()
-                .any(|k| ["[V]", "[√]", "[✓]", "☑"].iter().any(|m| l.text.contains(&format!("{m}{k}"))))
-    }) {
-        return Err("수정·기한후·조기환급 서식은 이 버전의 대조 대상이 아닙니다.".into());
-    }
     Ok((name, start, end, c[2].parse().unwrap(), kind.into()))
 }
 const LABELS: [&str; 30] = [
@@ -240,8 +280,8 @@ fn parse_body(p: &Page, pages: usize) -> Result<Return, String> {
         }
         prev = y;
         // Never include the rate ('10/100', '0/100', ㉮, …) as a monetary value.
-        let supply = if n == 30 { Err("해당 없음".into()) } else { cell_amount(p, xmax, rate_lo - 0.2, y) };
-        let tax = cell_amount(p, rate_hi + 0.2, f64::INFINITY, y);
+        let supply = if n == 30 { Err("해당 없음".into()) } else { cell_amount(p, sx, y) };
+        let tax = cell_amount(p, tx, y);
         values.insert(n, [supply, tax]);
     }
     let payable: Vec<_> =
@@ -249,7 +289,7 @@ fn parse_body(p: &Page, pages: usize) -> Result<Return, String> {
     let [pay] = payable.as_slice() else {
         return Err("납부(환급)세액 행을 구분할 수 없습니다.".into());
     };
-    values.insert(0, [Err("해당 없음".into()), cell_amount(p, rate_hi + 0.2, f64::INFINITY, pay.y)]);
+    values.insert(0, [Err("해당 없음".into()), cell_amount(p, tx, pay.y)]);
     Ok(Return { name, start, end, half, kind, values, pages })
 }
 pub(super) fn read(bytes: &[u8]) -> Result<Return, String> {
@@ -282,7 +322,37 @@ pub(super) fn read(bytes: &[u8]) -> Result<Return, String> {
                 Err(_) => break,
             }
         }
+        if i == 1 {
+            // Cropping can hide otherwise valid extracted text. Check inherited boxes, not just the page dictionary.
+            let mut page = id;
+            let mut media = None;
+            let mut crop = None;
+            for _ in 0..32 {
+                let dict = d.get_dictionary(page).map_err(|_| "PDF 페이지 오류")?;
+                if dict.get(b"UserUnit").is_ok_and(|v| v.as_float().ok() != Some(1.)) {
+                    return Err("PDF 페이지 단위가 지원되지 않습니다.".into());
+                }
+                if media.is_none() {
+                    media = dict.get(b"MediaBox").ok();
+                }
+                if crop.is_none() {
+                    crop = dict.get(b"CropBox").ok();
+                }
+                let Ok(parent) = dict.get(b"Parent").and_then(Object::as_reference) else {
+                    break;
+                };
+                page = parent;
+            }
+            if let Some(crop) = crop
+                && media != Some(crop)
+            {
+                return Err("잘린 PDF 표시 영역의 원본을 확인하세요.".into());
+            }
+        }
         let mut p = Page::default();
+        if i == 1 {
+            p.paint = Some(Paint::scan(&d, id)?);
+        }
         pdf_extract::output_doc_page(&d, &mut p, i).map_err(|_| "PDF 글자 위치 판독 실패")?;
         if p.chars.is_empty() {
             return Err(format!("{i}쪽에 읽을 수 있는 텍스트가 없습니다. 스캔본은 지원하지 않습니다."));

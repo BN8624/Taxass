@@ -58,6 +58,7 @@ fn parse_period(s: &str) -> Result<Period, String> {
     })
 }
 struct Values<'a> {
+    package: &'a super::package::Preflight,
     actual: &'a Range<Data>,
     forms: &'a Range<String>,
     expected: &'a Range<Data>,
@@ -78,7 +79,9 @@ impl Values<'_> {
         let rule = formula(self.rules, p);
         let input = formula(self.forms, p);
         let at = address(p);
-        let v = if !rule.is_empty() {
+        let v = if self.package.unsuitable.contains(&p) || (input.is_empty() && self.package.present.contains(&p)) {
+            Err(format!("{at}: 지원하지 않는 수식입니다. 저장된 계산값을 사용하지 않았습니다."))
+        } else if !rule.is_empty() {
             if rule == input {
                 eval::eval(rule, &mut |q| self.read(q, depth + 1))
             } else if input.is_empty() && self.optional_prefill.contains(&p) {
@@ -119,6 +122,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Summary, String> {
             remain = remain.checked_sub(n).ok_or("집계표 압축 해제 크기 초과")?;
         }
     }
+    let package = super::package::inspect(&mut archive)?;
     drop(archive);
     let mut book = Xlsx::new(Cursor::new(bytes)).map_err(|_| "Taxass 결과 XLSX를 열 수 없습니다.")?;
     let sheet = book
@@ -172,12 +176,13 @@ pub(super) fn read(bytes: &[u8]) -> Result<Summary, String> {
     let rules = baseline.worksheet_formula("집계표").map_err(|_| "기준 수식 없음")?;
     for (r, c, v) in expected.used_cells() {
         if let Data::String(s) = v
-            && (string(&sheet, (r as u32, c as u32)) != s || !formula(&forms, (r as u32, c as u32)).is_empty())
+            && (string(&sheet, (r as u32, c as u32)) != s || package.present.contains(&(r as u32, c as u32)))
         {
             return Err(format!("{}: 집계표 행·열 표지가 원본과 다릅니다.", address((r as u32, c as u32))));
         }
     }
     let mut engine = Values {
+        package: &package,
         actual: &sheet,
         forms: &forms,
         expected: &expected,

@@ -12,6 +12,7 @@ calamine = { version = "0.39", features = ["dates"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 pdf-extract = "0.12.1"
 regex = "1"
+quick-xml = "0.41"
 rust_decimal = "1"
 rust_xlsxwriter = "0.105"
 serde = { version = "1", features = ["derive"] }

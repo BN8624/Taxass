@@ -2,6 +2,8 @@
 //! All comparisons are read-only. No OCR, AI, network or credential access.
 mod eval;
 mod glyph;
+mod package;
+mod paint;
 mod pdf;
 mod workbook;
 
@@ -148,6 +150,8 @@ pub fn prepare_bytes(xlsx: &[u8], pdf: &[u8]) -> Result<Preview, String> {
     let mut outside = Vec::new();
     for (b, cols) in [
         (2, &both[..]),
+        (5, tax),
+        (6, tax),
         (7, both),
         (8, tax),
         (11, tax),
