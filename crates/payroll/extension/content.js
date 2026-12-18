@@ -269,6 +269,12 @@
   // ---------- 메뉴 옮겨 다니기 ----------
   const isMain = () => document.title.startsWith("메인화면");
   let mainHref = "";
+  // 위하고 메뉴 링크는 href가 javascript:void(0)이다. 그대로 누르면 크롬이 그 주소 실행을 CSP로 막고 확장 오류에
+  // 기록을 남기므로 기본 동작만 막는다. 화면 이동은 위하고의 클릭 처리가 한다(2026-12-18 실제 화면에서 확인).
+  function follow(a) {
+    if ((a.getAttribute("href") || "").startsWith("javascript:")) a.addEventListener("click", (e) => e.preventDefault(), { once: true });
+    a.click();
+  }
   async function menu(group, name) {
     front();
     if (scope && !isMain()) halt(CHANGED);
@@ -277,12 +283,12 @@
     if (!a) {
       const g = [...document.querySelectorAll("a")].find((x) => vis(x) && x.textContent.trim() === group);
       if (!g) throw new Error(`메뉴 묶음을 찾지 못했습니다(${group}).`);
-      g.click();
+      follow(g);
       a = await waitFor(find, 5000);
     }
     if (!a) throw new Error(`메뉴를 찾지 못했습니다(${name}).`);
     const n = apiCount();
-    a.click();
+    follow(a);
     if (!(await waitFor(() => document.title.startsWith(flat(name)), 15000))) throw new Error(`${name} 화면이 열리지 않았습니다.`);
     await settle(n);
   }
