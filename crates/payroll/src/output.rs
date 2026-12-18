@@ -1392,7 +1392,7 @@ pub fn save_review(
     sources: &[Sheet],
     overwrite: bool,
 ) -> Result<(), String> {
-    if ledger.deferred && !ledger.has_prior_december() {
+    if ledger.needs_prior_december() {
         return Err(prior_december_missing(ledger));
     }
     save_inner(path, ledger, Some(original), sources, overwrite)

@@ -276,11 +276,9 @@ impl PayrollTab {
         Ok(())
     }
 
-    fn save(&mut self) -> Result<(), String> {
+    // 검토용 저장이라 미입력 달은 막지 않는다(결과표에 빈칸·안내 시트 '미입력'으로 남는다). 마감(Change::Close)은 따로 엄격하다.
+    fn save_ready(&self) -> Result<(Ledger, Ledger, String), String> {
         let b = self.selected()?;
-        if b.status()[0][1..].contains(&Status::Missing) {
-            return Err("미입력 월이 있습니다. 원천을 추가하거나 빠진 달의 급여 없음을 확인하세요.".into());
-        }
         if b.ledger().exits.iter().any(|e| e.month.is_none()) {
             return Err(
                 "퇴사월 미확정(?) 건이 있습니다. 중도퇴사자 명단과 급여대장을 대조하고 해당 기간을 다시 반영하세요."
@@ -288,7 +286,7 @@ impl PayrollTab {
             );
         }
         let (l, o) = self.outputs()?;
-        if l.deferred && !l.has_prior_december() {
+        if l.needs_prior_december() {
             return Err(payroll::prior_december_missing(&l));
         }
         let filename = format!(
@@ -297,6 +295,12 @@ impl PayrollTab {
             l.year,
             if b.draft().is_some() { "_정정초안" } else { "" }
         );
+        Ok((l, o, filename))
+    }
+
+    fn save(&mut self) -> Result<(), String> {
+        let (l, o, filename) = self.save_ready()?;
+        let b = self.selected()?;
         let Some(mut path) = rfd::FileDialog::new()
             .set_title("결과 엑셀 저장")
             .add_filter("Excel 통합 문서", &["xlsx"])

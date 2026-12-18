@@ -185,3 +185,22 @@ fn monthly_and_save_round_trip() {
     assert_eq!(formula(&sheet(&saved), "D19"), "C19-L19");
     assert_eq!(formula(&sheet(&saved), "C21"), "SUM(C7:C19)");
 }
+
+#[test]
+fn a_review_without_any_payroll_saves_even_for_deferred_pay() {
+    let mut l = sample();
+    l.deferred = true;
+    for m in 0..=12 {
+        l.v[m][3] = None;
+    }
+    assert!(!l.needs_prior_december());
+    let path = std::env::temp_dir().join(format!("taxass-review-nopay-{}.xlsx", std::process::id()));
+    save_review(&path, &l, &l, &[], false).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let guide = preview::part(&saved, "xl/worksheets/guide.xml").unwrap().text();
+    assert!(guide.contains("미입력"), "{guide}");
+    l.v[1][3] = Some(0);
+    assert!(l.needs_prior_december());
+    assert!(save_review(&path, &l, &l, &[], false).is_err());
+}
