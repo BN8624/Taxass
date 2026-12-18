@@ -73,7 +73,8 @@ fn download_checks_annual_type_employer_and_year_before_replacing() {
     assert!(b.ledger().has_daily);
     // 일용직만 받은 경우 급여를 12개월 모두 없음으로 간주하지 않는다.
     assert_eq!(b.status()[0], [Status::Missing; 13]);
-    t.save_ready().expect("일용직만 받은 장부도 검토용 결과는 저장된다");
+    let (_, _, name) = t.save_ready().expect("일용직만 받은 장부도 검토용 결과는 저장된다");
+    assert!(name.ends_with("_원천_2024.xlsx"), "{name}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 #[test]

@@ -290,7 +290,7 @@ impl PayrollTab {
             return Err(payroll::prior_december_missing(&l));
         }
         let filename = format!(
-            "{}_최종결과물_{}{}.xlsx",
+            "{}_원천_{}{}.xlsx",
             paths::file_name_part(&l.employer),
             l.year,
             if b.draft().is_some() { "_정정초안" } else { "" }
