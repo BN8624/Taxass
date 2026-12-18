@@ -49,7 +49,7 @@ fn same_layout_and_cross_company_guard() {
 }
 
 #[test]
-fn changed_salary_and_all_income_types_share_one_block_and_formulas_ignore_red_text() {
+fn changed_salary_and_all_income_types_share_one_block_and_formulas_skip_red_rows() {
     let old = sample();
     let mut cur = old.clone();
     cur.employees.iter_mut().find(|e| e.code == "104").unwrap().name = "H22".into();
@@ -78,11 +78,12 @@ fn changed_salary_and_all_income_types_share_one_block_and_formulas_ignore_red_t
     for c in [3, 5, 6, 8, 14, 18, 22] {
         assert_eq!(p[9][c - 1], (num(cur.v[4][c].unwrap()), true));
         assert_eq!(p[10][c - 1], (shown(old.v[4][c].unwrap()), false));
-        assert_eq!(read(&ws, &format!("{}10", col(c))).attr("t"), Some("inlineStr"));
-        assert!(read(&ws, &format!("{}11", col(c))).attr("t").is_none());
+        let red = read(&ws, &format!("{}10", col(c)));
+        assert!(red.attr("t").is_none(), "빨간 정정값도 숫자");
+        assert_eq!(red.child("v").unwrap().text(), cur.v[4][c].unwrap().to_string());
     }
     assert_eq!(formula(&ws, "E11"), "IF(ISNUMBER(I11),350000-I11,\"\")");
-    assert_eq!(formula(&ws, "C15"), "SUM(C7:C13)");
+    assert_eq!(formula(&ws, "C15"), "SUM(C7:C9,C11:C13)");
     assert_eq!(formula(&ws, "D15"), "C15-L15");
     assert_eq!(formula(&ws, "C24"), "IF(COUNT(C15,C22)=2,SUM(C15,C22),\"\")");
     assert_eq!(p[13][2], ("93,650,000".into(), true));
@@ -130,7 +131,7 @@ fn partial_preview_never_counts_missing_as_zero_and_keeps_prior_separate() {
     assert_eq!(p[11][14], ("99,999,999".into(), true));
     assert_eq!(p[12][14].0, shown(l.v[5][14].unwrap()));
     assert!(ws.descendants("mergeCell").iter().any(|m| m.attr("ref") == Some("M12:M13")));
-    assert_eq!(formula(&ws, "C14"), "IF(COUNT(C8:C13)=5,SUM(C8:C13),\"\")");
+    assert_eq!(formula(&ws, "C14"), "IF(COUNT(C8:C11,C13:C13)=5,SUM(C8:C11,C13:C13),\"\")");
 }
 
 #[test]
@@ -170,11 +171,11 @@ fn retirement_rows_match_people_not_positions_and_show_added_people_in_red() {
     assert_eq!(p[matched + 3][4].0, "1,000,000");
     assert_eq!(formula(&ws, &format!("E{}", matched + 4)), format!("SUM(E{})", matched + 2));
     let removed = p.iter().position(|r| r[2].0 == "가상사").unwrap();
-    assert_eq!(p[removed - 1][4], ("없음".into(), true));
-    assert_eq!(p[removed][4], ("2,000,000".into(), false));
+    assert_eq!(p[removed][4], ("-".into(), true));
+    assert_eq!(p[removed + 1][4], ("2,000,000".into(), false));
     let added = p.iter().position(|r| r[2] == ("추가가상".into(), true)).unwrap();
     assert_eq!(p[added][4], ("10,000".into(), true));
-    assert_eq!(p[added + 1][2].0, "추가");
+    assert_eq!(p[added + 1][2].0, "");
     assert_eq!(p[added + 1][4].0, "");
 }
 
@@ -195,7 +196,7 @@ fn monthly_and_save_round_trip() {
     assert_eq!(p[17][2], ("24,000,000".into(), true));
     assert_eq!(p[18][2].0, shown(old.v[12][3].unwrap()));
     assert_eq!(formula(&sheet(&saved), "D19"), "C19-L19");
-    assert_eq!(formula(&sheet(&saved), "C21"), "SUM(C7:C19)");
+    assert_eq!(formula(&sheet(&saved), "C21"), "SUM(C7:C17,C19:C19)");
 }
 
 #[test]

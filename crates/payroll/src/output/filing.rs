@@ -1,5 +1,5 @@
-//! 같은 양식에서 정정 전후를 대조한다. 표의 숫자와 수식은 당초 신고값이고, 바뀐 칸 위 빨간 윗줄의 정정값은
-//! 숫자처럼 보이는 **텍스트**라서 월별 SUM·COUNT에 들어가지 않는다.
+//! 같은 양식에서 정정 전후를 대조한다. 표의 숫자와 수식은 당초 신고값이고, 바뀐 칸 위 빨간 윗줄의 정정값도
+//! 같은 회계 서식의 숫자다. 계·총계의 SUM·COUNT 범위는 빨간 윗줄을 건너뛰도록 나눈다.
 
 use super::*;
 use std::collections::{BTreeMap, HashSet};
@@ -9,6 +9,8 @@ pub use preview::{Preview, preview};
 
 const RED: &str = "FFB91C1C";
 const RED_TEXT_FMT: usize = 190;
+static RANGE_OR_CELL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(\$?)([A-Z]{1,3})(\$?)(\d+)(?::(\$?)([A-Z]{1,3})(\$?)(\d+))?\b").unwrap());
 
 #[derive(Clone, Hash, Eq, PartialEq)]
 pub(super) enum ExitKey {
@@ -25,14 +27,21 @@ impl ExitKey {
     }
 }
 
+/// 빨간 윗줄의 정정값. 숫자는 아래 당초 숫자와 같은 회계 서식(0은 "-")으로 적고, 글자는 퇴직자 이름뿐이다
+/// (2026-12-18 사용자: "없음"·"추가" 같은 글자를 넣지 않는다).
+enum Red {
+    Number(i64),
+    Name(String),
+}
+
 /// 바뀐 줄 → 양식 열 번호 → 정정값. 월 열 추가와 행 추가를 하기 전의 좌표다.
 #[derive(Default)]
-pub(super) struct Changes(BTreeMap<usize, BTreeMap<usize, String>>);
+pub(super) struct Changes(BTreeMap<usize, BTreeMap<usize, Red>>);
 
 impl Changes {
     fn number(&mut self, r: usize, c: usize, new: Option<i64>, old: Option<i64>) {
         if new != old {
-            self.0.entry(r).or_default().insert(c, old.map(num).unwrap_or_else(|| "없음".into()));
+            self.0.entry(r).or_default().insert(c, Red::Number(old.unwrap_or(0)));
         }
     }
 
@@ -84,9 +93,10 @@ impl Changes {
         let old_names: HashMap<_, _> = original.exits.iter().map(|x| (ExitKey::person(x), &x.name)).collect();
         let names: HashMap<_, _> = ledger.exits.iter().map(|x| (ExitKey::person(x), &x.name)).collect();
         for (&r, key) in &new.exit_keys {
-            if names.get(key) != old_names.get(key) {
-                let label = old_names.get(key).map_or("없음", |x| x.as_str());
-                self.0.entry(r).or_default().insert(3, label.into());
+            if let Some(&name) = old_names.get(key)
+                && names.get(key) != Some(&name)
+            {
+                self.0.entry(r).or_default().insert(3, Red::Name(name.clone()));
             }
             for c in 4..=7 {
                 let name = col(c);
@@ -107,8 +117,7 @@ impl Changes {
             }
             end += 1;
             set_text(grid, &format!("B{end}"), &m.map_or("?".to_string(), |m| m.to_string()));
-            set_text(grid, &format!("C{end}"), "추가");
-            self.0.entry(end).or_default().insert(3, old_names[key].clone());
+            self.0.entry(end).or_default().insert(3, Red::Name(old_names[key].clone()));
             for c in 5..=7 {
                 self.number(end, c, None, old.get(&format!("{}{r}", col(c))));
             }
@@ -141,6 +150,30 @@ impl Changes {
                 })
                 .into_owned()
         };
+        // 빨간 윗줄은 진짜 숫자라서 계·총계 수식의 범위에서 뺀다(범위는 모두 SUM·COUNT 안에 있다).
+        let red_rows: Vec<usize> = shifted.iter().map(|&r| dest(r) - 1).collect();
+        let formula = |s: &str| {
+            RANGE_OR_CELL
+                .replace_all(s, |c: &regex::Captures| {
+                    let Some(end) = c.get(8) else {
+                        return format!("{}{}{}{}", &c[1], &c[2], &c[3], dest(c[4].parse().unwrap()));
+                    };
+                    let (first, last) = (dest(c[4].parse().unwrap()), dest(end.as_str().parse().unwrap()));
+                    let mut pieces = Vec::new();
+                    let mut from = first;
+                    for &skip in red_rows.iter().filter(|&&x| x > first && x < last) {
+                        pieces.push((from, skip - 1));
+                        from = skip + 1;
+                    }
+                    pieces.push((from, last));
+                    pieces
+                        .iter()
+                        .map(|(a, b)| format!("{}{}{}{a}:{}{}{}{b}", &c[1], &c[2], &c[3], &c[5], &c[6], &c[7]))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .into_owned()
+        };
         let (grid_pos, mut grid) = take_child(sheet, "sheetData");
         for row in grid.elements_mut().filter(|e| e.local() == "row") {
             let r = dest(row_no(row) as usize);
@@ -149,9 +182,9 @@ impl Changes {
             for c in row.elements_mut().filter(|e| e.local() == "c") {
                 c.set_attr("r", format!("{}{r}", col_name(col_index(c.attr("r").unwrap()))));
                 if let Some(f) = c.child_mut("f") {
-                    let formula = shift(&f.text());
+                    let text = formula(&f.text());
                     f.remove_nodes();
-                    f.children.push(Node::Text(formula));
+                    f.children.push(Node::Text(text));
                     if let Some(range) = f.attr("ref").map(shift) {
                         f.set_attr("ref", range);
                     }
@@ -169,7 +202,7 @@ impl Changes {
                 m.set_attr("ref", range);
             }
         }
-        let (red, pale, top_styles) = styles_for_review(styles)?;
+        let (red, red_number, pale, top_styles) = styles_for_review(styles)?;
         let mut month_cols = vec!["A".to_string()];
         month_cols.extend(inserted.iter().enumerate().map(|(i, &(first, _))| col(first + i)));
         let mut widths: HashMap<String, f64> = HashMap::new();
@@ -216,13 +249,26 @@ impl Changes {
                     cell(&mut grid, &top).set_attr("s", top_styles[0]);
                 }
             }
-            for (&c, text) in delta {
+            for (&c, value) in delta {
                 let a = final_col(c, inserted);
                 let address = format!("{a}{upper}");
-                set_text(&mut grid, &address, text);
-                cell(&mut grid, &address).set_attr("s", red);
+                let shown = match value {
+                    Red::Number(n) => {
+                        let target = cell(&mut grid, &address);
+                        target.remove_nodes();
+                        target.remove_attr("t");
+                        target.push(Element::new("v").with_text(&n.to_string()));
+                        target.set_attr("s", red_number);
+                        num(*n)
+                    }
+                    Red::Name(name) => {
+                        set_text(&mut grid, &address, name);
+                        cell(&mut grid, &address).set_attr("s", red);
+                        name.clone()
+                    }
+                };
                 let width = widths.entry(a).or_default();
-                *width = width.max(text_width(text) + 2.0);
+                *width = width.max(text_width(&shown) + 2.0);
             }
             if let Some(row) = grid.elements_mut().find(|row| row_no(row) as usize == upper) {
                 row.set_attr("ht", 14);
@@ -254,7 +300,7 @@ fn append(parent: &mut Element, child: Element) -> usize {
     n
 }
 
-type ReviewStyles = (usize, Vec<usize>, Vec<usize>);
+type ReviewStyles = (usize, usize, Vec<usize>, Vec<usize>);
 
 fn styles_for_review(styles: &mut Element) -> Result<ReviewStyles, String> {
     let fonts = styles.child_mut("fonts").ok_or("양식에 글꼴 정보가 없습니다.")?;
@@ -316,7 +362,22 @@ fn styles_for_review(styles: &mut Element) -> Result<ReviewStyles, String> {
             .with_attr("applyAlignment", 1)
             .with_child(Element::new("alignment").with_attr("horizontal", "right").with_attr("vertical", "center")),
     );
-    Ok((red, pale, top))
+    let red_number = append(
+        xfs,
+        Element::new("xf")
+            .with_attr("fontId", red_font)
+            .with_attr("fillId", fill)
+            .with_attr("borderId", border)
+            .with_attr("applyBorder", 1)
+            .with_attr("xfId", 0)
+            .with_attr("numFmtId", ACCOUNTING_FORMAT)
+            .with_attr("applyNumberFormat", 1)
+            .with_attr("applyFont", 1)
+            .with_attr("applyFill", 1)
+            .with_attr("applyAlignment", 1)
+            .with_child(Element::new("alignment").with_attr("vertical", "center")),
+    );
+    Ok((red, red_number, pale, top))
 }
 
 /// 안내의 셀 주소와 '7~12행' 등도 실제 결과 시트 행 번호로 바꾼다.
@@ -360,7 +421,7 @@ fn update_guide(guide: &mut Element, dest: impl Fn(usize) -> usize) {
     grid.push(Element::new("row").with_attr("r", r).with_child(text_cell("A", r, "정정 표시")).with_child(text_cell(
         "B",
         r,
-        "검은 숫자는 당초 신고값이고, 바뀐 칸만 바로 위 빨간 윗줄에 정정값을 적었습니다. 윗줄은 집계에 들어가지 않습니다.",
+        "검은 숫자는 당초 신고값이고, 바뀐 칸만 바로 위 빨간 윗줄에 정정값을 적었습니다. 계·총계 수식은 빨간 윗줄을 빼고 더합니다.",
     )));
 }
 
