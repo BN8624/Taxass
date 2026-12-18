@@ -126,6 +126,24 @@ fn partial_download_applies_what_arrived_and_retries_only_the_rest() {
     assert_eq!(t.selected().unwrap().status()[0][1], Status::Data);
 }
 #[test]
+fn retry_skips_what_was_confirmed_empty_after_the_download() {
+    let mut t = tab();
+    t.period = Period::First;
+    let kinds = ["monthly", "exits", "business", "retirement"];
+    receive(&mut t, &kinds, vec![sal(2)], &["사업소득", "중도퇴사자"], &[3, 4, 5, 6], &[]);
+    let r = t.retry.clone().unwrap();
+    assert_eq!(r.kinds, ["monthly", "business", "exits", "retirement"]);
+    for k in [4, 5] {
+        t.change(Change::Import(Period::First, Batch { empty_types: &[k], ..Default::default() })).unwrap();
+    }
+    let left = r.left(t.selected().unwrap()).unwrap();
+    assert_eq!(left.kinds, ["monthly", "business"]);
+    assert_eq!(left.months, [1]);
+    t.change(Change::Import(Period::First, Batch { empty_pay: &[1], ..Default::default() })).unwrap();
+    t.change(Change::Import(Period::First, Batch { empty_types: &[2], ..Default::default() })).unwrap();
+    assert_eq!(r.left(t.selected().unwrap()), None);
+}
+#[test]
 fn nothing_received_keeps_the_book_and_offers_retry() {
     let mut t = tab();
     t.period = Period::First;

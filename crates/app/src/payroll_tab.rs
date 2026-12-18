@@ -75,6 +75,26 @@ struct Retry {
 }
 
 impl Retry {
+    // 받은 뒤 사용자가 "자료 없음 확인"이나 "급여 없음"으로 채운 것은 다시 받지 않는다.
+    fn left(&self, b: &Book) -> Option<Retry> {
+        if b.office().code != self.code || b.ledger().year != self.year {
+            return None;
+        }
+        let months: Vec<u32> =
+            self.months.iter().copied().filter(|m| b.status()[0][*m as usize] == Status::Missing).collect();
+        let kinds: Vec<&'static str> = self
+            .kinds
+            .iter()
+            .copied()
+            .filter(|k| match KEYS.iter().position(|x| x == k) {
+                Some(0) => !months.is_empty(),
+                Some(i) => b.unfilled(self.period, i),
+                None => false,
+            })
+            .collect();
+        (!kinds.is_empty()).then(|| Retry { kinds, months, ..self.clone() })
+    }
+
     fn describe(&self) -> String {
         let mut parts = vec![];
         if !self.months.is_empty() {
@@ -670,11 +690,7 @@ impl PayrollTab {
                 self.start_fetch();
             }
         });
-        if let Some(r) = self
-            .retry
-            .clone()
-            .filter(|r| self.book.as_ref().is_some_and(|b| b.office().code == r.code && b.ledger().year == r.year))
-        {
+        if let Some(r) = self.retry.as_ref().zip(self.book.as_ref()).and_then(|(r, b)| r.left(b)) {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(style::ERROR, format!("받지 못한 자료: {}", r.describe()));
                 if ui.add_enabled(self.queued.is_empty(), egui::Button::new("다시 받기")).clicked() {
