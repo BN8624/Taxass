@@ -116,7 +116,16 @@ impl Changes {
                 set_text(grid, &format!("B{header}"), "퇴직소득");
             }
             end += 1;
-            set_text(grid, &format!("B{end}"), &m.map_or("?".to_string(), |m| m.to_string()));
+            // 퇴사월은 당초 명단처럼 숫자로 적어야 같은 자리(오른쪽)에 선다.
+            match m {
+                Some(m) => {
+                    let month = cell(grid, &format!("B{end}"));
+                    month.remove_nodes();
+                    month.remove_attr("t");
+                    month.push(Element::new("v").with_text(&m.to_string()));
+                }
+                None => set_text(grid, &format!("B{end}"), "?"),
+            }
             self.0.entry(end).or_default().insert(3, Red::Name(old_names[key].clone()));
             for c in 5..=7 {
                 self.number(end, c, None, old.get(&format!("{}{r}", col(c))));
@@ -230,7 +239,9 @@ impl Changes {
                 24 + inserted.len()
             };
             // 같은 달/계의 두 줄만 한 색으로 묶고 월 표시는 한 번만 한다.
-            for i in 1..=last {
+            // 퇴직소득 줄은 B열부터 칠한다. A열은 쪽마다 되풀이하는 열이라 칠하면 빈 쪽(2쪽 열 범위)이 하나 더 인쇄된다.
+            let first = if r > layout.row(27) { 2 } else { 1 };
+            for i in first..=last {
                 let a = col(i);
                 let top = format!("{a}{upper}");
                 let bottom = format!("{a}{lower}");

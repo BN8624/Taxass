@@ -730,7 +730,7 @@ fn print_setup(
     sheet_index: usize,
     sheet_name: &str,
     repeat_first: bool,
-) -> Option<Element> {
+) -> Vec<Element> {
     let text_at = |row: &Element, a: &str| {
         row.elements()
             .find(|c| {
@@ -802,7 +802,7 @@ fn print_setup(
             pr.push(Element::new("pageSetUpPr"));
         }
         pr.child_mut("pageSetUpPr").expect("pageSetUpPr").set_attr("fitToPage", 1);
-        return None;
+        return vec![];
     }
 
     // 페이지마다 들어갈 너비: 1쪽은 A~L, 2쪽은 반복하는 A열 + M~X
@@ -830,21 +830,30 @@ fn print_setup(
                     .unwrap_or(default_height)
             };
             let split = exit_header.map_or(last + 1, |h| h + 1 - EXITS_GAP);
-            ((1..split).map(ht).sum::<f64>(), (split..=last).map(ht).sum::<f64>())
+            // 엑셀은 줄마다 높이를 인쇄 화소에 맞춰 올려 잡는다. 정정 초안(빨간 윗줄로 줄이 많음)에서 69%로 계산한
+            // 1쪽이 넘친 것을 보고(2026-12-18) 줄마다 0.6pt를 더 잡는다.
+            let pages = |r: std::ops::Range<usize>| r.map(|n| ht(n) + 0.6).sum::<f64>();
+            (pages(1..split), pages(split..last + 1))
         })
         .unwrap_or((0.0, 0.0));
-    // 6행~총계를 높인 만큼 위아래 여백을 줄여 1쪽 배율(급여 표 폭으로 정해지는 69%)을 지킨다.
-    if let Some(m) = ws.child_mut("pageMargins") {
-        m.set_attr("top", "0.6");
-        m.set_attr("bottom", "0.6");
-    }
     let margin = |name: &str, default: f64| {
         ws.child("pageMargins").and_then(|m| m.attr(name)).and_then(|v| v.parse::<f64>().ok()).unwrap_or(default)
     };
     // A4 가로 841.9pt × 595.3pt에서 여백(인치)을 뺀 인쇄 영역
     let page_width = 841.9 - (margin("left", 0.7) + margin("right", 0.7)) * 72.0;
-    let page_height = 595.3 - (margin("top", 0.75) + margin("bottom", 0.75)) * 72.0;
-    let fit = (page_width / page1.max(page2)).min(page_height / top.max(bottom).max(1.0));
+    let width_fit = page_width / page1.max(page2);
+    // 배율은 급여 표 폭(69%)으로 정하고, 6행~총계를 높인 만큼과 정정 초안의 빨간 윗줄만큼은 위아래 여백을
+    // 0.6인치에서 0.4인치까지 줄여 담는다. 그래도 넘치면 배율을 낮춘다.
+    let tallest = top.max(bottom).max(1.0);
+    let wanted = (width_fit * 100.0).floor() / 100.0;
+    let vertical = ((595.3 - tallest * wanted) / 2.0 / 72.0).clamp(0.4, 0.6);
+    let vertical = (vertical * 100.0).floor() / 100.0;
+    if let Some(m) = ws.child_mut("pageMargins") {
+        m.set_attr("top", vertical);
+        m.set_attr("bottom", vertical);
+    }
+    let page_height = 595.3 - vertical * 2.0 * 72.0;
+    let fit = width_fit.min(page_height / tallest);
     // 글꼴 렌더링 차이를 생각해 1%를 덜 잡는다.
     let scale = ((fit * 100.0).floor() as i64 - 1).clamp(10, 100);
 
@@ -873,18 +882,49 @@ fn print_setup(
         ws.children.insert(after, Node::Element(breaks));
     }
     if !two_pages {
-        return None;
+        return vec![];
     }
     let breaks = Element::new("colBreaks").with_attr("count", 1).with_attr("manualBreakCount", 1).with_child(
         Element::new("brk").with_attr("id", OTHER_INCOME_FIRST_COL - 1).with_attr("max", 1048575).with_attr("man", 1),
     );
     ws.children.insert(after + 1, Node::Element(breaks));
-    repeat_first.then(|| {
-        Element::new("definedName")
-            .with_attr("name", "_xlnm.Print_Titles")
-            .with_attr("localSheetId", sheet_index)
-            .with_text(&format!("'{sheet_name}'!$A:$A"))
-    })
+    let mut names = Vec::new();
+    // 퇴직소득 쪽은 급여 열(A~G)만 쓰는데, 인쇄 범위를 하나로 두면 그 아래 2쪽 열 범위가 빈 쪽으로 한 장 더
+    // 나온다(2026-12-18 엑셀로 확인). 표와 퇴직소득을 따로 인쇄 범위로 둔다.
+    if let (Some(header), Some(d)) = (exit_header, ws.child("sheetData")) {
+        let split = header + 1 - EXITS_GAP;
+        let rows: Vec<&Element> = d.children_named("row").collect();
+        let last_of = |from: usize, to: usize| {
+            rows.iter()
+                .filter(|r| (from..=to).contains(&(row_no(r) as usize)))
+                .flat_map(|r| r.children_named("c"))
+                .filter_map(|c| c.attr("r").map(col_index))
+                .max()
+                .unwrap_or(1)
+        };
+        let last = rows.iter().map(|r| row_no(r) as usize).max().unwrap_or(split);
+        // 퇴직소득 쪽도 1쪽(급여)과 같은 열 폭으로 잡아 가운데 맞춤이어도 1쪽과 같은 자리에 인쇄되게 한다.
+        let first_page = (OTHER_INCOME_FIRST_COL as u32 - 1).max(last_of(split, last));
+        let (table, exits) = (col_name(last_of(1, split - 1)), col_name(first_page));
+        names.push(
+            Element::new("definedName")
+                .with_attr("name", "_xlnm.Print_Area")
+                .with_attr("localSheetId", sheet_index)
+                .with_text(&format!(
+                    "'{sheet_name}'!$A$1:${table}${},'{sheet_name}'!$A${split}:${exits}${last}",
+                    split - 1
+                )),
+        );
+    }
+    if repeat_first {
+        names.push(
+            Element::new("definedName")
+                .with_attr("name", "_xlnm.Print_Titles")
+                .with_attr("localSheetId", sheet_index)
+                .with_text(&format!("'{sheet_name}'!$A:$A")),
+        );
+    }
+    names
 }
 
 static RE_CELL_REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\$?)([A-Z]{1,3})(\$?)(\d+)\b").unwrap());
@@ -1406,9 +1446,14 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
     sheets.child_mut("sheet").expect("시트").set_attr("name", name);
     let shared: Vec<String> =
         part("xl/sharedStrings.xml")?.children_named("si").map(|si| si.text().trim().to_string()).collect();
-    if let Some(titles) = print_setup(&mut sheet, &shared, 0, name, repeat_first) {
+    let names = print_setup(&mut sheet, &shared, 0, name, repeat_first);
+    if !names.is_empty() {
         let p = wb.position("sheets").ok_or("양식 통합 문서에 시트 목록이 없습니다.")? + 1;
-        wb.children.insert(p, Node::Element(Element::new("definedNames").with_child(titles)));
+        let mut defined = Element::new("definedNames");
+        for n in names {
+            defined.push(n);
+        }
+        wb.children.insert(p, Node::Element(defined));
     }
 
     let r_prefix = wb
