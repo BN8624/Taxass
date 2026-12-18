@@ -4,12 +4,19 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    paths-ignore: ["docs/**", "**/*.md"]
   pull_request:
+    paths-ignore: ["docs/**", "**/*.md"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "릴리스 태그(예: v0.1.0-beta.1). 하이픈이 붙으면 시험판으로 올린다."
-        required: true
+        description: "릴리스 태그(예: v0.1.0-beta.1). 비우면 exe만 만들고 릴리스는 하지 않는다. 하이픈이 붙으면 시험판으로 올린다."
+        required: false
+        default: ""
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -48,13 +55,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
-      - run: cargo build --release -p taxass
+      - name: 릴리스용 exe 빌드
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        run: cargo build --release -p taxass
       - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         with:
           name: Taxass-windows
           path: target/release/Taxass.exe
-      - name: 태그 또는 수동 실행이면 릴리스에 exe 첨부
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+      - name: 태그 또는 태그를 적은 수동 실행이면 릴리스에 exe 첨부
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
