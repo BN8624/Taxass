@@ -251,4 +251,17 @@ fn income_confirmed_empty_stays_out_of_the_result() {
     assert_eq!(p[0].len(), all[0].len() - 4);
     let text: Vec<&str> = p.iter().flatten().map(|(t, _)| t.as_str()).collect();
     assert!(!text.contains(&"일용직") && text.contains(&"기타소득"));
+    let centered = |l: &Ledger| {
+        let ws = preview::part(&review_bytes(l, l).unwrap(), "xl/worksheets/sheet1.xml").unwrap();
+        assert!(ws.child("colBreaks").is_some());
+        ws.child("printOptions").and_then(|p| p.attr("horizontalCentered")) == Some("1")
+    };
+    assert!(centered(&full));
+    for m in 0..=12 {
+        for c in 21..25 {
+            l.v[m][c] = Some(0);
+        }
+    }
+    l.other_records = 0;
+    assert!(!centered(&l), "사업소득만 남은 두 번째 쪽은 왼쪽에 붙인다");
 }

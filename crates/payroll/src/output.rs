@@ -791,12 +791,17 @@ fn print_setup(ws: &mut Element, sheet_index: usize, sheet_name: &str, repeat_fi
     let breaks = Element::new("colBreaks").with_attr("count", 1).with_attr("manualBreakCount", 1).with_child(
         Element::new("brk").with_attr("id", OTHER_INCOME_FIRST_COL - 1).with_attr("max", 1048575).with_attr("man", 1),
     );
-    // 배율을 넉넉히 잡아 남는 폭은 가운데 맞춤으로 양쪽에 나눈다.
-    if ws.child("printOptions").is_none() {
-        let p = ws.position("pageMargins").expect("양식에 여백 설정이 없습니다");
-        ws.children.insert(p, Node::Element(Element::new("printOptions")));
+    // 배율을 넉넉히 잡아 남는 폭은 가운데 맞춤으로 양쪽에 나눈다. 묶음이 숨어 두 번째 쪽이 훨씬 좁으면
+    // 가운데에 떠 보이므로(2026-12-18 사용자) 두 쪽 모두 왼쪽에 붙인다. 한 쪽으로 합치면 배율이 너무 작아진다.
+    if page2 >= page1 * 0.8 {
+        if ws.child("printOptions").is_none() {
+            let p = ws.position("pageMargins").expect("양식에 여백 설정이 없습니다");
+            ws.children.insert(p, Node::Element(Element::new("printOptions")));
+        }
+        ws.child_mut("printOptions").expect("printOptions").set_attr("horizontalCentered", 1);
+    } else if let Some(p) = ws.child_mut("printOptions") {
+        p.remove_attr("horizontalCentered");
     }
-    ws.child_mut("printOptions").expect("printOptions").set_attr("horizontalCentered", 1);
     let after = ws.position("headerFooter").or_else(|| ws.position("pageSetup")).expect("pageSetup");
     ws.children.insert(after + 1, Node::Element(breaks));
     repeat_first.then(|| {
