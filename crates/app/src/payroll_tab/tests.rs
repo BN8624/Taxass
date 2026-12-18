@@ -377,3 +377,17 @@ fn db_view_is_locked_and_deleting_the_open_book_closes_it() {
     assert!(!t.db_unlocked);
     assert_eq!(local_time("not a time"), "not a time");
 }
+#[test]
+fn print_copy_is_the_saved_result_in_its_own_folder() {
+    let mut t = tab();
+    let s = Sheet::read(&sal(1)).unwrap();
+    t.change(Change::Import(Period::All, Batch { files: &[s], ..Default::default() })).unwrap();
+    let dir = std::env::temp_dir().join(format!("taxass-print-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let first = t.print_copy(&dir).unwrap();
+    let second = t.print_copy(&dir).unwrap();
+    assert!(second.file_name().unwrap().to_string_lossy().contains("_원천_2024_"), "{second:?}");
+    assert!(!first.exists() || first == second, "이전 사본은 지운다");
+    assert!(std::fs::metadata(&second).unwrap().len() > 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

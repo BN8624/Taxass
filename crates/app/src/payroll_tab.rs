@@ -199,6 +199,36 @@ fn confirm(title: &str, text: impl Into<String>) -> bool {
         == rfd::MessageDialogResult::Yes
 }
 
+#[cfg(test)]
+fn shell_print(_: &std::path::Path) -> Result<(), String> {
+    Ok(())
+}
+
+// 탐색기의 '인쇄'와 같다: 엑셀이 기본 프린터로 찍고 닫는다.
+#[cfg(all(windows, not(test)))]
+fn shell_print(path: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let verb = wide("print".as_ref());
+    let file = wide(path.as_os_str());
+    // SAFETY: 두 문자열은 0으로 끝나고 호출 동안 살아 있다.
+    let result = unsafe {
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_HIDE)
+    };
+    if result as usize > 32 {
+        Ok(())
+    } else {
+        Err("인쇄를 보내지 못했습니다. 엑셀이 설치돼 있는지 확인하세요.".into())
+    }
+}
+
+#[cfg(all(not(windows), not(test)))]
+fn shell_print(_: &std::path::Path) -> Result<(), String> {
+    Err("인쇄는 윈도우에서만 됩니다.".into())
+}
+
 fn confirm_reopen(company: &str, year: i32, p: Period) -> bool {
     confirm(
         "마감 해제",
@@ -344,6 +374,36 @@ impl PayrollTab {
         Ok(())
     }
 
+    // 저장과 같은 결과를 임시 폴더에 만들어 기본 프린터로 바로 보낸다. 결과에 사무실 프린터(코니카)의
+    // 트레이1 설정이 들어 있어 기본 프린터가 그 프린터면 트레이1에서 나온다.
+    fn print(&mut self) -> Result<(), String> {
+        let dir = std::env::temp_dir().join("Taxass 인쇄");
+        let path = self.print_copy(&dir)?;
+        if !confirm("결과 인쇄", format!("{}을(를) 기본 프린터로 인쇄할까요?", self.company)) {
+            let _ = std::fs::remove_file(&path);
+            return Ok(());
+        }
+        shell_print(&path)?;
+        self.status = "인쇄를 보냈습니다. 엑셀이 잠깐 열렸다 닫힐 수 있습니다.".into();
+        Ok(())
+    }
+
+    // 인쇄용 사본. 이전 사본은 지우되, 아직 인쇄 중이라 잠긴 것은 남겨 둔다.
+    fn print_copy(&self, dir: &std::path::Path) -> Result<PathBuf, String> {
+        let (l, o, filename) = self.save_ready()?;
+        let sources = self.selected()?.sources();
+        std::fs::create_dir_all(dir).map_err(|e| format!("인쇄 파일을 만들 수 없습니다: {e}"))?;
+        if let Ok(old) = std::fs::read_dir(dir) {
+            for e in old.flatten() {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let path = dir.join(format!("{}_{stamp}.xlsx", filename.trim_end_matches(".xlsx")));
+        save_review(&path, &l, &o, &sources, false)?;
+        Ok(path)
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         if let Err(e) = self.init_db() {
             ui.colored_label(style::ERROR, e);
@@ -396,7 +456,7 @@ impl PayrollTab {
                     ui.colored_label(style::ERROR, format!("{} 정정 초안", p.label()));
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                 if ui
                     .add_enabled(
                         self.book.is_some() && !busy,
@@ -405,6 +465,10 @@ impl PayrollTab {
                     .clicked()
                 {
                     let r = self.save();
+                    self.notify(r);
+                }
+                if ui.add_enabled(self.book.is_some() && !busy, egui::Button::new("결과 인쇄")).clicked() {
+                    let r = self.print();
                     self.notify(r);
                 }
             });
