@@ -106,10 +106,27 @@ fn negative_refund_and_changed_green_input() {
     assert_eq!(r(&t.rows, "(24)").difference(), Some(53800));
 }
 #[test]
-fn same_name_different_business_number_is_only_for_human_confirmation() {
-    let p = overlay("413 674 Tm", |s| s.replace("<30>", "<39>"));
-    let pre = prepare_bytes(X, &p).unwrap();
-    assert_eq!((&*pre.identity.return_name, &*pre.identity.business_number), ("가상상사", "900-00-00000"));
+fn unreadable_or_absent_registration_number_does_not_block_a_matching_pair() {
+    // Remove all ten synthetic taxpayer-ID glyphs while preserving the printed blank form.
+    let missing = pdf(|d, id| {
+        let mut changed = 0;
+        for oid in d.get_page_contents(id) {
+            let stream = d.get_object_mut(oid).unwrap().as_stream_mut().unwrap();
+            let bytes = stream.decompressed_content().unwrap_or_else(|_| stream.content.clone());
+            let content = String::from_utf8_lossy(&bytes);
+            if content.contains("674 Tm") && content.contains("/helv 7.5 Tf [<30>]") {
+                stream.set_plain_content(Vec::new());
+                changed += 1;
+            }
+        }
+        assert_eq!(changed, 10);
+    });
+    let unreadable = overlay("413 674 Tm", |s| s.replace("<30>", "<2a>"));
+    for bytes in [missing, unreadable] {
+        let result = prepare_bytes(X, &bytes).unwrap().confirm();
+        assert_eq!(result.identity.return_name, "가상상사");
+        assert_eq!(r(&result.rows, "(30)").difference(), Some(0));
+    }
 }
 #[test]
 fn wrong_period_unchecked_kind_and_rotation_are_blocked() {

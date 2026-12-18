@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 pub(super) struct Return {
     pub name: String,
-    pub number: String,
     pub start: NaiveDate,
     pub end: NaiveDate,
     pub half: u8,
@@ -100,7 +99,7 @@ fn cell_amount(p: &Page, left: f64, right: f64, y: f64) -> Result<i64, String> {
 fn compact(s: &str) -> String {
     s.replace(['ㆍ', '·', '･', '.', ' ', '’'], "")
 }
-fn metadata(p: &Page, ls: &[Line<'_>]) -> Result<(String, String, NaiveDate, NaiveDate, u8, String), String> {
+fn metadata(p: &Page, ls: &[Line<'_>]) -> Result<(String, NaiveDate, NaiveDate, u8, String), String> {
     let at = ls.iter().find(|l| l.text.contains("신고기간")).ok_or("PDF 신고기간 누락")?;
     let band = joined(&region(p, f64::NEG_INFINITY, f64::INFINITY, at.y, 3.5));
     let re = Regex::new(r"신고기간(\d{4})년제([12])기\((\d{1,2})월(\d{1,2})일[~∼～](\d{1,2})월(\d{1,2})일\)").unwrap();
@@ -135,18 +134,6 @@ fn metadata(p: &Page, ls: &[Line<'_>]) -> Result<(String, String, NaiveDate, Nai
     if name.is_empty() || name.len() > 220 {
         return Err("PDF 상호(법인명) 값이 없거나 모호합니다.".into());
     }
-    let reg = ls
-        .iter()
-        .filter(|l| (l.y - h.y).abs() < 15.)
-        .find(|l| l.text.contains("사업자등록번호"))
-        .ok_or("PDF 사업자등록번호 칸 누락")?;
-    let r = reg.span("사업자등록번호").unwrap();
-    let raw = joined(&region(p, r.1 + 0.5, f64::INFINITY, reg.y, 4.8));
-    let digits = raw.replace('-', "");
-    if digits.len() != 10 || !digits.bytes().all(|x| x.is_ascii_digit()) {
-        return Err("PDF 사업자등록번호 10자리를 읽지 못했습니다.".into());
-    }
-    let number = format!("{}-{}-{}", &digits[..3], &digits[3..5], &digits[5..]);
     // A date range does NOT prove which box was checked.
     let options = ls
         .iter()
@@ -169,7 +156,7 @@ fn metadata(p: &Page, ls: &[Line<'_>]) -> Result<(String, String, NaiveDate, Nai
     }) {
         return Err("수정·기한후·조기환급 서식은 이 버전의 대조 대상이 아닙니다.".into());
     }
-    Ok((name, number, start, end, c[2].parse().unwrap(), kind.into()))
+    Ok((name, start, end, c[2].parse().unwrap(), kind.into()))
 }
 const LABELS: [&str; 30] = [
     "세금계산서발급분",
@@ -210,7 +197,7 @@ fn parse_body(p: &Page, pages: usize) -> Result<Return, String> {
     {
         return Err("지원 서식: 2026. 3. 20. 개정 일반과세자 별지 제21호 본지 1쪽.".into());
     }
-    let (name, number, start, end, half, kind) = metadata(p, &ls)?;
+    let (name, start, end, half, kind) = metadata(p, &ls)?;
     let h = ls
         .iter()
         .find(|l| ["구분", "금액", "세율", "세액"].iter().all(|s| l.text.contains(s)))
@@ -263,7 +250,7 @@ fn parse_body(p: &Page, pages: usize) -> Result<Return, String> {
         return Err("납부(환급)세액 행을 구분할 수 없습니다.".into());
     };
     values.insert(0, [Err("해당 없음".into()), cell_amount(p, rate_hi + 0.2, f64::INFINITY, pay.y)]);
-    Ok(Return { name, number, start, end, half, kind, values, pages })
+    Ok(Return { name, start, end, half, kind, values, pages })
 }
 pub(super) fn read(bytes: &[u8]) -> Result<Return, String> {
     let d = Document::load_mem(bytes).map_err(|_| "PDF를 열 수 없습니다(손상·암호 여부 확인).")?;

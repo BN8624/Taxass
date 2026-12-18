@@ -16,7 +16,7 @@ fn shipped_worker_accepts_real_files_and_rejects_wrong_company() {
         let preview: Result<Preview, String> = serde_json::from_slice(&out.stdout).unwrap();
         if ok {
             let stage = preview.unwrap();
-            assert_eq!(stage.identity.business_number, "000-00-00000");
+            assert_eq!(stage.identity.return_name, "가상상사");
             let result = stage.confirm();
             assert_eq!(result.rows.iter().find(|r| r.item.starts_with("(30)")).unwrap().difference(), Some(-1));
         } else {

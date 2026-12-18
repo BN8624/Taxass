@@ -8,7 +8,6 @@ fn row<'a>(rows: &'a [Row], name: &str) -> &'a Row {
 #[test]
 fn same_name_only_then_exact_comparison() {
     let pending = prepare_bytes(XLSX, PDF).unwrap();
-    assert_eq!(pending.identity.business_number, "000-00-00000");
     assert_eq!(pending.identity.return_name, "가상상사");
     assert_eq!(pending.identity.period, "2026년 1기 예정");
     let r = pending.confirm();

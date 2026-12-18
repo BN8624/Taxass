@@ -118,13 +118,9 @@ impl Dialog {
                 if let State::Error(e) = &self.state {
                     ui.colored_label(crate::style::ERROR, e);
                 }
-                if pick(ui, "결과 엑셀 선택", &["xlsx", "xlsm"], &mut self.xlsx)
-                    | pick(ui, "신고서 PDF 선택", &["pdf"], &mut self.pdf)
-                {
-                    self.state = State::Pick;
-                }
-                let ready = self.xlsx.is_some() && self.pdf.is_some();
-                if ui.add_enabled(ready, egui::Button::new("신고서 정보 확인")).clicked()
+                let changed_xlsx = pick(ui, "결과 엑셀 선택", &["xlsx", "xlsm"], &mut self.xlsx);
+                let changed_pdf = pick(ui, "신고서 PDF 선택", &["pdf"], &mut self.pdf);
+                if (changed_xlsx || changed_pdf)
                     && let (Some(x), Some(p)) = (self.xlsx.clone(), self.pdf.clone())
                 {
                     let (tx, rx) = mpsc::channel();
@@ -142,27 +138,21 @@ impl Dialog {
             }
             State::Check(pre) => {
                 let id = &pre.identity;
-                ui.strong("사업장 이름 일치 · 같은 사업자라는 자동 확인은 아닙니다.");
-                ui.label(format!(
-                    "집계표: {} / {} / 저장 당시 검산 {}",
-                    id.workbook_name, id.period, id.workbook_validation
-                ));
-                ui.label(format!("신고서: {} / 사업자등록번호 {}", id.return_name, id.business_number));
-                ui.label(format!("신고기간: {} · {} · PDF {}쪽 중 본지 1쪽만 대조", id.dates, id.kind, id.pages));
-                ui.label("집계표에는 등록번호·정기/수정 구분이 없습니다. 위 정보가 검토할 정기 신고서와 같은지 확인하세요. 수정신고서는 지원하지 않습니다.");
-                if ui.button("이 사업자의 정기 신고서임을 확인하고 금액 대조").clicked()
+                ui.strong("사업장명과 신고기간이 일치합니다. 이 신고서로 대조할까요?");
+                ui.label(format!("{} · {} · {}", id.return_name, id.dates, id.kind));
+                if ui.button("이 신고서로 대조").clicked()
                     && let State::Check(p) = std::mem::replace(&mut self.state, State::Pick)
                 {
                     self.state = State::Done(p.confirm());
                 }
                 if ui.button("파일 다시 선택").clicked() {
-                    self.state = State::Pick;
+                    self.start();
                 }
             }
             State::Done(report) => {
                 show_report(ui, report);
                 if ui.button("파일 다시 선택").clicked() {
-                    self.state = State::Pick;
+                    self.start();
                 }
             }
         }
@@ -186,7 +176,7 @@ fn pick(ui: &mut egui::Ui, label: &str, exts: &[&str], file: &mut Option<PathBuf
 
 fn show_report(ui: &mut egui::Ui, report: &Report) {
     let id = &report.identity;
-    ui.strong(format!("{} ({}) · {} · 담당자 확인", id.return_name, id.business_number, id.period));
+    ui.strong(format!("{} · {}", id.return_name, id.period));
     if id.workbook_validation != "완료" {
         ui.colored_label(
             crate::style::ERROR,
@@ -276,9 +266,10 @@ mod tests {
         let mut view = Dialog { state: State::Check(p), open: true, ..Default::default() };
         let ctx = egui::Context::default();
         let labels = paint(&mut view, &ctx, vec![]);
-        assert!(labels.iter().any(|(s, _)| s.contains("000-00-00000")));
+        assert!(labels.iter().any(|(s, _)| s.contains("가상상사") && s.contains("2026-01-01")));
+        assert!(!labels.iter().any(|(s, _)| s.contains("000-00-00000") || s.contains("사업자등록번호")));
         assert!(!labels.iter().any(|(s, _)| s == "차이(원)"));
-        let pos = labels.iter().find(|(s, _)| s.starts_with("이 사업자의 정기")).unwrap().1;
+        let pos = labels.iter().find(|(s, _)| s == "이 신고서로 대조").unwrap().1;
         let click = |pressed| Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
