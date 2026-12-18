@@ -243,13 +243,8 @@ mod tests {
             let review = read(&crate::workbook_bytes(&actual).unwrap()).unwrap();
             assert_eq!(review.name, c.name);
             for (label, key) in [("일반", "general"), ("세금계산서", "sales_invoice")] {
-                for col in 0..2 {
-                    assert_eq!(
-                        review.amounts[label][col],
-                        Ok(actual.summary_value(key, col == 1)),
-                        "{} / {label}",
-                        c.industry
-                    );
+                for (col, value) in review.amounts[label].iter().enumerate() {
+                    assert_eq!(value, &Ok(actual.summary_value(key, col == 1)), "{} / {label}", c.industry);
                 }
             }
             checked.insert(c.industry);
