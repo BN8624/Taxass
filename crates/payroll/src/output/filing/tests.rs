@@ -396,3 +396,68 @@ fn changed_headcounts_and_taxes_are_marked_red_like_amounts() {
         assert!(p[13][c - 1].1, "{}열 상반기 계", col(c));
     }
 }
+
+/// 모든 항목을 한 번에 바꾼 정정 견본(가상 업체). 바뀐 칸마다 빨간 윗줄이 붙는지 본다.
+/// TAXASS_CORRECTION_SAMPLE에 경로를 주면 그 견본을 엑셀 파일로 남긴다(사용자가 눈으로 보고 인쇄해 보는 용도).
+#[test]
+fn every_kind_of_correction_gets_a_red_line() {
+    let mut old = sample();
+    for (code, name, month, amount) in [("102", "가상이", 5, 1_000_000), ("104", "가상사", 12, 2_000_000)] {
+        old.exits.push(Exit {
+            code: code.into(),
+            employee: Some(code.into()),
+            name: name.into(),
+            month: Some(month),
+            reported_month: None,
+            retirement: Some([amount, amount / 100, amount / 1000]),
+        });
+    }
+    let mut cur = old.clone();
+    let counts = [2, 7, 13, 17, 21];
+    let changed: Vec<usize> = (2..=24).filter(|&c| c != 4 && old.v[4][c].is_some()).collect();
+    for &c in &changed {
+        let step = if counts.contains(&c) { 1 } else { 1_000 };
+        cur.v[4][c] = Some(old.v[4][c].unwrap() + step);
+    }
+    cur.v[5][3] = Some(0);
+    cur.v[8][5] = Some(-50_000);
+    let person = cur.exits.iter_mut().find(|x| x.month == Some(5)).unwrap();
+    person.retirement = Some([1_200_000, 12_000, 1_200]);
+    let mut extra = person.clone();
+    extra.code = "999".into();
+    extra.name = "추가가상".into();
+    extra.retirement = Some([10_000, 1_000, 100]);
+    cur.exits.push(extra);
+    cur.exits.retain(|x| x.month != Some(12));
+
+    let bytes = review_bytes(&cur, &old).unwrap();
+    if let Ok(path) = std::env::var("TAXASS_CORRECTION_SAMPLE") {
+        std::fs::write(path, &bytes).unwrap();
+    }
+    let p = preview(&bytes).unwrap();
+    let row = |label: &str| p.iter().position(|r| r[0].0 == label).unwrap();
+    let april = row("4");
+    for &c in &changed {
+        assert_eq!(p[april][c - 1], (shown(cur.v[4][c].unwrap()), true), "4월 {}열 빨간 정정값", col(c));
+        assert_eq!(p[april + 1][c - 1], (shown(old.v[4][c].unwrap()), false), "4월 {}열 당초값", col(c));
+    }
+    let may = row("5");
+    assert_eq!(p[may][2], ("-".into(), true), "0으로 정정");
+    assert_eq!(p[may + 1][2], (shown(old.v[5][3].unwrap()), false));
+    let august = row("8");
+    assert_eq!(p[august][4], ("-50,000".into(), true), "음수로 정정");
+    let half = p.iter().position(|r| r[0].0 == "계").unwrap();
+    for &c in &changed {
+        assert!(p[half][c - 1].1, "상반기 계 {}열", col(c));
+    }
+    let total = row("총계");
+    assert!(p[total][2].1 && !p[total + 1][2].1, "총계 급여");
+    let kept = p.iter().position(|r| r[2].0 == "가상이").unwrap();
+    assert_eq!(p[kept][4], ("1,200,000".into(), true));
+    assert_eq!(p[kept + 1][4], ("1,000,000".into(), false));
+    let removed = p.iter().position(|r| r[2].0 == "가상사").unwrap();
+    assert_eq!(p[removed][4], ("-".into(), true), "빠진 사람");
+    let added = p.iter().position(|r| r[2] == ("추가가상".into(), true)).unwrap();
+    assert_eq!(p[added][4], ("10,000".into(), true), "새로 생긴 사람");
+    assert!(!p.iter().flatten().any(|(t, _)| t == "없음" || t == "추가"), "글자를 넣지 않는다");
+}
