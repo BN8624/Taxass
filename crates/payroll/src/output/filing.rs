@@ -8,7 +8,6 @@ mod preview;
 pub use preview::{Preview, preview};
 
 const RED: &str = "FFB91C1C";
-const RED_TEXT_FMT: usize = 190;
 static RANGE_OR_CELL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b(\$?)([A-Z]{1,3})(\$?)(\d+)(?::(\$?)([A-Z]{1,3})(\$?)(\d+))?\b").unwrap());
 
@@ -113,18 +112,15 @@ impl Changes {
                 continue;
             }
             if end == header {
-                set_text(grid, &format!("B{header}"), "퇴직소득");
+                exit_heading(grid, header);
             }
             end += 1;
-            // 퇴사월은 당초 명단처럼 숫자로 적어야 같은 자리(오른쪽)에 선다.
-            match m {
-                Some(m) => {
-                    let month = cell(grid, &format!("B{end}"));
-                    month.remove_nodes();
-                    month.remove_attr("t");
-                    month.push(Element::new("v").with_text(&m.to_string()));
-                }
-                None => set_text(grid, &format!("B{end}"), "?"),
+            // 새로 생긴 사람은 퇴사월까지 모두 빨간 정정값이다(당초에 없던 줄).
+            let month = m.map_or(Red::Name("?".into()), |m| Red::Number(i64::from(m)));
+            self.0.entry(end).or_default().insert(2, month);
+            // 당초 명단의 사람 줄처럼 금액 칸은 회계 서식으로 둔다(빨간 정정값도 이 서식을 따른다).
+            for a in ["E", "F", "G"] {
+                cell(grid, &format!("{a}{end}")).set_attr("s", AMOUNT_STYLE);
             }
             self.0.entry(end).or_default().insert(3, Red::Name(old_names[key].clone()));
             for c in 5..=7 {
@@ -211,7 +207,7 @@ impl Changes {
                 m.set_attr("ref", range);
             }
         }
-        let (red, red_number, pale, top_styles) = styles_for_review(styles)?;
+        let (red_numbers, pale, top_styles) = styles_for_review(styles)?;
         let mut month_cols = vec!["A".to_string()];
         month_cols.extend(inserted.iter().enumerate().map(|(i, &(first, _))| col(first + i)));
         let mut widths: HashMap<String, f64> = HashMap::new();
@@ -241,12 +237,14 @@ impl Changes {
             // 같은 달/계의 두 줄만 한 색으로 묶고 월 표시는 한 번만 한다.
             // 퇴직소득 줄은 B열부터 칠한다. A열은 쪽마다 되풀이하는 열이라 칠하면 빈 쪽(2쪽 열 범위)이 하나 더 인쇄된다.
             let first = if r > layout.row(27) { 2 } else { 1 };
+            let mut below: HashMap<String, usize> = HashMap::new();
             for i in first..=last {
                 let a = col(i);
                 let top = format!("{a}{upper}");
                 let bottom = format!("{a}{lower}");
                 let current = cell(&mut grid, &bottom);
                 let style = current.attr("s").and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+                below.insert(a.clone(), style);
                 current.set_attr("s", pale[style]);
                 if labels.contains(&a) && !current.children.is_empty() {
                     let mut label = current.clone();
@@ -269,12 +267,13 @@ impl Changes {
                         target.remove_nodes();
                         target.remove_attr("t");
                         target.push(Element::new("v").with_text(&n.to_string()));
-                        target.set_attr("s", red_number);
+                        // 빨간 칸은 숫자·글자 모두 아래 당초 칸과 같은 서식·정렬에 색만 빨갛다.
+                        target.set_attr("s", red_numbers[below.get(&a).copied().unwrap_or(0)]);
                         num(*n)
                     }
                     Red::Name(name) => {
                         set_text(&mut grid, &address, name);
-                        cell(&mut grid, &address).set_attr("s", red);
+                        cell(&mut grid, &address).set_attr("s", red_numbers[below.get(&a).copied().unwrap_or(0)]);
                         name.clone()
                     }
                 };
@@ -311,7 +310,7 @@ fn append(parent: &mut Element, child: Element) -> usize {
     n
 }
 
-type ReviewStyles = (usize, usize, Vec<usize>, Vec<usize>);
+type ReviewStyles = (Vec<usize>, Vec<usize>, Vec<usize>);
 
 fn styles_for_review(styles: &mut Element) -> Result<ReviewStyles, String> {
     let fonts = styles.child_mut("fonts").ok_or("양식에 글꼴 정보가 없습니다.")?;
@@ -344,51 +343,30 @@ fn styles_for_review(styles: &mut Element) -> Result<ReviewStyles, String> {
             .with_child(Element::new("bottom"))
             .with_child(Element::new("diagonal")),
     );
-    // 빨간 정정값(텍스트)도 아래 당초 숫자(회계 서식 `#,##0_-`)와 같은 글자 크기·오른쪽 여백으로 끝을 맞춘다.
-    let num_fmts = styles.child_mut("numFmts").ok_or("양식에 숫자 서식이 없습니다.")?;
-    num_fmts.push(Element::new("numFmt").with_attr("numFmtId", RED_TEXT_FMT).with_attr("formatCode", "@_-"));
-    let n = num_fmts.elements().count();
-    num_fmts.set_attr("count", n);
     let xfs = styles.child_mut("cellXfs").ok_or("양식에 셀 서식이 없습니다.")?;
     let old: Vec<_> = xfs.elements().cloned().collect();
     let mut pale = Vec::new();
     let mut top = Vec::new();
-    for xf in old {
+    for xf in old.iter().cloned() {
         let xf = xf.with_attr("fillId", fill).with_attr("applyFill", 1);
         pale.push(append(xfs, xf.clone()));
         top.push(append(xfs, xf.with_attr("borderId", border).with_attr("applyBorder", 1)));
     }
-    let red = append(
-        xfs,
-        Element::new("xf")
-            .with_attr("fontId", red_font)
-            .with_attr("fillId", fill)
-            .with_attr("borderId", border)
-            .with_attr("applyBorder", 1)
-            .with_attr("xfId", 0)
-            .with_attr("numFmtId", RED_TEXT_FMT)
-            .with_attr("applyNumberFormat", 1)
-            .with_attr("applyFont", 1)
-            .with_attr("applyFill", 1)
-            .with_attr("applyAlignment", 1)
-            .with_child(Element::new("alignment").with_attr("horizontal", "right").with_attr("vertical", "center")),
-    );
-    let red_number = append(
-        xfs,
-        Element::new("xf")
-            .with_attr("fontId", red_font)
-            .with_attr("fillId", fill)
-            .with_attr("borderId", border)
-            .with_attr("applyBorder", 1)
-            .with_attr("xfId", 0)
-            .with_attr("numFmtId", ACCOUNTING_FORMAT)
-            .with_attr("applyNumberFormat", 1)
-            .with_attr("applyFont", 1)
-            .with_attr("applyFill", 1)
-            .with_attr("applyAlignment", 1)
-            .with_child(Element::new("alignment").with_attr("vertical", "center")),
-    );
-    Ok((red, red_number, pale, top))
+    let red_numbers = old
+        .iter()
+        .map(|xf| {
+            let xf = xf
+                .clone()
+                .with_attr("fontId", red_font)
+                .with_attr("applyFont", 1)
+                .with_attr("fillId", fill)
+                .with_attr("applyFill", 1)
+                .with_attr("borderId", border)
+                .with_attr("applyBorder", 1);
+            append(xfs, xf)
+        })
+        .collect();
+    Ok((red_numbers, pale, top))
 }
 
 /// 안내의 셀 주소와 '7~12행' 등도 실제 결과 시트 행 번호로 바꾼다.

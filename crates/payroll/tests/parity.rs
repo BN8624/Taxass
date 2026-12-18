@@ -345,9 +345,11 @@ fn exit_list_with_month_and_half_totals_and_retirement_pay() {
 
     let bytes = payroll::workbook_bytes(&l).unwrap();
     let c = cells(&bytes, SHEET);
-    // 27행(계) 다음 두 행을 비우고 30행 B열에 머리글, 31행부터 퇴사월(B, 그 달 첫 줄만)·성명(C)·
+    // 27행(계) 다음 한 행을 비우고 29행 B열에 제목, 30행에 열 머리글, 31행부터 퇴사월(B, 그 달 첫 줄만)·성명(C)·
     // 퇴직금(E)·퇴직소득세(F)·퇴직지방소득세(G). 월계·반기 계는 C열 이름표와 D열 인원.
-    assert_eq!(value(&c, "B30"), "퇴직소득");
+    assert_eq!(value(&c, "B29"), "퇴직소득");
+    let header: Vec<String> = ["B", "C", "D", "E", "F", "G"].iter().map(|a| value(&c, &format!("{a}30"))).collect();
+    assert_eq!(header, ["월", "성명", "인원수", "퇴직소득", "퇴직소득세", "퇴직지방세"]);
     let row = |r: usize| -> Vec<String> {
         ["A", "B", "C", "D", "E", "F", "G"].iter().map(|a| value(&c, &format!("{a}{r}"))).collect()
     };
@@ -364,7 +366,7 @@ fn exit_list_with_month_and_half_totals_and_retirement_pay() {
     for (r, want) in expect {
         assert_eq!(row(r), want, "{r}행");
     }
-    assert!(!c.contains_key("A29") && !c.contains_key("B29") && !c.contains_key("C39"));
+    assert!(!c.contains_key("A28") && !c.contains_key("B28") && !c.contains_key("C39"));
     assert_eq!(c["E36"].0, "SUM(E34,E35)");
     assert_eq!(c["E37"].0, "SUM(E33,E34,E35)");
     let text = part(&bytes, SHEET);
@@ -379,11 +381,12 @@ fn exit_list_with_month_and_half_totals_and_retirement_pay() {
     assert!(notes.contains("888 모르는사람 · 퇴직소득 자료에 있지만 중도퇴사자 목록에 없어"), "{notes}");
     assert!(!notes.contains("목록에 없습니다."), "{notes}");
 
-    // 월별 신고: 반기 계 없이 25행(계) 다음 두 행 비우고 28행 머리글, 29행부터
+    // 월별 신고: 반기 계 없이 25행(계) 다음 한 행 비우고 27행 제목, 28행 머리글, 29행부터
     let mut monthly = l.clone();
     monthly.semiannual = false;
     let c = cells(&payroll::workbook_bytes(&monthly).unwrap(), SHEET);
-    assert_eq!(value(&c, "B28"), "퇴직소득");
+    assert_eq!(value(&c, "B27"), "퇴직소득");
+    assert_eq!(value(&c, "C28"), "성명");
     let lines: Vec<(String, String)> =
         (29..=34).map(|r| (value(&c, &format!("B{r}")), value(&c, &format!("C{r}")))).collect();
     let want = [("5", "가상이"), ("8", "가상삼"), ("12", "가상사"), ("", "가상일"), ("", "월계"), ("?", "없는사람")];

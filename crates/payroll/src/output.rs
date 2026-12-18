@@ -600,7 +600,7 @@ impl Writer {
         }
     }
 
-    /// 표 아래 중도퇴사자 목록. 머리글(B열 "퇴직소득") 다음 줄부터 퇴사월(B, 그 달 첫 줄에만)·성명(C)과
+    /// 표 아래 중도퇴사자 목록. 머리글(`exit_heading`) 다음 줄부터 퇴사월(B, 그 달 첫 줄에만)·성명(C)과
     /// 퇴직금(E)·퇴직소득세(F)·퇴직지방소득세(G)를 적는다. 같은 달에 두 명 이상이면 월계,
     /// 반기 신고면 급여 표의 두 반기 계(익월지급이면 1~5월·6~11월, 12월은 계 없이)마다 퇴사자가 있으면
     /// 계를 붙인다(C열에 이름표, D열에 인원).
@@ -640,6 +640,8 @@ impl Writer {
         let subtotal = |w: &mut Writer, grid: &mut Element, row: usize, label: &str, people: &[usize]| {
             text(grid, "C", row, label);
             w.put(grid, &format!("D{row}"), Some(people.len() as i64), None);
+            // 인원도 금액처럼 회계 서식(0은 -)으로 둔다. 정정값(빨간 윗줄)도 이 서식을 따른다.
+            cell(grid, &format!("D{row}")).set_attr("s", AMOUNT_STYLE);
             let sums = AMOUNT_COLS.map(|a| {
                 let refs: Vec<String> = people.iter().map(|r| format!("{a}{r}")).collect();
                 refs.iter().any(|x| w.get(x).is_some()).then(|| {
@@ -651,7 +653,7 @@ impl Writer {
         };
 
         let header = layout.row(27) + EXITS_GAP;
-        text(grid, "B", header, "퇴직소득");
+        exit_heading(grid, header);
         let mut row = header + 1;
         // (첫 달, 끝 달, 계를 붙이는지)
         let spans: Vec<(u32, u32, bool)> = if layout.semiannual {
@@ -720,7 +722,7 @@ const ROOMY_ROW_HEIGHT: f64 = 33.0;
 
 /// 인쇄 설정. A4 가로로,
 /// - 급여 표(A~L)가 1쪽, 일용직·사업소득·기타소득 열(M~X)이 있으면 2쪽(왼쪽에 월 A열 반복),
-///   중도퇴사자 목록(B열 "퇴직소득")이 있으면 그 아래를 따로 떼어 마지막 쪽에 둔다(쪽 순서는 옆으로 먼저).
+///   중도퇴사자 목록(머리글 B열 "월"·C열 "성명")이 있으면 그 아래를 따로 떼어 마지막 쪽에 둔다(쪽 순서는 옆으로 먼저).
 /// - 쪽을 나누지 않으면 한 페이지에 맞춘다. 엑셀은 '한 페이지에 맞춤'에서 직접 넣은
 ///   페이지 나누기를 무시하므로, 나눌 때는 열 너비·행 높이로 계산한 고정 배율을 쓴다.
 ///
@@ -751,7 +753,9 @@ fn print_setup(
     let (total_row, exit_header) = ws.child("sheetData").map_or((0, None), |d| {
         let rows: Vec<&Element> = d.children_named("row").collect();
         let find = |a: &str, t: &str| rows.iter().find(|r| text_at(r, a) == t).map(|r| row_no(r) as usize);
-        (find("A", "총계").unwrap_or(0), find("B", "퇴직소득"))
+        let exits =
+            rows.iter().find(|r| text_at(r, "B") == "월" && text_at(r, "C") == "성명").map(|r| row_no(r) as usize);
+        (find("A", "총계").unwrap_or(0), exits)
     });
     if let Some(d) = ws.child_mut("sheetData") {
         let mut half = false;
@@ -1036,6 +1040,17 @@ fn set_text(grid: &mut Element, address: &str, text: &str) {
     c.push(Element::new("is").with_child(Element::new("t").with_text(text)));
 }
 
+/// 퇴직소득 목록의 열 머리글(`header` 행)과 그 한 줄 위 B열 제목 "퇴직소득"(2026-12-18 사용자 요청).
+const EXIT_LABELS: [(&str, &str); 6] =
+    [("B", "월"), ("C", "성명"), ("D", "인원수"), ("E", "퇴직소득"), ("F", "퇴직소득세"), ("G", "퇴직지방세")];
+
+fn exit_heading(grid: &mut Element, header: usize) {
+    *cell(grid, &format!("B{}", header - 1)) = text_cell("B", header - 1, "퇴직소득");
+    for (c, label) in EXIT_LABELS {
+        *cell(grid, &format!("{c}{header}")) = text_cell(c, header, label).with_attr("s", 1);
+    }
+}
+
 fn text_cell(c: &str, row: usize, text: &str) -> Element {
     Element::new("c")
         .with_attr("r", format!("{c}{row}"))
@@ -1271,7 +1286,7 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
         line(
             "중도퇴사자",
             format!(
-                "중도퇴사자 목록 {}명을 사원코드로 급여대장과 맞춰 {sheet} 시트 {header}행(B열 \"퇴직소득\") 아래 {}행부터 퇴사월(B열)과 성명(C열)으로 적었습니다. 퇴사월은 급여대장의 마지막 등재월(중도퇴사 정산월)이고 그 달 첫 줄에만 적습니다. {totals} {retirement}",
+                "중도퇴사자 목록 {}명을 사원코드로 급여대장과 맞춰 {sheet} 시트 {header}행(머리글 월·성명·인원수·퇴직소득·퇴직소득세·퇴직지방세) 아래 {}행부터 퇴사월(B열)과 성명(C열)으로 적었습니다. 퇴사월은 급여대장의 마지막 등재월(중도퇴사 정산월)이고 그 달 첫 줄에만 적습니다. {totals} {retirement}",
                 ledger.exits.len(),
                 header + 1
             ),
