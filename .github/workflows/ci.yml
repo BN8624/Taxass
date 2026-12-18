@@ -23,6 +23,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   test:
@@ -45,21 +46,27 @@ jobs:
           ./target/debug/examples/run_cases crates/vat/tests/fixtures "$RUNNER_TEMP/vat-out"
           cd tools/vat-parity && python3 check.py ../../crates/vat/tests/fixtures "$RUNNER_TEMP/vat-out" | tail -5
 
+  # 계산 크레이트는 리눅스 job과 커밋 전 로컬(윈도우) 검사가 맡고, 여기서는 cfg(windows) 코드가 있는 크레이트만 시험한다.
   windows:
     runs-on: windows-latest
-    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p taxass -p cardsales -p zeropay
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    needs: [test, windows]
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace
-      - name: 릴리스용 exe 빌드
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        run: cargo build --release -p taxass
+      - run: cargo build --release -p taxass
       - uses: actions/upload-artifact@v4
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         with:
           name: Taxass-windows
           path: target/release/Taxass.exe
