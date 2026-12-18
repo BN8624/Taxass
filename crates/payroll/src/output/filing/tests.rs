@@ -162,6 +162,10 @@ fn retirement_rows_match_people_not_positions_and_show_added_people_in_red() {
     assert_eq!(p[matched][4], ("1,200,000".into(), true));
     assert_eq!(p[matched + 1][4], ("1,000,000".into(), false));
     assert_eq!(p[matched + 1][6].0, "1,000");
+    assert_eq!(p[matched][5], ("12,000".into(), true));
+    assert_eq!(p[matched][6], ("1,200".into(), true));
+    assert_eq!(p[matched + 2][3], ("2".into(), true));
+    assert_eq!(p[matched + 3][3].0, "1");
     assert_eq!(p[matched + 2][4], ("1,210,000".into(), true));
     assert_eq!(p[matched + 3][4].0, "1,000,000");
     assert_eq!(formula(&ws, &format!("E{}", matched + 4)), format!("SUM(E{})", matched + 2));
@@ -379,7 +383,7 @@ fn a_corrected_month_splits_its_tall_row_so_the_page_keeps_its_shape() {
 fn changed_headcounts_and_taxes_are_marked_red_like_amounts() {
     let old = sample();
     let mut cur = old.clone();
-    let cols = [2, 5, 6, 7, 9, 10, 13, 15, 16];
+    let cols = [2, 5, 6, 7, 9, 10, 13, 15, 16, 17, 19, 20, 21, 23, 24];
     for c in cols {
         cur.v[4][c] = Some(old.v[4][c].unwrap_or(0) + 1);
     }
