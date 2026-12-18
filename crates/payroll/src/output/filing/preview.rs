@@ -65,6 +65,7 @@ pub fn preview(bytes: &[u8]) -> Result<Preview, String> {
                 _ if accounting && !value.is_empty() => match value.parse::<i64>().map_err(|_| "숫자 형식 오류")?
                 {
                     0 => "-".into(),
+                    n if n < 0 => format!("({})", num(-n)),
                     n => num(n),
                 },
                 _ => value,

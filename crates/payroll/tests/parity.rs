@@ -452,13 +452,15 @@ fn no_exit_list_means_no_exit_notes() {
 
 #[test]
 fn zero_headcounts_show_dash_like_amounts() {
-    // 인원수 열(B·G·M·Q·U)도 금액처럼 회계 서식(0은 -)이다. 값 0이 남아야 반기·총계 수식(COUNT=6)이 맞는다.
+    // 인원수 열(B·G·M·Q·U)도 금액처럼 회계 서식(0은 -, 음수는 괄호)이다. 값 0이 남아야 반기·총계 수식(COUNT=6)이 맞는다.
     let l = ledger("full");
     let bytes = payroll::workbook_bytes(&l).unwrap();
     let styles = part(&bytes, "xl/styles.xml");
     let xfs = &styles[styles.find("<cellXfs").unwrap()..];
     let fourth = xfs.match_indices("<xf ").nth(3).unwrap().0;
-    assert!(xfs[fourth..].starts_with(r#"<xf numFmtId="41""#), "{}", &xfs[fourth..fourth + 80]);
+    assert!(xfs[fourth..].starts_with(r#"<xf numFmtId="176""#), "{}", &xfs[fourth..fourth + 80]);
+    // 결과의 회계 서식은 음수를 괄호로 감싼다.
+    assert!(styles.contains(r#"<numFmt numFmtId="176" formatCode="_-* #,##0_)_-;_-* (#,##0)_-;"#), "{styles}");
     let sheet = part(&bytes, SHEET);
     for col in ["B", "G", "M", "Q", "U"] {
         for r in 7..=21 {

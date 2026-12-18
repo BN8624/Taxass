@@ -20,9 +20,13 @@ fn read<'a>(sheet: &'a Element, address: &str) -> &'a Element {
     sheet.descendants("c").into_iter().find(|c| c.attr("r") == Some(address)).unwrap()
 }
 
-// 결과 표는 0을 "-"로 보인다.
+// 결과 표는 0을 "-", 음수를 괄호로 보인다.
 fn shown(v: i64) -> String {
-    if v == 0 { "-".into() } else { num(v) }
+    match v {
+        0 => "-".into(),
+        v if v < 0 => format!("({})", num(-v)),
+        v => num(v),
+    }
 }
 
 fn formula(sheet: &Element, address: &str) -> String {
@@ -445,7 +449,7 @@ fn every_kind_of_correction_gets_a_red_line() {
     assert_eq!(p[may][2], ("-".into(), true), "0으로 정정");
     assert_eq!(p[may + 1][2], (shown(old.v[5][3].unwrap()), false));
     let august = row("8");
-    assert_eq!(p[august][4], ("-50,000".into(), true), "음수로 정정");
+    assert_eq!(p[august][4], ("(50,000)".into(), true), "음수는 괄호");
     let half = p.iter().position(|r| r[0].0 == "계").unwrap();
     for &c in &changed {
         assert!(p[half][c - 1].1, "상반기 계 {}열", col(c));

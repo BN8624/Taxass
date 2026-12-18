@@ -56,7 +56,12 @@ const AMOUNT_STYLE: u32 = 4;
 /// 양식에서 인원수 열(B·G·M·Q·U의 월·반기·총계 행)만 쓰는 스타일 번호
 const COUNT_STYLE: usize = 3;
 /// 회계 서식(쉼표, 0은 -). 금액 열과 표 아래 인원 칸이 이미 쓰는 서식이다.
-const ACCOUNTING_FORMAT: u32 = 41;
+const ACCOUNTING_FORMAT: u32 = 176;
+/// 양식이 쓰던 엑셀 기본 회계 서식(음수는 앞에 "-")
+const TEMPLATE_ACCOUNTING_FORMAT: &str = "41";
+/// 결과의 숫자 서식. 음수는 괄호로 감싼다("-"가 잘 안 보인다, 2026-12-18 사용자). 양수·0은 괄호 폭만큼
+/// 오른쪽을 비워 음수와 끝자리를 맞춘다.
+const ACCOUNTING_CODE: &str = r#"_-* #,##0_)_-;_-* (#,##0)_-;_-* "-"_)_-;_-@_-"#;
 
 /// 급여 열의 마지막(L열). 그 다음부터 일용직·사업소득·기타소득 열이다.
 const SALARY_LAST_COL: usize = 12;
@@ -1549,6 +1554,16 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
 /// 칸을 비우면 반기·총계 수식(COUNT로 여섯 달이 다 있는지 확인)이 빈칸이 되고, 빈칸은 아직 안
 /// 채운 칸과 구별되지 않으므로 값은 0으로 두고 서식만 바꾼다.
 fn dash_zero_counts(styles: &mut Element) -> Result<(), String> {
+    let fmts = styles.child_mut("numFmts").ok_or("양식에 숫자 서식이 없습니다.")?;
+    fmts.push(Element::new("numFmt").with_attr("numFmtId", ACCOUNTING_FORMAT).with_attr("formatCode", ACCOUNTING_CODE));
+    let n = fmts.elements().count();
+    fmts.set_attr("count", n);
+    for xf in styles.child_mut("cellXfs").ok_or("양식에 셀 서식이 없습니다.")?.elements_mut() {
+        if xf.attr("numFmtId") == Some(TEMPLATE_ACCOUNTING_FORMAT) {
+            xf.set_attr("numFmtId", ACCOUNTING_FORMAT);
+            xf.set_attr("applyNumberFormat", 1);
+        }
+    }
     let xf = styles
         .child_mut("cellXfs")
         .and_then(|x| x.elements_mut().nth(COUNT_STYLE))
