@@ -705,6 +705,8 @@ fn text_width(text: &str) -> f64 {
 
 /// 급여 열(A~L) 다음, 일용직·사업소득·기타소득 열(M~X)이 시작하는 열 번호
 const OTHER_INCOME_FIRST_COL: usize = 13;
+/// 결과 인쇄 배율(%). 급여 표가 A4 가로 한 쪽에 들어가는 배율로 모든 결과에 같게 쓴다.
+const PRINT_SCALE: i64 = 69;
 
 /// 열 너비(글자 수)를 포인트로. 맑은 고딕 11pt의 숫자 폭은 8픽셀 안팎이지만 PC·글꼴에 따라
 /// 넓어질 수 있어, 9픽셀로 넉넉히 잡는다(픽셀 = 너비×9+5, 1픽셀 = 0.75pt).
@@ -790,21 +792,6 @@ fn print_setup(
     let setup = ws.child_mut("pageSetup").expect("양식에 인쇄 설정이 없습니다");
     setup.set_attr("paperSize", 9);
     setup.set_attr("orientation", "landscape");
-    if !two_pages && exit_header.is_none() {
-        setup.set_attr("fitToWidth", 1);
-        setup.set_attr("fitToHeight", 1);
-        if ws.child("sheetPr").is_none() {
-            let p = ws.position("dimension").unwrap_or(0);
-            ws.children.insert(p, Node::Element(Element::new("sheetPr")));
-        }
-        let pr = ws.child_mut("sheetPr").expect("sheetPr");
-        if pr.child("pageSetUpPr").is_none() {
-            pr.push(Element::new("pageSetUpPr"));
-        }
-        pr.child_mut("pageSetUpPr").expect("pageSetUpPr").set_attr("fitToPage", 1);
-        return vec![];
-    }
-
     // 페이지마다 들어갈 너비: 1쪽은 A~L, 2쪽은 반복하는 A열 + M~X
     let first_col =
         if repeat_first { widths.iter().find(|&&(c, _)| c == 1).map_or(0.0, |&(_, w)| col_points(w)) } else { 0.0 };
@@ -836,26 +823,27 @@ fn print_setup(
             (pages(1..split), pages(split..last + 1))
         })
         .unwrap_or((0.0, 0.0));
-    let margin = |name: &str, default: f64| {
-        ws.child("pageMargins").and_then(|m| m.attr(name)).and_then(|v| v.parse::<f64>().ok()).unwrap_or(default)
+    // 배율은 어떤 결과든 69%로 같게 둔다(2026-12-18 사용자: "어떤 경우에도 배율은 일정한게 좋은데").
+    // 넘치는 만큼은 여백을 줄여 담는다(좌우 0.7인치·위아래 0.6인치에서 최소 0.25인치까지). 글꼴·줄 높이 반올림
+    // 차이로 1%를 더 잡아 계산한다. 여백을 다 줄여도 안 들어가면 그때만 배율을 낮춘다.
+    let need = PRINT_SCALE as f64 / 100.0 + 0.01;
+    let inches = |room: f64, used: f64, most: f64| {
+        (((room - used * need) / 2.0 / 72.0).clamp(0.25, most) * 100.0).floor() / 100.0
     };
-    // A4 가로 841.9pt × 595.3pt에서 여백(인치)을 뺀 인쇄 영역
-    let page_width = 841.9 - (margin("left", 0.7) + margin("right", 0.7)) * 72.0;
-    let width_fit = page_width / page1.max(page2);
-    // 배율은 급여 표 폭(69%)으로 정하고, 6행~총계를 높인 만큼과 정정 초안의 빨간 윗줄만큼은 위아래 여백을
-    // 0.6인치에서 0.4인치까지 줄여 담는다. 그래도 넘치면 배율을 낮춘다.
-    let tallest = top.max(bottom).max(1.0);
-    let wanted = (width_fit * 100.0).floor() / 100.0;
-    let vertical = ((595.3 - tallest * wanted) / 2.0 / 72.0).clamp(0.4, 0.6);
-    let vertical = (vertical * 100.0).floor() / 100.0;
+    let side = inches(841.9, page1.max(page2), 0.7);
+    let vertical = inches(595.3, top.max(bottom), 0.6);
     if let Some(m) = ws.child_mut("pageMargins") {
+        m.set_attr("left", side);
+        m.set_attr("right", side);
         m.set_attr("top", vertical);
         m.set_attr("bottom", vertical);
+        for edge in ["header", "footer"] {
+            m.set_attr(edge, 0.2);
+        }
     }
-    let page_height = 595.3 - vertical * 2.0 * 72.0;
-    let fit = width_fit.min(page_height / tallest);
-    // 글꼴 렌더링 차이를 생각해 1%를 덜 잡는다.
-    let scale = ((fit * 100.0).floor() as i64 - 1).clamp(10, 100);
+    let fit =
+        ((841.9 - side * 144.0) / page1.max(page2).max(1.0)).min((595.3 - vertical * 144.0) / top.max(bottom).max(1.0));
+    let scale = PRINT_SCALE.min((fit * 100.0).floor() as i64 - 1).clamp(10, 100);
 
     let setup = ws.child_mut("pageSetup").expect("pageSetup");
     setup.remove_attr("fitToWidth");

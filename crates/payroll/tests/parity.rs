@@ -212,11 +212,11 @@ fn one_result_sheet_per_filing_cycle() {
 
 #[test]
 fn print_on_one_or_two_landscape_pages() {
-    // 급여만 있으면 A4 가로 한 페이지에 맞춘다.
+    // 급여만 있어도 A4 가로 한 페이지, 배율은 다른 결과와 같은 69%다.
     let only = payroll::workbook_bytes(&ledger("payroll_only")).unwrap();
     let text = part(&only, SHEET);
-    assert!(text.contains(r#"<pageSetUpPr fitToPage="1" />"#));
-    assert!(text.contains(r#"orientation="landscape" fitToWidth="1" fitToHeight="1""#));
+    assert!(!text.contains("fitToPage"));
+    assert!(text.contains(r#"orientation="landscape""#) && text.contains(r#"scale="69""#));
     assert!(!text.contains("colBreaks"));
     assert!(!part(&only, "xl/workbook.xml").contains("Print_Titles"));
 
@@ -229,7 +229,7 @@ fn print_on_one_or_two_landscape_pages() {
         assert!(!text.contains("fitToPage"));
         assert!(text.contains(r#"<brk id="12" max="1048575" man="1" />"#));
         let scale: i64 = text.split(r#"scale=""#).nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
-        assert!((50..=100).contains(&scale), "배율 {scale}");
+        assert_eq!(scale, 69);
         let name = if semiannual { "반기별" } else { "월별" };
         assert!(part(&full, "xl/workbook.xml").contains(&format!(r#"localSheetId="0">'{name}'!$A:$A</definedName>"#)));
     }

@@ -460,4 +460,7 @@ fn every_kind_of_correction_gets_a_red_line() {
     let added = p.iter().position(|r| r[2] == ("추가가상".into(), true)).unwrap();
     assert_eq!(p[added][4], ("10,000".into(), true), "새로 생긴 사람");
     assert!(!p.iter().flatten().any(|(t, _)| t == "없음" || t == "추가"), "글자를 넣지 않는다");
+    let scale = |b: &[u8]| sheet(b).child("pageSetup").unwrap().attr("scale").map(String::from);
+    assert_eq!(scale(&bytes).as_deref(), Some("69"), "정정이 많아도 배율은 같다");
+    assert_eq!(scale(&review_bytes(&old, &old).unwrap()).as_deref(), Some("69"));
 }
