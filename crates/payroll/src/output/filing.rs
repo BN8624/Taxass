@@ -1,5 +1,5 @@
-//! 같은 양식에서 정정 전후를 대조한다. 당초값은 숫자처럼 보이는 **텍스트**라서
-//! 월별 SUM·COUNT에 들어가지 않는다. 하단의 실제 숫자와 수식은 원래 형식 그대로 둔다.
+//! 같은 양식에서 정정 전후를 대조한다. 표의 숫자와 수식은 당초 신고값이고, 바뀐 칸 위 빨간 윗줄의 정정값은
+//! 숫자처럼 보이는 **텍스트**라서 월별 SUM·COUNT에 들어가지 않는다.
 
 use super::*;
 use std::collections::{BTreeMap, HashSet};
@@ -24,7 +24,7 @@ impl ExitKey {
     }
 }
 
-/// 바뀐 줄 → 양식 열 번호 → 당초값. 월 열 추가와 행 추가를 하기 전의 좌표다.
+/// 바뀐 줄 → 양식 열 번호 → 정정값. 월 열 추가와 행 추가를 하기 전의 좌표다.
 #[derive(Default)]
 pub(super) struct Changes(BTreeMap<usize, BTreeMap<usize, String>>);
 
@@ -93,7 +93,7 @@ impl Changes {
                 self.number(r, c, new.get(&format!("{name}{r}")), before);
             }
         }
-        // 정정으로 사라진 사람도 반드시 보인다. 이 행은 현재 월계/반기 계 수식에서 제외한다.
+        // 정정으로 새로 생긴 사람도 반드시 보인다. 이 행은 빨간 정정값만 있고 당초 월계/반기 계 수식에서 제외한다.
         let header = a.row(27) + EXITS_GAP;
         let mut end = new.exit_keys.keys().next_back().copied().unwrap_or(header);
         for (&r, key) in &old.exit_keys {
@@ -106,7 +106,7 @@ impl Changes {
             }
             end += 1;
             set_text(grid, &format!("B{end}"), &m.map_or("?".to_string(), |m| m.to_string()));
-            set_text(grid, &format!("C{end}"), "삭제");
+            set_text(grid, &format!("C{end}"), "추가");
             self.0.entry(end).or_default().insert(3, old_names[key].clone());
             for c in 5..=7 {
                 self.number(end, c, None, old.get(&format!("{}{r}", col(c))));
@@ -353,7 +353,7 @@ fn update_guide(guide: &mut Element, dest: impl Fn(usize) -> usize) {
     grid.push(Element::new("row").with_attr("r", r).with_child(text_cell("A", r, "정정 표시")).with_child(text_cell(
         "B",
         r,
-        "같은 월·계에서 빨간 윗줄은 바뀐 칸의 당초 신고값, 아랫줄은 정정값입니다. 윗줄은 집계에 들어가지 않습니다.",
+        "검은 숫자는 당초 신고값이고, 바뀐 칸만 바로 위 빨간 윗줄에 정정값을 적었습니다. 윗줄은 집계에 들어가지 않습니다.",
     )));
 }
 

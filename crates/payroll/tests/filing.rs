@@ -192,7 +192,7 @@ fn actual_file_reopen_keeps_filings_immutable_and_invalidates_other_windows() {
         let mut other = Store::open(&path).unwrap();
         let mut same = other.load(company("C"), 2024, true, false).unwrap();
         let (token, cells) = b.review("").unwrap();
-        assert!(cells.iter().flatten().any(|(n, red)| *red && n == "500"));
+        assert!(cells.iter().flatten().any(|(n, red)| *red && n == "600"));
         assert_eq!(b.draft(), Some(First));
         db.change(&mut b, Change::Confirm(&token)).unwrap();
         assert!(other.change(&mut same, Change::Confirm(&token)).is_err());

@@ -20,6 +20,11 @@ fn read<'a>(sheet: &'a Element, address: &str) -> &'a Element {
     sheet.descendants("c").into_iter().find(|c| c.attr("r") == Some(address)).unwrap()
 }
 
+// 결과 표는 0을 "-"로 보인다.
+fn shown(v: i64) -> String {
+    if v == 0 { "-".into() } else { num(v) }
+}
+
 fn formula(sheet: &Element, address: &str) -> String {
     read(sheet, address).child("f").unwrap().text()
 }
@@ -71,21 +76,21 @@ fn changed_salary_and_all_income_types_share_one_block_and_formulas_ignore_red_t
     assert_eq!(p[10][0].0, "");
     assert!(p[9][1].0.is_empty(), "unchanged headcount must not be repeated");
     for c in [3, 5, 6, 8, 14, 18, 22] {
-        assert_eq!(p[9][c - 1], (num(old.v[4][c].unwrap()), true));
-        assert_eq!(p[10][c - 1], (num(cur.v[4][c].unwrap()), false));
+        assert_eq!(p[9][c - 1], (num(cur.v[4][c].unwrap()), true));
+        assert_eq!(p[10][c - 1], (shown(old.v[4][c].unwrap()), false));
         assert_eq!(read(&ws, &format!("{}10", col(c))).attr("t"), Some("inlineStr"));
         assert!(read(&ws, &format!("{}11", col(c))).attr("t").is_none());
     }
-    assert_eq!(formula(&ws, "E11"), "IF(ISNUMBER(I11),500000-I11,\"\")");
+    assert_eq!(formula(&ws, "E11"), "IF(ISNUMBER(I11),350000-I11,\"\")");
     assert_eq!(formula(&ws, "C15"), "SUM(C7:C13)");
     assert_eq!(formula(&ws, "D15"), "C15-L15");
     assert_eq!(formula(&ws, "C24"), "IF(COUNT(C15,C22)=2,SUM(C15,C22),\"\")");
-    assert_eq!(p[13][2], ("92,650,000".into(), true));
-    assert_eq!(p[14][2], ("93,650,000".into(), false));
-    let actual = read(&ws, "C24").child("v").unwrap().text();
-    assert_eq!(actual, cur.annual(3).to_string());
-    assert_eq!(p[22][2], (num(old.annual(3)), true));
-    assert_eq!(p[23][2], (num(cur.annual(3)), false));
+    assert_eq!(p[13][2], ("93,650,000".into(), true));
+    assert_eq!(p[14][2], ("92,650,000".into(), false));
+    let filed = read(&ws, "C24").child("v").unwrap().text();
+    assert_eq!(filed, old.annual(3).to_string());
+    assert_eq!(p[22][2], (num(cur.annual(3)), true));
+    assert_eq!(p[23][2], (num(old.annual(3)), false));
     assert!(ws.descendants("mergeCell").iter().any(|m| m.attr("ref") == Some("A23:A24")));
 }
 
@@ -119,17 +124,17 @@ fn partial_preview_never_counts_missing_as_zero_and_keeps_prior_separate() {
     let bytes = review_bytes(&current, &l).unwrap();
     let p = preview(&bytes).unwrap();
     let ws = sheet(&bytes);
-    assert_eq!(p[3][2], (num(l.v[0][3].unwrap()), true));
-    assert_eq!(p[4][2].0, "80,000,000");
+    assert_eq!(p[3][2], ("80,000,000".into(), true));
+    assert_eq!(p[4][2].0, shown(l.v[0][3].unwrap()));
     assert_eq!(p[11][12].0, "5");
-    assert_eq!(p[11][14], (num(l.v[5][14].unwrap()), true));
-    assert_eq!(p[12][14].0, "99,999,999");
+    assert_eq!(p[11][14], ("99,999,999".into(), true));
+    assert_eq!(p[12][14].0, shown(l.v[5][14].unwrap()));
     assert!(ws.descendants("mergeCell").iter().any(|m| m.attr("ref") == Some("M12:M13")));
     assert_eq!(formula(&ws, "C14"), "IF(COUNT(C8:C13)=5,SUM(C8:C13),\"\")");
 }
 
 #[test]
-fn retirement_rows_match_people_not_positions_and_preserve_removed_amounts() {
+fn retirement_rows_match_people_not_positions_and_show_added_people_in_red() {
     let mut old = sample();
     for (code, name, month, amount) in [("102", "가상이", 5, 1_000_000), ("104", "가상사", 12, 2_000_000)] {
         old.exits.push(Exit {
@@ -154,16 +159,19 @@ fn retirement_rows_match_people_not_positions_and_preserve_removed_amounts() {
     let p = preview(&bytes).unwrap();
     let ws = sheet(&bytes);
     let matched = p.iter().position(|r| r[2].0 == "가상이").unwrap();
-    assert_eq!(p[matched][4], ("1,000,000".into(), true));
-    assert_eq!(p[matched + 1][4], ("1,200,000".into(), false));
-    assert_eq!(p[matched + 1][6].0, "1,200");
-    let monthly = p.iter().position(|r| r[2].0 == "월계").unwrap();
-    assert_eq!(p[monthly + 1][4].0, "1,210,000");
-    assert_eq!(formula(&ws, &format!("E{}", monthly + 2)), "SUM(E32,E34)");
-    let removed = p.iter().position(|r| r[2] == ("가상사".into(), true)).unwrap();
-    assert_eq!(p[removed][4], ("2,000,000".into(), true));
-    assert_eq!(p[removed + 1][2].0, "삭제");
-    assert_eq!(p[removed + 1][4].0, "");
+    assert_eq!(p[matched][4], ("1,200,000".into(), true));
+    assert_eq!(p[matched + 1][4], ("1,000,000".into(), false));
+    assert_eq!(p[matched + 1][6].0, "1,000");
+    assert_eq!(p[matched + 2][4], ("1,210,000".into(), true));
+    assert_eq!(p[matched + 3][4].0, "1,000,000");
+    assert_eq!(formula(&ws, &format!("E{}", matched + 4)), format!("SUM(E{})", matched + 2));
+    let removed = p.iter().position(|r| r[2].0 == "가상사").unwrap();
+    assert_eq!(p[removed - 1][4], ("없음".into(), true));
+    assert_eq!(p[removed][4], ("2,000,000".into(), false));
+    let added = p.iter().position(|r| r[2] == ("추가가상".into(), true)).unwrap();
+    assert_eq!(p[added][4], ("10,000".into(), true));
+    assert_eq!(p[added + 1][2].0, "추가");
+    assert_eq!(p[added + 1][4].0, "");
 }
 
 #[test]
@@ -180,8 +188,8 @@ fn monthly_and_save_round_trip() {
     let p = preview(&saved).unwrap();
     assert_eq!(p, preview(&review_bytes(&cur, &old).unwrap()).unwrap());
     assert_eq!(p[17][0].0, "12");
-    assert!(p[17][2].1);
-    assert_eq!(p[18][2].0, "24,000,000");
+    assert_eq!(p[17][2], ("24,000,000".into(), true));
+    assert_eq!(p[18][2].0, shown(old.v[12][3].unwrap()));
     assert_eq!(formula(&sheet(&saved), "D19"), "C19-L19");
     assert_eq!(formula(&sheet(&saved), "C21"), "SUM(C7:C19)");
 }
@@ -346,4 +354,24 @@ fn result_carries_the_office_printer_tray_setting() {
     assert!(ct.children_named("Default").any(|d| d.attr("Extension") == Some("bin")));
     let tray = i16::from_le_bytes([PRINTER_SETTINGS[88], PRINTER_SETTINGS[89]]);
     assert_eq!(tray, 257, "DEVMODE dmDefaultSource");
+}
+#[test]
+fn a_corrected_month_splits_its_tall_row_so_the_page_keeps_its_shape() {
+    let old = sample();
+    let mut cur = old.clone();
+    cur.v[4][3] = Some(old.v[4][3].unwrap() + 1_000_000);
+    let ws = sheet(&review_bytes(&cur, &old).unwrap());
+    let ht = |n: usize| {
+        ws.descendants("row")
+            .into_iter()
+            .find(|r| r.attr("r") == Some(&n.to_string()))
+            .unwrap()
+            .attr("ht")
+            .map(String::from)
+    };
+    assert_eq!(ht(9).as_deref(), Some("33"));
+    assert_eq!((ht(10).as_deref(), ht(11).as_deref()), (Some("16.5"), Some("16.5")));
+    assert_eq!(ht(12).as_deref(), Some("33"));
+    let page = |ws: &Element| ws.child("pageSetup").unwrap().attr("scale").map(String::from);
+    assert_eq!(page(&ws), page(&sheet(&review_bytes(&old, &old).unwrap())));
 }

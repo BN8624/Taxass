@@ -951,8 +951,8 @@ impl PayrollTab {
         let token = rendered.version.clone();
         ui.horizontal_wrapped(|ui| {
             ui.strong("결과 엑셀 미리보기");
-            ui.label(RichText::new("빨간색 윗줄: 당초 신고값").color(style::ERROR));
-            ui.label("검은색: 현재값");
+            ui.label(RichText::new("빨간색 윗줄: 정정값").color(style::ERROR));
+            ui.label("검은색: 당초 신고값");
             ui.add(egui::Slider::new(&mut self.zoom, 0.55..=1.5).show_value(false).text("배율"));
         });
         ui.horizontal_wrapped(|ui| {

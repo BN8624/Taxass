@@ -752,14 +752,24 @@ fn print_setup(
         (find("A", "총계").unwrap_or(0), find("B", "퇴직소득"))
     });
     if let Some(d) = ws.child_mut("sheetData") {
+        let mut half = false;
         for row in d.elements_mut().filter(|r| r.local() == "row") {
             let n = row_no(row) as usize;
-            // 정정 초안의 빨간 윗줄(customHeight)은 그대로 둔다.
             // 6행(인원수·금액 머리글)도 높여야 1월 위 간격이 다른 달 사이와 같다(2026-12-18 사용자).
-            if (6..=total_row).contains(&n) && row.attr("customHeight").is_none() {
-                row.set_attr("ht", fmt_width(ROOMY_ROW_HEIGHT));
-                row.set_attr("customHeight", 1);
+            // 정정 초안의 빨간 윗줄(이미 customHeight)과 그 아래 줄은 높은 줄 하나를 반씩 나눠 표 모양을 지킨다.
+            if !(6..=total_row).contains(&n) {
+                half = false;
+                continue;
             }
+            if std::mem::take(&mut half) {
+                row.set_attr("ht", fmt_width(ROOMY_ROW_HEIGHT / 2.0));
+            } else if row.attr("customHeight").is_some() {
+                row.set_attr("ht", fmt_width(ROOMY_ROW_HEIGHT / 2.0));
+                half = true;
+            } else {
+                row.set_attr("ht", fmt_width(ROOMY_ROW_HEIGHT));
+            }
+            row.set_attr("customHeight", 1);
         }
     }
     let widths: Vec<(usize, f64)> = ws
@@ -1336,47 +1346,55 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
     };
 
     // 결과 시트는 신고 주기에 맞는 한 장(반기별 또는 월별)이다. 양식의 두 번째 시트(sheet2)는 쓰지 않는다.
+    // 정정 초안은 당초 신고값을 바탕(검은 숫자·수식)으로 쓰고, 바뀐 칸 위 빨간 윗줄에 정정값을 적는다
+    // (2026-12-18 사용자: 수기 정정처럼 원래 신고서 위에 빨간 글씨).
+    let (base, corrected) = match original.filter(|old| *old != ledger) {
+        Some(old) => (old, Some(ledger)),
+        None => (ledger, None),
+    };
     let display;
-    let ledger = if let Some(old) = original
-        && ((!ledger.has_daily && old.has_daily)
-            || (!ledger.has_business && old.has_business)
-            || (!ledger.has_other && old.has_other))
-    {
-        // 기존 소득 묶음이 통째로 빠진 경우에도 당초 신고한 열은 숨기지 않는다.
-        display = Ledger {
-            has_daily: ledger.has_daily || old.has_daily,
-            has_business: ledger.has_business || old.has_business,
-            has_other: ledger.has_other || old.has_other,
-            ..ledger.clone()
+    let base = if let Some(new) = corrected {
+        // 한쪽에만 있는 소득 묶음도 열을 숨기지 않는다.
+        let mut d = Ledger {
+            has_daily: base.has_daily || new.has_daily,
+            has_business: base.has_business || new.has_business,
+            has_other: base.has_other || new.has_other,
+            ..base.clone()
         };
+        for g in 0..3 {
+            if group_visible(new, g) && !group_visible(&d, g) {
+                *[&mut d.day_records, &mut d.biz_records, &mut d.other_records][g] = 1;
+            }
+        }
+        display = d;
         &display
     } else {
-        ledger
+        base
     };
-    let layout = Layout::with(ledger, ledger.has_salary() || original.is_some_and(Ledger::has_salary));
-    let name = sheet_name(ledger);
+    let layout = Layout::with(base, base.has_salary() || ledger.has_salary());
+    let name = sheet_name(base);
     let mut sheet = part("xl/worksheets/sheet1.xml")?;
     layout.shape(&mut sheet);
     let mut writer = Writer::default();
-    writer.fill(&mut sheet, ledger, layout);
+    writer.fill(&mut sheet, base, layout);
     let mut styles = part("xl/styles.xml")?;
     dash_zero_counts(&mut styles)?;
     let mut guide = guide_sheet(ledger);
     let mut changes = filing::Changes::default();
-    if let Some(old) = original.filter(|old| *old != ledger) {
-        let mut prior = Writer::default();
+    if let Some(new) = corrected {
+        let mut fixed = Writer::default();
         let mut template = part("xl/worksheets/sheet1.xml")?;
-        Layout::of(old).shape(&mut template);
-        prior.fill(&mut template, old, Layout::of(old));
-        changes.compare(&mut sheet, ledger, &writer, old, &prior)?;
+        Layout::of(new).shape(&mut template);
+        fixed.fill(&mut template, new, Layout::of(new));
+        changes.compare(&mut sheet, base, &writer, new, &fixed)?;
     }
-    let month_columns = layout.month_columns(ledger);
+    let month_columns = layout.month_columns(base);
     for &(first, rows) in month_columns.iter().rev() {
         insert_month_column(&mut sheet, first, rows);
     }
     changes.render(&mut sheet, &mut styles, &mut guide, layout, &month_columns)?;
     // 두 번째 쪽 첫 묶음 앞에 월 열을 넣었으면 A열(월)을 되풀이하지 않는다.
-    let first_group = (0..3).find(|&g| group_visible(ledger, g)).map(|g| GROUP_FIRST_COLS[g]);
+    let first_group = (0..3).find(|&g| group_visible(base, g)).map(|g| GROUP_FIRST_COLS[g]);
     let repeat_first = !month_columns.iter().any(|&(f, _)| Some(f) == first_group);
     let mut wb = part("xl/workbook.xml")?;
     let sheets = wb.child_mut("sheets").ok_or("양식 통합 문서에 시트 목록이 없습니다.")?;
