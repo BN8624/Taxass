@@ -349,6 +349,12 @@ fn parse_body(p: &Page, pages: usize) -> Result<Return, String> {
     values.insert(0, [Err("해당 없음".into()), cell_amount(p, tx, pay.y)]);
     Ok(Return { name, start, end, half, kind, values, pages })
 }
+fn check_annotations(d: &Document, dict: &pdf_extract::Dictionary) -> Result<(), String> {
+    if dict.has(b"Annots") && !dict.get_deref(b"Annots", d).and_then(Object::as_array).is_ok_and(Vec::is_empty) {
+        return Err("첫 장의 주석·입력필드를 평면화한 인쇄 PDF를 선택하세요.".into());
+    }
+    Ok(())
+}
 pub(super) fn read(bytes: &[u8]) -> Result<Return, String> {
     let mut d = Document::load_mem(bytes).map_err(|_| "PDF를 열 수 없습니다(손상·암호 여부 확인).")?;
     if d.is_encrypted() {
@@ -371,9 +377,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Return, String> {
         {
             return Err("회전된 PDF는 지원하지 않습니다.".into());
         }
-        if dict.get(b"Annots").is_ok() && !d.get_page_annotations(id).map_err(|_| "주석 판독 오류")?.is_empty() {
-            return Err("첫 장의 주석·입력필드를 평면화한 인쇄 PDF를 선택하세요.".into());
-        }
+        check_annotations(&d, dict)?;
         if dict.get(b"UserUnit").is_ok_and(|v| v.as_float().ok() != Some(1.)) {
             return Err("PDF 페이지 단위가 지원되지 않습니다.".into());
         }
@@ -476,6 +480,26 @@ mod layer_tests {
             let err = parse_body(&p, 1).err().expect("identity visibility is required");
             assert!(err.contains("평면화"), "{key}: {err}");
             p.paint.as_mut().unwrap().layers.clear();
+        }
+    }
+}
+
+#[cfg(test)]
+mod first_page_policy {
+    use super::*;
+    #[test]
+    fn only_absent_or_readable_empty_annotations_are_admissible() {
+        let mut d = Document::new();
+        let empty = d.add_object(Object::Array(vec![]));
+        let mut attrs = pdf_extract::Dictionary::new();
+        assert!(check_annotations(&d, &attrs).is_ok());
+        for ok in [Object::Array(vec![]), Object::Reference(empty)] {
+            attrs.set("Annots", ok);
+            assert!(check_annotations(&d, &attrs).is_ok());
+        }
+        for untrusted in [Object::Array(vec![Object::Null]), Object::Null, Object::Reference((999, 0))] {
+            attrs.set("Annots", untrusted);
+            assert!(check_annotations(&d, &attrs).is_err());
         }
     }
 }
