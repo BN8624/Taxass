@@ -129,6 +129,7 @@ pub struct Unassigned {
 
 pub struct Input {
     pub company: String,
+    pub unmarked_sheets: Vec<String>,
     pub period: Period,
     pub latest: Option<NaiveDate>,
     pub coverage: Vec<String>,

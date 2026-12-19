@@ -3,10 +3,11 @@
 //! 셀 값은 openpyxl이 넘기던 종류(날짜, 숫자, 문자열, 참·거짓, 빈칸)로 맞추고, 오류 문구의 값 표시는
 //! 파이썬 `repr`과 같게 쓴다.
 
+use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 use std::sync::LazyLock;
 
-use calamine::{Data, Reader, open_workbook_auto};
+use calamine::{Data, Reader, Sheets, open_workbook_auto, open_workbook_auto_from_rs};
 use chrono::{NaiveDate, NaiveDateTime};
 use regex::Regex;
 use rust_decimal::Decimal;
@@ -339,8 +340,11 @@ fn to_value(d: &Data) -> Value {
 
 /// 통합 문서의 모든 시트를 1행·A열부터 채운 격자로 읽는다(실제 셀 기준).
 pub fn read_grids(path: &Path) -> Result<Vec<SheetGrid>, String> {
-    let mut wb = open_workbook_auto(path)
-        .map_err(|e| format!("엑셀 파일을 열 수 없습니다. 파일 형식과 암호 설정을 확인하세요. {e}"))?;
+    extract_grids(open_workbook_auto(path))
+}
+
+fn extract_grids<RS: Read + Seek>(wb: Result<Sheets<RS>, calamine::Error>) -> Result<Vec<SheetGrid>, String> {
+    let mut wb = wb.map_err(|e| format!("엑셀 파일을 열 수 없습니다. 파일 형식과 암호 설정을 확인하세요. {e}"))?;
     let mut out = Vec::new();
     for name in wb.sheet_names().to_vec() {
         let range = wb
@@ -409,6 +413,11 @@ fn find_header(grids: &[SheetGrid]) -> Result<(usize, usize, ColumnMap), String>
 pub fn parse_workbook(path: &Path) -> Result<Vec<Transaction>, String> {
     let grids = read_grids(path)?;
     parse_grids(&grids)
+}
+
+/// Parse the same bytes the caller verified, without reopening the source path.
+pub fn parse_workbook_bytes(bytes: &[u8]) -> Result<Vec<Transaction>, String> {
+    parse_grids(&extract_grids(open_workbook_auto_from_rs(Cursor::new(bytes)))?)
 }
 
 pub fn parse_grids(grids: &[SheetGrid]) -> Result<Vec<Transaction>, String> {

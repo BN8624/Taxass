@@ -38,14 +38,46 @@ fn label_value(raw: &str) -> Option<(&str, &str)> {
     raw.split_once([':', '：']).map(|(key, val)| (key.trim(), val.trim()))
 }
 
-fn company(book: &RawBook) -> Option<String> {
-    book.iter().flat_map(|sheet| sheet.rows.iter().take(12)).flatten().find_map(|c| {
-        let (key, value) = label_value(c.get_string()?)?;
-        (compact(key) == "회사명" && !value.is_empty()).then(|| value.to_owned())
-    })
+#[derive(Default)]
+struct CompanyCheck {
+    // First positively identified contributing sheet, for an actionable conflict message.
+    owner: Option<(String, String)>,
+    unmarked: Vec<String>,
 }
 
-fn opening_year(book: &RawBook) -> Option<i32> {
+impl CompanyCheck {
+    fn check_sheet(&mut self, file: &str, sheet: &RawSheet, contributes: bool) -> Result<()> {
+        let source = format!("{file} / {}", sheet.name);
+        let mut marked = false;
+        for cell in sheet
+            .rows
+            .iter()
+            .take(12)
+            .take_while(|r| opening_columns(r).is_none() && Columns::from_header(r).is_none())
+            .flatten()
+        {
+            let Some((key, value)) = cell.get_string().and_then(label_value) else { continue };
+            if compact(key) != "회사명" || value.is_empty() {
+                continue;
+            }
+            marked = true;
+            if let Some((first, at)) = &self.owner {
+                ensure!(
+                    compact(first) == compact(value),
+                    "데이터 탭의 회사명이 다릅니다: {at} ({first}), {source} ({value})."
+                );
+            } else {
+                self.owner = Some((value.to_owned(), source.clone()));
+            }
+        }
+        if !marked && contributes {
+            self.unmarked.push(source);
+        }
+        Ok(())
+    }
+}
+
+fn opening_year(book: &[RawSheet]) -> Option<i32> {
     book.iter().flat_map(|sheet| sheet.rows.iter().take(12)).flatten().find_map(|c| {
         let (key, value) = label_value(c.get_string()?)?;
         matches!(compact(key).as_str(), "년도" | "연도")
@@ -178,11 +210,18 @@ struct OpeningAccount {
 
 type OpeningAccounts = BTreeMap<String, OpeningAccount>;
 
-fn opening_balance(book: &RawBook, magnitude: &mut u64) -> Result<OpeningAccounts> {
+fn opening_balance(
+    book: &RawBook,
+    magnitude: &mut u64,
+    names: &mut CompanyCheck,
+    file: &str,
+) -> Result<OpeningAccounts> {
     let mut accounts = OpeningAccounts::new();
     let mut found = false;
+    let mut empty_templates = Vec::new();
     for (sheet_index, sheet) in book.iter().enumerate() {
         let mut columns = None;
+        let mut owner_checked = false;
         for (index, row) in sheet.rows.iter().enumerate() {
             if let Some(found_columns) = opening_columns(row) {
                 columns = Some(found_columns);
@@ -204,6 +243,10 @@ fn opening_balance(book: &RawBook, magnitude: &mut u64) -> Result<OpeningAccount
             {
                 continue;
             }
+            if !owner_checked {
+                names.check_sheet(file, sheet, true)?;
+                owner_checked = true;
+            }
             let row_num = index + sheet.row_offset + 1;
             ensure!(!label.key().is_empty(), "초기이월 {row_num}행의 계정과목을 확인하세요.");
             ensure!(!code.is_empty(), "초기이월 {row_num}행의 거래처 코드를 확인하세요.");
@@ -224,6 +267,16 @@ fn opening_balance(book: &RawBook, magnitude: &mut u64) -> Result<OpeningAccount
                 "초기이월 {row_num}행에 동일 계정·거래처가 중복됩니다."
             );
             group.total += amount;
+        }
+        if !owner_checked && columns.is_some() && opening_year(std::slice::from_ref(sheet)).is_some() {
+            empty_templates.push(sheet);
+        }
+    }
+    // A genuine, empty yearly opening report may be the only positive company evidence.
+    // Do not treat a cover or a stray empty sheet in a populated book as an identity source.
+    if accounts.is_empty() {
+        for sheet in empty_templates {
+            names.check_sheet(file, sheet, false)?;
         }
     }
     ensure!(found, "거래처별 초기이월의 열 제목을 찾을 수 없습니다.");
@@ -287,9 +340,16 @@ fn location(book: &RawBook, source: Location) -> String {
     format!("원장 {} {}행", book[source.sheet].name, source.row)
 }
 
-fn scan_sections(book: &RawBook, year: i32, magnitude: &mut u64) -> Result<Vec<Section>> {
+fn scan_sections(
+    book: &RawBook,
+    year: i32,
+    magnitude: &mut u64,
+    names: &mut CompanyCheck,
+    file: &str,
+) -> Result<Vec<Section>> {
     let mut sections = Vec::new();
     for (sheet_index, sheet) in book.iter().enumerate() {
+        let previous_sections = sections.len();
         let mut columns = None;
         let mut heading = None::<AccountLabel>;
         let mut active = None::<Section>;
@@ -365,6 +425,9 @@ fn scan_sections(book: &RawBook, year: i32, magnitude: &mut u64) -> Result<Vec<S
             });
         }
         sections.extend(active);
+        if sections.len() != previous_sections {
+            names.check_sheet(file, sheet, true)?;
+        }
     }
     ensure!(!sections.is_empty(), "계정별 원장의 열 제목과 계정 구간을 찾을 수 없습니다.");
     Ok(sections)
@@ -598,12 +661,16 @@ fn closing_period(declared: Option<(NaiveDate, NaiveDate)>, year: i32, sections:
 }
 
 pub fn parse(files: [Vec<u8>; 2]) -> Result<Input> {
+    parse_named(files, ["첫 번째 파일", "두 번째 파일"])
+}
+
+pub(crate) fn parse_named(files: [Vec<u8>; 2], names: [&str; 2]) -> Result<Input> {
     let [first, second] = files;
-    let first = raw_book(first, "첫 번째")?;
-    let second = raw_book(second, "두 번째")?;
-    let (ledger, openings) = match (file_role(&first), file_role(&second)) {
-        (Some(FileRole::Ledger), Some(FileRole::Openings)) => (first, second),
-        (Some(FileRole::Openings), Some(FileRole::Ledger)) => (second, first),
+    let first = raw_book(first, names[0])?;
+    let second = raw_book(second, names[1])?;
+    let (ledger, openings, ledger_file, opening_file) = match (file_role(&first), file_role(&second)) {
+        (Some(FileRole::Ledger), Some(FileRole::Openings)) => (first, second, names[0], names[1]),
+        (Some(FileRole::Openings), Some(FileRole::Ledger)) => (second, first, names[1], names[0]),
         _ => bail!("거래처별 초기이월과 계정별 원장을 하나씩 넣으세요."),
     };
     let declared = declared_period(&ledger);
@@ -613,14 +680,11 @@ pub fn parse(files: [Vec<u8>; 2]) -> Result<Input> {
     if let Some((start, _)) = declared {
         ensure!(start.year() == year, "초기이월 연도({year}년)와 계정별 원장 연도({}년)가 다릅니다.", start.year());
     }
-    let company_name = company(&ledger).or_else(|| company(&openings)).context("회사명을 찾을 수 없습니다.")?;
-    if let Some(other) = company(&openings) {
-        ensure!(compact(&company_name) == compact(&other), "두 입력 파일의 회사명이 다릅니다.");
-    }
-
+    let mut ownership = CompanyCheck::default();
     let mut magnitude = 0;
-    let opening_accounts = opening_balance(&openings, &mut magnitude)?;
-    let sections = scan_sections(&ledger, year, &mut magnitude)?;
+    let opening_accounts = opening_balance(&openings, &mut magnitude, &mut ownership, opening_file)?;
+    let sections = scan_sections(&ledger, year, &mut magnitude, &mut ownership, ledger_file)?;
+    let (company_name, _) = ownership.owner.context("데이터 탭에서 회사명을 찾을 수 없습니다.")?;
     let period = closing_period(declared, year, &sections)?;
     let reading = read_ledger(&ledger, sections, &period, opening_accounts)?;
     let mut coverage = Vec::new();
@@ -642,6 +706,7 @@ pub fn parse(files: [Vec<u8>; 2]) -> Result<Input> {
     }
     Ok(Input {
         company: company_name,
+        unmarked_sheets: ownership.unmarked,
         period,
         latest: reading.latest,
         coverage,

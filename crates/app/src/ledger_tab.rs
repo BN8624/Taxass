@@ -284,38 +284,65 @@ impl LedgerTab {
         self.notice = Some((text.into(), ctx.input(|i| i.time) + 5.7));
     }
 
+    fn report_error(&mut self, ctx: &egui::Context, message: String) {
+        if self.review.as_ref().is_some_and(|r| r.report.sources_changed()) {
+            self.review = None;
+            self.error = message;
+        } else {
+            self.say(ctx, message);
+        }
+    }
+
     fn print(&mut self, ctx: &egui::Context, keys: Vec<String>) {
         let Some(review) = &self.review else { return };
         if keys.is_empty() {
             return;
         }
         let result = ledger::print_page(&review.report, &keys)
+            .and_then(|html| {
+                review.report.check_output()?;
+                Ok(html)
+            })
             .map_err(|e| format!("{e:#}"))
             .and_then(|html| open_print_page(&html));
         if let Err(message) = result {
-            self.say(ctx, message);
+            self.report_error(ctx, message);
         }
     }
 
     fn save(&mut self, ctx: &egui::Context, keys: Vec<String>) {
+        self.save_with(ctx, keys, |name, dir| {
+            let mut dialog = rfd::FileDialog::new()
+                .set_title("거래처원장 엑셀 저장")
+                .add_filter("Excel 통합 문서", &["xlsx"])
+                .set_file_name(crate::paths::file_name_part(name));
+            if let Some(dir) = dir {
+                dialog = dialog.set_directory(dir);
+            }
+            dialog.save_file()
+        });
+    }
+
+    fn save_with(
+        &mut self,
+        ctx: &egui::Context,
+        keys: Vec<String>,
+        choose: impl FnOnce(&str, Option<&Path>) -> Option<PathBuf>,
+    ) {
         let Some(review) = &self.review else { return };
         let (bytes, name) = match ledger::ledger_xlsx(&review.report, &keys) {
             Ok(out) => out,
-            Err(e) => return self.say(ctx, format!("{e:#}")),
+            Err(e) => return self.report_error(ctx, format!("{e:#}")),
         };
-        let mut dialog = rfd::FileDialog::new()
-            .set_title("거래처원장 엑셀 저장")
-            .add_filter("Excel 통합 문서", &["xlsx"])
-            .set_file_name(crate::paths::file_name_part(&name));
-        if let Some(dir) = self.files.first().and_then(|p| p.parent()) {
-            dialog = dialog.set_directory(dir);
-        }
-        let Some(mut path) = dialog.save_file() else { return };
+        let Some(mut path) = choose(&name, self.files.first().and_then(|p| p.parent())) else { return };
         if path.extension().is_none() {
             path.set_extension("xlsx");
         }
         if self.files.iter().any(|source| crate::paths::same_file(&path, source)) {
             return self.say(ctx, "넣은 원장 파일과 다른 이름으로 저장하세요.");
+        }
+        if let Err(e) = review.report.check_output() {
+            return self.report_error(ctx, format!("{e:#}"));
         }
         match std::fs::write(&path, bytes) {
             Ok(()) => self.say(ctx, "엑셀 파일을 저장했습니다."),
@@ -343,7 +370,7 @@ impl LedgerTab {
                     if ui.button("파일 바꾸기").clicked() {
                         action = Some(Action::ChangeFiles);
                     }
-                    let any = !review.report.rows.is_empty();
+                    let any = !review.report.rows.is_empty() && !review.report.needs_company_confirmation();
                     if ui.add_enabled(any, egui::Button::new("전체 원장 엑셀")).clicked() {
                         action = Some(Action::Save(review.every_key()));
                     }
@@ -388,6 +415,13 @@ impl LedgerTab {
         }
 
         match action {
+            Some(Action::ConfirmCompany) => {
+                if let Some(review) = &mut self.review
+                    && let Err(e) = review.report.confirm_company()
+                {
+                    self.report_error(&ctx, format!("{e:#}"));
+                }
+            }
             Some(Action::ChangeFiles) => self.change_files(),
             Some(Action::Print(keys)) => self.print(&ctx, keys),
             Some(Action::Save(keys)) => self.save(&ctx, keys),
@@ -478,6 +512,15 @@ impl LedgerTab {
                     });
             }
         });
+        if report.needs_company_confirmation() {
+            ui.strong(format!("아래 데이터 탭에는 회사명이 없습니다. {} 자료가 맞는지 확인하세요.", report.company));
+            for sheet in report.unmarked_sheets() {
+                ui.label(sheet);
+            }
+            if ui.button("이 회사 자료로 포함").clicked() {
+                action = Some(Action::ConfirmCompany);
+            }
+        }
         for line in &report.coverage {
             ui.label(RichText::new(format!("· {line}")).color(Color32::from_rgb(0x7A, 0x43, 0x00)));
         }
@@ -590,7 +633,7 @@ impl LedgerTab {
                                 format!("선택 원장 {}건", review.selected.len())
                             };
                             ui.label(RichText::new(label).strong());
-                            let any = !visible.is_empty();
+                            let any = !visible.is_empty() && !review.report.needs_company_confirmation();
                             if ui.add_enabled(any, primary("일괄 인쇄")).clicked() {
                                 action = Some(Action::Print(review.chosen_keys()));
                             }
@@ -659,10 +702,12 @@ impl LedgerTab {
             ui.separator();
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(primary("전달용 엑셀 저장")).clicked() {
+                    if ui.add_enabled(!report.needs_company_confirmation(), primary("전달용 엑셀 저장")).clicked()
+                    {
                         action = Some(Action::Save(window.keys.clone()));
                     }
-                    if ui.button("원장 인쇄").clicked() {
+                    if ui.add_enabled(!report.needs_company_confirmation(), egui::Button::new("원장 인쇄")).clicked()
+                    {
                         action = Some(Action::Print(window.keys.clone()));
                     }
                 });
@@ -676,6 +721,7 @@ impl LedgerTab {
 }
 
 enum Action {
+    ConfirmCompany,
     ChangeFiles,
     Print(Vec<String>),
     Save(Vec<String>),
@@ -1090,3 +1136,7 @@ mod tests {
         assert!(by_name.shows(&recent) && !by_name.shows(&opening));
     }
 }
+
+#[cfg(test)]
+#[path = "ledger_company_tests.rs"]
+mod company_tests;

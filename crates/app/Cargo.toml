@@ -22,6 +22,7 @@ uuid = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros"] }
 anyhow = "1"
 same-file = "1"
+sha2 = "0.11"
 rust_decimal = "1"
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -29,11 +30,11 @@ eframe = { version = "0.38", features = ["glow"] }
 egui_extras = "0.38"
 
 [dev-dependencies]
+rust_xlsxwriter = "0.105"
 pdf-extract = "0.12.1"
 zip = { version = "9.9", default-features = false, features = ["deflate"] }
 tempfile = "3"
 base64 = "0.23"
-sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

@@ -13,8 +13,10 @@ pub mod review;
 use anyhow::{Result, bail, ensure};
 use model::ResultRow;
 pub use output::Report;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 pub const MAX_FILE_MIB: usize = 64;
 pub const MAX_FILE: usize = MAX_FILE_MIB * 1024 * 1024;
@@ -24,6 +26,10 @@ pub const TOO_LARGE_HINT: &str =
 
 /// 넣은 두 파일(순서 상관없음)을 대조한다. 파일 종류는 열을 읽어 구분한다.
 pub fn review_files(files: Vec<Vec<u8>>) -> Result<Report> {
+    review_named(files, ["첫 번째 파일", "두 번째 파일"])
+}
+
+fn review_named(files: Vec<Vec<u8>>, names: [&str; 2]) -> Result<Report> {
     ensure!(files.len() <= 2, "엑셀 파일 두 개를 넣으세요.");
     for bytes in &files {
         ensure!(
@@ -33,23 +39,95 @@ pub fn review_files(files: Vec<Vec<u8>>) -> Result<Report> {
     }
     let files: [Vec<u8>; 2] =
         files.try_into().map_err(|_| anyhow::anyhow!("거래처별 초기이월과 계정별 원장을 넣으세요."))?;
-    import::parse(files).map(Report::from)
+    import::parse_named(files, names).map(Report::from)
 }
 
 /// 디스크의 두 파일을 읽어 대조한다. 용량은 읽기 전에 본다.
 pub fn review_paths(paths: &[impl AsRef<Path>]) -> Result<Report> {
     ensure!(paths.len() <= 2, "엑셀 파일 두 개를 넣으세요.");
-    let mut files = Vec::with_capacity(paths.len());
+    ensure!(paths.len() == 2, "거래처별 초기이월과 계정별 원장을 넣으세요.");
+    let mut files = Vec::with_capacity(2);
+    let mut sources = Vec::with_capacity(2);
+    let mut names = Vec::with_capacity(2);
     for path in paths {
         let path = path.as_ref();
         let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-        let size = std::fs::metadata(path).map_err(|e| anyhow::anyhow!("{name}을(를) 읽을 수 없습니다: {e}"))?.len();
-        if size > MAX_FILE as u64 {
-            bail!("{name}의 용량이 파일당 {MAX_FILE_MIB}MB를 초과합니다. {TOO_LARGE_HINT}");
-        }
-        files.push(std::fs::read(path).map_err(|e| anyhow::anyhow!("{name}을(를) 읽을 수 없습니다: {e}"))?);
+        let mut bytes = Vec::new();
+        open_bounded(path, &name)?.read_to_end(&mut bytes)?;
+        ensure!(bytes.len() <= MAX_FILE, "{name}의 용량이 파일당 {MAX_FILE_MIB}MB를 초과합니다. {TOO_LARGE_HINT}");
+        sources.push(SourceVersion { path: path.to_owned(), digest: Sha256::digest(&bytes).into() });
+        names.push(name);
+        files.push(bytes);
     }
-    review_files(files)
+    let mut report = review_named(files, [&names[0], &names[1]])?;
+    report.sources = sources;
+    Ok(report)
+}
+
+fn open_bounded(path: &Path, name: &str) -> Result<std::io::Take<std::fs::File>> {
+    let file = std::fs::File::open(path).map_err(|e| anyhow::anyhow!("{name}을(를) 읽을 수 없습니다: {e}"))?;
+    ensure!(
+        file.metadata()?.len() <= MAX_FILE as u64,
+        "{name}의 용량이 파일당 {MAX_FILE_MIB}MB를 초과합니다. {TOO_LARGE_HINT}"
+    );
+    Ok(file.take(MAX_FILE as u64 + 1))
+}
+
+pub(crate) struct SourceVersion {
+    path: PathBuf,
+    digest: [u8; 32],
+}
+
+impl SourceVersion {
+    fn current(&self) -> Result<bool> {
+        let mut input = open_bounded(&self.path, &self.path.display().to_string())?;
+        let mut digest = Sha256::new();
+        let mut buf = [0; 32 * 1024];
+        loop {
+            let n = input.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            digest.update(&buf[..n]);
+        }
+        Ok(input.limit() > 0 && <[u8; 32]>::from(digest.finalize()) == self.digest)
+    }
+}
+
+impl Report {
+    pub fn unmarked_sheets(&self) -> &[String] {
+        &self.unmarked_sheets
+    }
+
+    pub fn needs_company_confirmation(&self) -> bool {
+        !self.unmarked_sheets.is_empty() && !self.acknowledged
+    }
+
+    pub fn sources_changed(&self) -> bool {
+        self.stale.get()
+    }
+
+    fn check_sources(&self) -> Result<()> {
+        if !self.stale.get() && self.sources.iter().any(|s| !s.current().unwrap_or(false)) {
+            self.stale.set(true);
+        }
+        ensure!(!self.stale.get(), "입력 파일이 바뀌었거나 읽을 수 없습니다. 원장을 다시 대조하세요.");
+        Ok(())
+    }
+
+    /// Confirms only this report and the exact input bytes used for its preview.
+    pub fn confirm_company(&mut self) -> Result<()> {
+        self.check_sources()?;
+        self.acknowledged = true;
+        Ok(())
+    }
+
+    /// Check again after modal dialogs, immediately before delivering the output.
+    pub fn check_output(&self) -> Result<()> {
+        self.check_sources()?;
+        ensure!(!self.needs_company_confirmation(), "회사명 없는 데이터 탭을 이 회사 자료로 포함할지 확인하세요.");
+        Ok(())
+    }
 }
 
 /// 거래처 원장 키(`계정:거래처코드`)로 고른 줄. 하나도 없거나 현재 검토에 없는 키가 있으면 오류.
@@ -65,6 +143,7 @@ pub fn selected<'a>(report: &'a Report, keys: &[String]) -> Result<Vec<&'a Resul
 
 /// 고른 거래처 원장의 전달용 엑셀과 저장 파일 이름.
 pub fn ledger_xlsx(report: &Report, keys: &[String]) -> Result<(Vec<u8>, String)> {
+    report.check_output()?;
     let chosen = selected(report, keys)?;
     let first = &chosen[0].vendor;
     let stem = if chosen.iter().all(|r| r.vendor.code == first.code) {
@@ -92,6 +171,7 @@ pub fn ledger_xlsx(report: &Report, keys: &[String]) -> Result<(Vec<u8>, String)
 
 /// 고른 거래처 원장의 A4 세로 인쇄 HTML.
 pub fn print_page(report: &Report, keys: &[String]) -> Result<String> {
+    report.check_output()?;
     let chosen = selected(report, keys)?;
     Ok(output::print_html(report, &chosen))
 }

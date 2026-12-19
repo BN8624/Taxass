@@ -8,6 +8,7 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+sha2 = "0.11"
 anyhow = "1"
 calamine = { version = "0.39", features = ["dates"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }

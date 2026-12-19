@@ -9,6 +9,10 @@ use std::fmt::Write as _;
 
 pub struct Report {
     pub company: String,
+    pub(crate) unmarked_sheets: Vec<String>,
+    pub(crate) acknowledged: bool,
+    pub(crate) sources: Vec<crate::SourceVersion>,
+    pub(crate) stale: std::cell::Cell<bool>,
     pub period: Period,
     pub latest: Option<NaiveDate>,
     pub coverage: Vec<String>,
@@ -34,6 +38,10 @@ impl From<Input> for Report {
         });
         Self {
             company: input.company,
+            unmarked_sheets: input.unmarked_sheets,
+            acknowledged: false,
+            sources: Vec::new(),
+            stale: std::cell::Cell::new(false),
             period: input.period,
             latest: input.latest,
             coverage: input.coverage,
@@ -256,7 +264,7 @@ fn ledger_sheet(ws: &mut Worksheet, report: &Report, row: &ResultRow) -> Result<
     Ok(())
 }
 
-pub fn excel(report: &Report, chosen: &[&ResultRow]) -> Result<Vec<u8>> {
+pub(crate) fn excel(report: &Report, chosen: &[&ResultRow]) -> Result<Vec<u8>> {
     let mut workbook = Workbook::new();
     let mut used = BTreeSet::new();
     for row in chosen {
@@ -288,7 +296,7 @@ fn comma(won: i64) -> String {
     text
 }
 
-pub fn print_html(report: &Report, chosen: &[&ResultRow]) -> String {
+pub(crate) fn print_html(report: &Report, chosen: &[&ResultRow]) -> String {
     let mut html = format!(
         r#"<!doctype html><html lang="ko"><meta charset="utf-8"><title>거래처 원장 인쇄</title>
 <style>{}</style><body><aside><button id="print-button" type="button">인쇄</button>

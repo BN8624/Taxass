@@ -1,6 +1,8 @@
 //! 부가세 집계 화면. 원본 Tally 앱의 업체 설정, 매입매출장 처리, 과세기간 선택, 결과 보기·저장을 옮겼다.
 
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Color32, RichText};
@@ -99,10 +101,59 @@ impl CompanyForm {
 /// 처리한 결과와 그때의 파일·업체·설정(재처리 필요 판정용)
 struct Processed {
     file: PathBuf,
+    source_digest: [u8; 32],
+    source_stale: bool,
     company: String,
     settings: CompanySettings,
     source: Vec<Transaction>,
     result: ProcessingResult,
+}
+
+impl Processed {
+    fn load(file: PathBuf, settings: CompanySettings) -> Result<Self, String> {
+        let bytes = std::fs::read(&file).map_err(|e| format!("매입매출장을 읽을 수 없습니다: {e}"))?;
+        let source_digest = Sha256::digest(&bytes).into();
+        let source = vat::parse::parse_workbook_bytes(&bytes)?;
+        let result = vat::process_transactions(&source, &settings, None)?;
+        Ok(Self { file, source_digest, source_stale: false, company: settings.name.clone(), settings, source, result })
+    }
+
+    // Only check on an action: never read the user's ledger on every UI frame.
+    fn verify_source(&mut self) -> Result<(), String> {
+        if !self.source_stale && file_digest(&self.file).is_ok_and(|now| now == self.source_digest) {
+            return Ok(());
+        }
+        self.source_stale = true;
+        Err("매입매출장이 바뀌었거나 읽을 수 없습니다. 처리 시작을 다시 실행하세요.".into())
+    }
+
+    fn select_period(&mut self, period: vat::Period) -> Result<(), String> {
+        self.verify_source()?;
+        self.result = vat::process_transactions(&self.source, &self.settings, Some(period))?;
+        Ok(())
+    }
+
+    fn export_to(&mut self, path: &Path) -> Result<(), String> {
+        let bytes = vat::workbook_bytes(&self.result)?;
+        self.verify_source()?;
+        if crate::paths::same_file(path, &self.file) {
+            return Err("매입매출장 원본과 다른 이름으로 저장하세요.".into());
+        }
+        vat::export::save_workbook_bytes(&bytes, path)
+    }
+}
+
+fn file_digest(path: &Path) -> std::io::Result<[u8; 32]> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buf = [0u8; 32 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            return Ok(hash.finalize().into());
+        }
+        hash.update(&buf[..n]);
+    }
 }
 
 pub struct VatTab {
@@ -207,7 +258,10 @@ impl VatTab {
     fn is_current(&self) -> bool {
         let Some(p) = &self.processed else { return false };
         let Some(current) = self.companies.get(&self.company) else { return false };
-        Some(&p.file) == self.file.as_ref() && p.company == self.company && same_settings(&p.settings, current)
+        !p.source_stale
+            && Some(&p.file) == self.file.as_ref()
+            && p.company == self.company
+            && same_settings(&p.settings, current)
     }
 
     fn require_current(&mut self, action: &str) -> bool {
@@ -253,9 +307,7 @@ impl VatTab {
         self.processed = None;
         let run = || -> Result<Processed, String> {
             let settings = self.store.get(&self.company)?;
-            let source = vat::parse_workbook(&file)?;
-            let result = vat::process_transactions(&source, &settings, None)?;
-            Ok(Processed { file: file.clone(), company: self.company.clone(), settings, source, result })
+            Processed::load(file.clone(), settings)
         };
         match run() {
             Ok(p) => {
@@ -278,9 +330,8 @@ impl VatTab {
         }
         let Some(p) = &mut self.processed else { return };
         let Some(period) = p.result.periods.iter().find(|x| x.label() == label).copied() else { return };
-        match vat::process_transactions(&p.source, &p.settings, Some(period)) {
-            Ok(r) => {
-                p.result = r;
+        match p.select_period(period) {
+            Ok(()) => {
                 self.update_status();
                 self.warn_review();
             }
@@ -404,11 +455,12 @@ impl VatTab {
         if path.extension().is_none() {
             path.set_extension("xlsx");
         }
-        if crate::paths::same_file(&path, &p.file) {
-            alert("저장 실패", "매입매출장 원본과 다른 이름으로 저장하세요.", rfd::MessageLevel::Warning);
+        // The source and external settings may have changed while the native save dialog was open.
+        if !self.require_current("저장하") {
             return;
         }
-        match vat::export_workbook(&p.result, &path) {
+        let Some(p) = self.processed.as_mut() else { return };
+        match p.export_to(&path) {
             Ok(()) => {
                 alert("저장 완료", &format!("결과 엑셀을 저장했습니다.\n{}", path.display()), rfd::MessageLevel::Info)
             }
@@ -729,6 +781,62 @@ impl VatTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Give both real workbooks the same ZIP length, without changing their worksheet content.
+    fn padded_xlsx(bytes: &[u8], size: usize) -> Vec<u8> {
+        let mut out = bytes.to_vec();
+        let n = out.len();
+        assert_eq!(&out[n - 22..n - 18], b"PK\x05\x06");
+        assert_eq!(&out[n - 2..], &[0, 0]);
+        out[n - 2..].copy_from_slice(&u16::try_from(size - n).unwrap().to_le_bytes());
+        out.resize(size, 32);
+        out
+    }
+
+    #[test]
+    fn same_path_replaced_workbook_cannot_export_or_change_period() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("매입매출장.xlsx");
+        let dest = dir.path().join("결과.xlsx");
+        let a = include_bytes!("../../vat/tests/fixtures/ledger_0_기본.xlsx");
+        let b = include_bytes!("../../vat/tests/fixtures/ledger_1_건설.xlsx");
+        let size = a.len().max(b.len());
+        fs::write(&input, padded_xlsx(a, size)).unwrap();
+        let settings = CompanyForm { name: "가상".into(), ..CompanyForm::default() }.build().unwrap();
+        let mut review = Processed::load(input.clone(), settings.clone()).unwrap();
+        let mut other_review = Processed::load(input.clone(), settings.clone()).unwrap();
+        let period = review.result.periods[0];
+        review.select_period(period).unwrap();
+        review.export_to(&dest).unwrap();
+        let written = fs::read(&dest).unwrap();
+        let old = fs::metadata(&input).unwrap().modified().unwrap();
+        fs::write(&input, padded_xlsx(b, size)).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&input)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(old))
+            .unwrap();
+        assert_eq!(fs::metadata(&input).unwrap().modified().unwrap(), old);
+        let exported = review.export_to(&dest);
+        let switched = other_review.select_period(period);
+        assert!(exported.is_err() && switched.is_err(), "원장 교체 뒤 저장·기간 변경 결과: {exported:?}, {switched:?}");
+        assert_eq!(fs::read(&dest).unwrap(), written);
+        let mut updated = Processed::load(input.clone(), settings).unwrap();
+        assert_ne!(updated.source, review.source);
+        updated.export_to(&dest).unwrap();
+        // Compare the actual worksheet XML, not a timestamp in the ZIP.
+        fn sheet(bytes: Vec<u8>) -> String {
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            let mut out = String::new();
+            archive.by_name("xl/worksheets/sheet1.xml").unwrap().read_to_string(&mut out).unwrap();
+            out
+        }
+        assert_ne!(sheet(fs::read(dest).unwrap()), sheet(written));
+        fs::remove_file(input).unwrap();
+        assert!(updated.select_period(period).is_err());
+    }
 
     #[test]
     fn money_like_python() {

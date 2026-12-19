@@ -42,7 +42,7 @@ jobs:
           pip install openpyxl==3.1.5
           cargo build -p vat --example run_cases
           ./target/debug/examples/run_cases crates/vat/tests/fixtures "$RUNNER_TEMP/vat-out"
-          cd tools/vat-parity && python3 check.py ../../crates/vat/tests/fixtures "$RUNNER_TEMP/vat-out" | tail -5
+          cd tools/vat-parity && python3 check.py ../../crates/vat/tests/fixtures "$RUNNER_TEMP/vat-out"
 
   # 계산 크레이트는 리눅스 job과 커밋 전 로컬(윈도우) 검사가 맡고, 여기서는 cfg(windows) 코드가 있는 크레이트만 시험한다.
   windows:

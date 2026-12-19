@@ -1,5 +1,5 @@
 use super::glyph::{Glyph, Page};
-use super::paint::{Paint, Rect};
+use super::paint::{FLATTEN, Paint, Rect};
 use chrono::NaiveDate;
 use pdf_extract::{Document, Object};
 use regex::Regex;
@@ -98,8 +98,23 @@ fn within(g: &Glyph, r: Rect) -> bool {
     let center = g.y - g.em * 0.35;
     g.x < r.r && g.end > r.x && center >= r.y && center <= r.b
 }
+fn clear_layer(p: &Page, rect: Rect) -> Result<(), String> {
+    if p.layer_at(rect) { Err(FLATTEN.into()) } else { Ok(()) }
+}
+fn text_bounds(g: &[&Glyph]) -> Option<Rect> {
+    let (first, rest) = g.split_first()?;
+    let mut r = Rect::new(first.x, first.y - first.em, first.end, first.y + first.em * 0.25);
+    for c in rest {
+        r.x = r.x.min(c.x);
+        r.r = r.r.max(c.end);
+        r.y = r.y.min(c.y - c.em);
+        r.b = r.b.max(c.y + c.em * 0.25);
+    }
+    Some(r)
+}
 fn cell_amount(p: &Page, x: f64, y: f64) -> Result<i64, String> {
     let r = p.bounds(x, y).ok_or("금액 칸 테두리 확인 불가")?;
+    clear_layer(p, r)?;
     if p.marked(interior(r)) {
         return Err("금액 칸의 도형·부호를 확인하세요.".into());
     }
@@ -113,6 +128,9 @@ fn cell_amount(p: &Page, x: f64, y: f64) -> Result<i64, String> {
         // cell. A numeric orphan just past the table edge on this baseline
         // also cannot be treated as a confirmed blank.
         let at_right_edge = p.bounds(r.r + 0.5, y).is_none();
+        if at_right_edge && p.layer_at(Rect::new(r.r, r.y, r.r + (r.b - r.y) * 2., r.b)) {
+            return Err(FLATTEN.into());
+        }
         if p.chars.iter().any(|g| {
             let crosses_row_edge = g.x < r.r && g.end > r.x && g.y - 0.7 * g.em < r.b && g.y + 0.15 * g.em > r.y;
             let beyond_table = at_right_edge
@@ -156,6 +174,10 @@ fn compact(s: &str) -> String {
 fn metadata(p: &Page, ls: &[Line<'_>]) -> Result<(String, NaiveDate, NaiveDate, u8, String), String> {
     let at = ls.iter().find(|l| l.text.contains("신고기간")).ok_or("PDF 신고기간 누락")?;
     let date_glyphs = region(p, f64::NEG_INFINITY, f64::INFINITY, at.y, 3.5);
+    // The form title, filing-kind restrictions (including an optional correction
+    // label), and filing period are identified from this header band. Do not
+    // accept a shorter, apparently valid header after removing conditional text.
+    clear_layer(p, Rect::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, at.y + 3.5))?;
     if date_glyphs.iter().any(|g| !g.readable && g.text.chars().any(|v| v.is_ascii_digit())) {
         return Err("신고기간의 보이는 숫자를 확인할 수 없습니다.".into());
     }
@@ -188,6 +210,7 @@ fn metadata(p: &Page, ls: &[Line<'_>]) -> Result<(String, NaiveDate, NaiveDate, 
         .map(|v| v.1)
         .fold(h_left.1, f64::max);
     let bounds = p.bounds((end_label + h_right) / 2., h.y + 1.).ok_or("PDF 상호 칸 테두리 누락")?;
+    clear_layer(p, bounds)?;
     if bounds.x < end_label || bounds.r > h_right || p.marked(interior(bounds)) {
         return Err("PDF 상호 칸 전체를 확인할 수 없습니다.".into());
     }
@@ -259,6 +282,9 @@ fn parse_body(p: &Page, pages: usize) -> Result<Return, String> {
         .iter()
         .find(|l| ["구분", "금액", "세율", "세액"].iter().all(|s| l.text.contains(s)))
         .ok_or("신고내용 표 머리글 누락")?;
+    if let Some(rect) = text_bounds(&h.g) {
+        clear_layer(p, rect)?;
+    }
     let (rx, re) = h.span("세율").unwrap();
     let sx = h.span("금액").unwrap().0;
     let tx = h.span("세액").unwrap().0;
@@ -270,6 +296,9 @@ fn parse_body(p: &Page, pages: usize) -> Result<Return, String> {
         .find(|l| l.y > h.y && l.text.contains("세금계산서발급분(1)"))
         .ok_or("1번 란 위치를 읽지 못했습니다.")?;
     let (rate_lo, rate_hi) = first.span("10/100").ok_or("표준 세율 표지를 읽지 못했습니다.")?;
+    if let Some(band) = text_bounds(&first.g) {
+        clear_layer(p, Rect::new(rate_lo, band.y, rate_hi, band.b))?;
+    }
     if !(sx < rate_lo && rate_lo <= rx && re <= rate_hi && rate_hi < tx) {
         return Err("세율 표지 위치 불일치".into());
     }
@@ -291,7 +320,11 @@ fn parse_body(p: &Page, pages: usize) -> Result<Return, String> {
         if y <= prev {
             return Err(format!("({n}) 란 순서 오류"));
         }
-        let label_text = joined(&region(p, f64::NEG_INFINITY, xmin, y, 2.3));
+        let label_glyphs = region(p, f64::NEG_INFINITY, xmin, y, 2.3);
+        if let Some(band) = text_bounds(&label_glyphs) {
+            clear_layer(p, Rect::new(band.x, band.y, marker.end.max(xmax), band.b))?;
+        }
+        let label_text = joined(&label_glyphs);
         if !compact(&label_text).contains(label) {
             return Err(format!("({n}) 항목명이 지원 서식과 다릅니다."));
         }
@@ -306,6 +339,13 @@ fn parse_body(p: &Page, pages: usize) -> Result<Return, String> {
     let [pay] = payable.as_slice() else {
         return Err("납부(환급)세액 행을 구분할 수 없습니다.".into());
     };
+    for anchor in ["납부(환급)세액", "매출세액"] {
+        if let Some((x, right)) = pay.span(anchor)
+            && let Some(band) = text_bounds(&pay.g)
+        {
+            clear_layer(p, Rect::new(x, band.y, right, band.b))?;
+        }
+    }
     values.insert(0, [Err("해당 없음".into()), cell_amount(p, tx, pay.y)]);
     Ok(Return { name, start, end, half, kind, values, pages })
 }
@@ -355,11 +395,21 @@ pub(super) fn read(bytes: &[u8]) -> Result<Return, String> {
     }
 
     let mut p = Page { paint: Some(Paint::scan_for_extraction(&mut d, id)?), ..Page::default() };
-    pdf_extract::output_doc_page(&d, &mut p, 1).map_err(|_| "PDF 글자 위치 판독 실패")?;
+    pdf_extract::output_doc_page(&d, &mut p, 1)
+        .map_err(|_| "PDF 글자 위치 판독 실패. 보이는 상태로 평면화한 PDF를 선택하세요.")?;
+    if p.chars.is_empty() && p.paint.as_ref().is_some_and(|paint| !paint.layers.is_empty()) {
+        return Err(FLATTEN.into());
+    }
     if p.chars.is_empty() {
         return Err("1쪽에 읽을 수 있는 텍스트가 없습니다. 스캔본은 지원하지 않습니다.".into());
     }
-    let first = parse_body(&p, pages.len())?;
+    let first = parse_body(&p, pages.len()).map_err(|e| {
+        if p.paint.as_ref().is_some_and(|paint| !paint.layers.is_empty()) && !e.contains("평면화") {
+            format!("{e} {FLATTEN}")
+        } else {
+            e
+        }
+    })?;
     for (&number, &later_id) in pages.iter().skip(1) {
         // Attachments may be scans or use an unavailable font. Only look for
         // another form header; no positional extraction, paint, or amounts.
@@ -379,4 +429,53 @@ pub(super) fn read(bytes: &[u8]) -> Result<Return, String> {
         }
     }
     Ok(first)
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::*;
+
+    #[test]
+    fn uncertain_region_is_not_zero_and_does_not_block_neighbor() {
+        // Geometry-only regression: two columns, a blank and a known number.
+        let mut p = Page {
+            paint: Some(Paint {
+                rules: vec![Rect::new(0., 0., 120., 0.), Rect::new(0., 20., 120., 20.), Rect::new(60., 0., 60., 20.)],
+                ..Default::default()
+            }),
+            chars: vec![Glyph { x: 80., y: 13., em: 10., end: 90., text: "42".into(), group: 1, readable: true }],
+            ..Default::default()
+        };
+        assert_eq!(cell_amount(&p, 30., 13.), Ok(0));
+        assert_eq!(cell_amount(&p, 90., 13.), Ok(42));
+        p.paint.as_mut().unwrap().layers.push(Rect::new(20., 5., 25., 12.));
+        assert!(cell_amount(&p, 30., 13.).unwrap_err().contains("평면화"));
+        assert_eq!(cell_amount(&p, 90., 13.), Ok(42));
+        p.paint.as_mut().unwrap().layers[0] = Rect::new(82., 5., 88., 12.);
+        assert_eq!(cell_amount(&p, 30., 13.), Ok(0));
+        assert!(cell_amount(&p, 90., 13.).is_err());
+    }
+
+    #[test]
+    fn uncertain_identity_geometry_stops_comparison() {
+        // No PDF mutation: operate on the geometry from a normal synthetic form.
+        let mut d = Document::load_mem(include_bytes!("../../tests/review-fixtures/return.pdf")).unwrap();
+        let id = d.get_pages()[&1];
+        let mut p = Page { paint: Some(Paint::scan_for_extraction(&mut d, id).unwrap()), ..Default::default() };
+        pdf_extract::output_doc_page(&d, &mut p, 1).unwrap();
+        let original = parse_body(&p, 1).unwrap();
+        for key in ["신고기간", original.name.as_str()] {
+            let rect = lines(&p)
+                .into_iter()
+                .find_map(|line| {
+                    let (x, r) = line.span(key)?;
+                    Some(Rect::new(x + 0.2, line.y - 1., r - 0.2, line.y))
+                })
+                .expect("ordinary identity text");
+            p.paint.as_mut().unwrap().layers.push(rect);
+            let err = parse_body(&p, 1).err().expect("identity visibility is required");
+            assert!(err.contains("평면화"), "{key}: {err}");
+            p.paint.as_mut().unwrap().layers.clear();
+        }
+    }
 }

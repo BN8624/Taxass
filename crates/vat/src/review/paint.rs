@@ -6,6 +6,8 @@ use pdf_extract::{
     content::{Content, Operation},
 };
 use std::collections::VecDeque;
+pub(super) const FLATTEN: &str =
+    "선택 레이어의 표시 범위를 확인할 수 없습니다. 보이는 상태로 평면화한 PDF를 선택하세요.";
 const BAD: &str = "표시 상태를 확인할 수 없는 PDF입니다. 일반 인쇄 PDF를 선택하세요.";
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Rect {
@@ -35,6 +37,9 @@ impl Rect {
     pub fn touches(self, v: Self) -> bool {
         self.r >= v.x && self.x <= v.r && self.b >= v.y && self.y <= v.b
     }
+    pub fn padded(self, pad: f64) -> Self {
+        Rect::new(self.x - pad, self.y - pad, self.r + pad, self.b + pad)
+    }
     pub fn flip(self, h: f64) -> Self {
         Self { x: self.x, r: self.r, y: h - self.b, b: h - self.y }
     }
@@ -42,6 +47,8 @@ impl Rect {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Word {
     pub dark: bool,
+    pub conditional: bool,
+    pub stroke_pad: f64,
     pub clip: Rect,
     pub group: usize,
 }
@@ -50,6 +57,7 @@ pub(super) struct Paint {
     pub words: VecDeque<Word>,
     pub shapes: Vec<Rect>,
     pub rules: Vec<Rect>,
+    pub layers: Vec<Rect>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Color {
@@ -106,6 +114,8 @@ struct State {
     no_mask: bool,
     normal_blend: bool,
     supported_gs: bool,
+    line_width: f64,
+    miter_limit: f64,
     mode: i64,
     native_font: bool,
 }
@@ -119,6 +129,21 @@ impl State {
         let (tx, ty) = self.pt(v[4], v[5]);
         self.m = [a * v[0] + c * v[1], b * v[0] + d * v[1], a * v[2] + c * v[3], b * v[2] + d * v[3], tx, ty];
     }
+    fn stroke_pad(&self) -> Result<f64, String> {
+        // Bound caps/joins too; a centerline alone need not lie in all affected cells.
+        let scale = self.m[0].hypot(self.m[2]).max(self.m[1].hypot(self.m[3]));
+        let pad = (0.5 * self.line_width * scale).max(0.5) * self.miter_limit.max(2.);
+        if !self.line_width.is_finite()
+            || self.line_width < 0.
+            || !self.miter_limit.is_finite()
+            || self.miter_limit < 1.
+            || !scale.is_finite()
+            || !pad.is_finite()
+        {
+            return Err(FLATTEN.into());
+        }
+        Ok(pad)
+    }
     fn opaque(&self) -> bool {
         self.fill_opaque && self.stroke_opaque && self.no_mask && self.normal_blend && self.supported_gs
     }
@@ -128,12 +153,16 @@ impl State {
             let num_one = value.and_then(|o| o.as_float().ok()) == Some(1.);
             let name = value.and_then(|o| o.as_name().ok());
             match key.as_slice() {
+                b"LW" | b"ML" => {
+                    let n = value.and_then(|o| o.as_float().ok()).map(f64::from).unwrap_or(f64::NAN);
+                    if key == b"LW" { self.line_width = n } else { self.miter_limit = n }
+                }
                 b"CA" => self.stroke_opaque = num_one,
                 b"ca" => self.fill_opaque = num_one,
                 b"SMask" => self.no_mask = name == Some(b"None"),
                 b"BM" => self.normal_blend = matches!(name, Some(b"Normal" | b"Compatible")),
                 // These parameters do not change whether basic dark glyphs are visible.
-                b"Type" | b"LW" | b"LC" | b"LJ" | b"ML" | b"D" | b"RI" | b"FL" | b"SM" => {}
+                b"Type" | b"LC" | b"LJ" | b"D" | b"RI" | b"FL" | b"SM" => {}
                 // Rendering effects (including a font replacement) which this reader cannot prove.
                 _ => self.supported_gs = false,
             }
@@ -175,6 +204,11 @@ impl Paint {
         let fonts = d.get_page_fonts(id).map_err(|_| BAD)?;
         let mut o = Self::default();
         let mut stack = Vec::new();
+        // Marked content is nested independently of graphics-state save/restore.
+        // Optional content can have different screen/print configurations. Do not
+        // infer visibility from a viewer default or from a named property alone.
+        let mut marked = Vec::new();
+        let mut conditional = false;
         let mut s = State {
             m: [1., 0., 0., 1., 0., 0.],
             clip: Rect::new(-1e7, -1e7, 1e7, 1e7),
@@ -187,6 +221,8 @@ impl Paint {
             no_mask: true,
             normal_blend: true,
             supported_gs: true,
+            line_width: 1.,
+            miter_limit: 10.,
             mode: 0,
             native_font: false,
         };
@@ -224,6 +260,14 @@ impl Paint {
             };
             let code = op.operator.as_str();
             match code {
+                "BMC" | "BDC" => {
+                    let Some(tag) = v.first().and_then(|o| o.as_name().ok()) else { return Err(FLATTEN.into()) };
+                    marked.push(conditional);
+                    conditional |= tag == b"OC";
+                }
+                "EMC" => conditional = marked.pop().ok_or(FLATTEN)?,
+                "w" => s.line_width = n(0)?,
+                "M" => s.miter_limit = n(0)?,
                 "q" => stack.push(s.clone()),
                 "Q" => s = stack.pop().ok_or(BAD)?,
                 "cm" => s.concat([n(0)?, n(1)?, n(2)?, n(3)?, n(4)?, n(5)?]),
@@ -269,6 +313,10 @@ impl Paint {
                 }
                 "Do" | "sh" => {
                     let name = v.first().and_then(|o| o.as_name().ok()).ok_or(BAD)?;
+                    let object = resource(d, id, if code == "Do" { b"XObject" } else { b"Shading" }, name);
+                    let own_layer = object
+                        .and_then(|o| o.as_stream().ok().map(|st| &st.dict).or_else(|| o.as_dict().ok()))
+                        .is_some_and(|dict| dict.has(b"OC"));
                     let bounds = if code == "Do" {
                         resource(d, id, b"XObject", name).and_then(|o| o.as_stream().ok()).and_then(|obj| {
                             match obj.dict.get_deref(b"Subtype", d).ok()?.as_name().ok()? {
@@ -295,8 +343,14 @@ impl Paint {
                     };
                     // With no provable bounds, PDF allows shading to fill the whole
                     // current clipping region. Never take absent bbox as no paint.
+                    if (conditional || own_layer) && bounds.is_none() {
+                        return Err(FLATTEN.into());
+                    }
                     let r = bounds.unwrap_or(s.clip).intersect(s.clip);
                     if r.x < r.r && r.y < r.b {
+                        if conditional || own_layer {
+                            o.layers.push(r);
+                        }
                         o.shapes.push(r);
                     }
                 }
@@ -349,7 +403,14 @@ impl Paint {
                     if o.words.len() + count > 180_000 {
                         return Err(BAD.into());
                     }
-                    o.words.extend(std::iter::repeat_n(Word { dark, clip: s.clip, group }, count));
+                    if conditional && !s.native_font && count != 0 {
+                        return Err(FLATTEN.into());
+                    }
+                    let stroke_pad = if conditional && matches!(s.mode, 1 | 2) { s.stroke_pad()? } else { 0. };
+                    o.words.extend(std::iter::repeat_n(
+                        Word { dark, conditional, stroke_pad, clip: s.clip, group },
+                        count,
+                    ));
                 }
                 "m" => {
                     finish(&mut pts, &mut paths, &mut curved);
@@ -376,7 +437,13 @@ impl Paint {
                     if code != "n" {
                         for &(r, _) in &paths {
                             // Only unfilled, dark, axis-aligned lines can serve as printed cell edges.
-                            if matches!(code, "S" | "s")
+                            if conditional {
+                                let stroked = matches!(code, "s" | "S" | "B" | "B*" | "b" | "b*");
+                                let bbox = if stroked { r.padded(s.stroke_pad()?) } else { r };
+                                o.layers.push(bbox.intersect(s.clip));
+                            }
+                            if !conditional
+                                && matches!(code, "S" | "s")
                                 && s.stroke
                                 && s.opaque()
                                 && ((r.r - r.x).abs() < 0.03 || (r.b - r.y).abs() < 0.03)
@@ -395,12 +462,15 @@ impl Paint {
                     }
                     paths.clear();
                 }
-                "ET" | "Tm" | "Tc" | "Tw" | "TL" | "Tz" | "Ts" | "TD" | "Td" | "T*" | "w" | "J" | "j" | "M" | "d"
-                | "i" | "ri" | "MP" | "BDC" | "BMC" | "EMC" | "DP" => {}
+                "ET" | "Tm" | "Tc" | "Tw" | "TL" | "Tz" | "Ts" | "TD" | "Td" | "T*" | "J" | "j" | "d" | "i" | "ri"
+                | "MP" | "DP" => {}
                 // An unclassified command may change positioning or paint an unknown area.
                 // Never trust a text-only interpretation in that case.
                 _ => return Err(format!("{BAD} (지원하지 않는 그리기 명령: {code})")),
             }
+        }
+        if !marked.is_empty() {
+            return Err(FLATTEN.into());
         }
         if !stack.is_empty() {
             return Err(BAD.into());
@@ -487,5 +557,28 @@ mod tests {
         assert!(!p.shapes[1].touches(Rect::new(36., 12., 40., 20.)));
         let normalized = Content::decode(&d.get_page_content(id).unwrap()).unwrap();
         assert!(normalized.operations.iter().all(|o| !matches!(o.operator.as_str(), "Do" | "sh")));
+    }
+    #[test]
+    fn decorative_layer_does_not_supply_confirmed_text_or_rules() {
+        // This is a one-line illustration, not a tax document. A structure tag by
+        // itself is not an optional layer; ending a nested structure tag must
+        // not turn off the surrounding layer scope.
+        let (mut d, id) = synthetic(
+            br#"
+            /P BMC BT /T 10 Tf 20 50 Td (A) Tj ET EMC
+            /OC /Illustration BDC /Span BMC BT /T 10 Tf 50 50 Td (B) Tj ET EMC
+            30 30 m 100 30 l S EMC
+            BT /T 10 Tf 90 50 Td (C) Tj ET"#,
+        );
+        let group = d.add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal("Illustration") });
+        let mut res = d.get_dictionary(id).unwrap().get_deref(b"Resources", &d).unwrap().as_dict().unwrap().clone();
+        res.set("Properties", dictionary! { "Illustration" => group });
+        d.get_object_mut(id).unwrap().as_dict_mut().unwrap().set("Resources", res);
+        let paint = Paint::scan_for_extraction(&mut d, id).unwrap();
+        let mut page = super::super::glyph::Page { paint: Some(paint), ..Default::default() };
+        pdf_extract::output_doc_page(&d, &mut page, 1).unwrap();
+        let text: String = page.chars.iter().filter(|g| g.readable).map(|g| g.text.as_str()).collect();
+        assert_eq!(text, "AC");
+        assert!(page.paint.unwrap().rules.is_empty(), "conditional lines are not confirmed table edges");
     }
 }

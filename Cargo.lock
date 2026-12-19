@@ -2855,6 +2855,7 @@ dependencies = [
  "calamine",
  "chrono",
  "rust_xlsxwriter",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -5181,6 +5182,7 @@ dependencies = [
  "pdf-extract",
  "rfd",
  "rust_decimal",
+ "rust_xlsxwriter",
  "same-file",
  "serde_json",
  "sha2 0.11.3",

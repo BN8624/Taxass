@@ -841,7 +841,11 @@ pub fn workbook_bytes(result: &ProcessingResult) -> Result<Vec<u8>, String> {
 
 /// 결과를 저장한다. 같은 이름의 파일이 열려 있으면 알기 쉬운 문구로 알린다.
 pub fn export_workbook(result: &ProcessingResult, path: &Path) -> Result<(), String> {
-    let bytes = workbook_bytes(result)?;
+    save_workbook_bytes(&workbook_bytes(result)?, path)
+}
+
+/// 생성된 결과를 저장한다. 호출자는 파일을 쓰기 직전에 원본을 재확인할 수 있다.
+pub fn save_workbook_bytes(bytes: &[u8], path: &Path) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("저장할 폴더를 만들 수 없습니다: {e}"))?;
     }

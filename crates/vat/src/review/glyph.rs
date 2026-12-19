@@ -1,4 +1,4 @@
-use super::paint::{Paint, Rect, Word};
+use super::paint::{FLATTEN, Paint, Rect, Word};
 use pdf_extract::{MediaBox, OutputDev, OutputError, Transform};
 
 // A character's baseline is more reliable than extraction order: forms commonly paint
@@ -43,6 +43,9 @@ impl Page {
         }
         Some(Rect::new(left, top.y, right, bottom.y))
     }
+    pub fn layer_at(&self, rect: Rect) -> bool {
+        self.paint.as_ref().is_some_and(|p| p.layers.iter().any(|r| r.touches(rect)))
+    }
     pub fn marked(&self, rect: Rect) -> bool {
         self.paint.as_ref().is_none_or(|p| p.shapes.iter().any(|s| s.touches(rect)))
     }
@@ -51,7 +54,7 @@ impl OutputDev for Page {
     fn begin_page(&mut self, _: u32, m: &MediaBox, _: Option<(f64, f64, f64, f64)>) -> Result<(), OutputError> {
         self.height = m.ury;
         if let Some(p) = &mut self.paint {
-            for r in p.rules.iter_mut().chain(&mut p.shapes) {
+            for r in p.rules.iter_mut().chain(&mut p.shapes).chain(&mut p.layers) {
                 *r = r.flip(self.height);
             }
         }
@@ -79,7 +82,7 @@ impl OutputDev for Page {
         if ![trm.m31, trm.m32, trm.m11, w, size, self.height].into_iter().all(f64::is_finite) {
             return Err(std::io::Error::other("문자 위치 오류").into());
         }
-        if self.chars.len() >= 150_000 {
+        if self.chars.len() + self.paint.as_ref().map_or(0, |p| p.layers.len()) >= 150_000 {
             return Err(std::io::Error::other("문자 수 제한").into());
         }
         // pdf-extract emits an empty string for a CID without a Unicode mapping.
@@ -87,6 +90,25 @@ impl OutputDev for Page {
         if c.is_empty() || !c.trim().is_empty() {
             let em = (size * trm.m22).abs();
             let end = trm.m31 + w * (size * trm.m11).abs();
+            if let Some(word) = self.active.filter(|w| w.conditional) {
+                // A layer's content is neither trusted text nor a blank. Retain
+                // its position even if the glyph itself could not be decoded.
+                let y = self.height - trm.m32;
+                if ![em, end, y, trm.m12, trm.m21].into_iter().all(f64::is_finite)
+                    || em <= 0.
+                    || end <= trm.m31
+                    || trm.m11 <= 0.
+                    || trm.m22 <= 0.
+                    || trm.m21.abs() >= 0.001
+                    || trm.m12.abs() >= 0.001
+                {
+                    return Err(std::io::Error::other(FLATTEN).into());
+                }
+                if let Some(p) = &mut self.paint {
+                    p.layers.push(Rect::new(trm.m31, y - em, end, y + 0.25 * em).padded(word.stroke_pad));
+                }
+                return Ok(());
+            }
             let readable = !c.is_empty()
                 && self.active.is_none_or(|w| {
                     let r = w.clip;
