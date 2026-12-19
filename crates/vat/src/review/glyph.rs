@@ -1,3 +1,4 @@
+use super::font_ink::Ink;
 use super::paint::{FLATTEN, Paint, Rect, Word};
 use pdf_extract::{MediaBox, OutputDev, OutputError, Transform};
 
@@ -20,6 +21,8 @@ pub(super) struct Page {
     pub paint: Option<Paint>,
     pub active: Option<Word>,
     pub height: f64,
+    pub(super) title_candidates: Vec<usize>,
+    pub strokes: Vec<(usize, Rect)>,
 }
 impl Page {
     pub fn bounds(&self, x: f64, y: f64) -> Option<Rect> {
@@ -45,6 +48,10 @@ impl Page {
     }
     pub fn layer_at(&self, rect: Rect) -> bool {
         self.paint.as_ref().is_some_and(|p| p.layers.iter().any(|r| r.touches(rect)))
+            || self.strokes.iter().any(|(i, r)| {
+                let g = &self.chars[*i];
+                r.touches(rect) && !(g.x >= rect.x && g.end <= rect.r && g.y >= rect.y && g.y <= rect.b)
+            })
     }
     pub fn marked(&self, rect: Rect) -> bool {
         self.paint.as_ref().is_none_or(|p| p.shapes.iter().any(|s| s.touches(rect)))
@@ -61,6 +68,19 @@ impl OutputDev for Page {
         Ok(())
     }
     fn end_page(&mut self) -> Result<(), OutputError> {
+        // Normalize the static glyph positions to the printed period label, so
+        // printing the entire form at another scale/translation remains valid.
+        let origin = (!self.title_candidates.is_empty()).then(|| super::pdf::printed_period_origin(self)).flatten();
+        for &i in &self.title_candidates {
+            let g = &self.chars[i];
+            let scale = g.em / 15.96;
+            if !origin
+                .is_some_and(|(x, y)| printed_title(&g.text, (g.x - x) / scale + 59.4, (g.y - y) / scale + 152.76))
+                && let Some(p) = &mut self.paint
+            {
+                p.layers.push(Rect::new(g.x - 0.1 * g.em, g.y - 1.1 * g.em, g.x + 1.1 * g.em, g.y + 0.3 * g.em));
+            }
+        }
         if self.paint.as_ref().is_some_and(|p| !p.words.is_empty()) {
             return Err(std::io::Error::other("PDF 문자 순서 불일치").into());
         }
@@ -73,6 +93,9 @@ impl OutputDev for Page {
         Ok(())
     }
     fn end_word(&mut self) -> Result<(), OutputError> {
+        if self.active.as_ref().and_then(|w| w.glyphs.as_ref()).is_some_and(|g| !g.is_empty()) {
+            return Err(std::io::Error::other(FLATTEN).into());
+        }
         Ok(())
     }
     fn end_line(&mut self) -> Result<(), OutputError> {
@@ -85,32 +108,82 @@ impl OutputDev for Page {
         if self.chars.len() + self.paint.as_ref().map_or(0, |p| p.layers.len()) >= 150_000 {
             return Err(std::io::Error::other("문자 수 제한").into());
         }
-        // pdf-extract emits an empty string for a CID without a Unicode mapping.
-        // A shown but undecodable glyph must not turn an amount cell into a blank.
-        if c.is_empty() || !c.trim().is_empty() {
-            let em = (size * trm.m22).abs();
-            let end = trm.m31 + w * (size * trm.m11).abs();
-            if let Some(word) = self.active.filter(|w| w.conditional) {
-                // A layer's content is neither trusted text nor a blank. Retain
-                // its position even if the glyph itself could not be decoded.
-                let y = self.height - trm.m32;
-                if ![em, end, y, trm.m12, trm.m21].into_iter().all(f64::is_finite)
-                    || em <= 0.
-                    || end <= trm.m31
-                    || trm.m11 <= 0.
-                    || trm.m22 <= 0.
-                    || trm.m21.abs() >= 0.001
-                    || trm.m12.abs() >= 0.001
-                {
-                    return Err(std::io::Error::other(FLATTEN).into());
-                }
-                if let Some(p) = &mut self.paint {
-                    p.layers.push(Rect::new(trm.m31, y - em, end, y + 0.25 * em).padded(word.stroke_pad));
-                }
-                return Ok(());
+        let em = (size * trm.m22).abs();
+        let end = trm.m31 + w * (size * trm.m11).abs();
+        let whitespace = !c.is_empty() && c.trim().is_empty();
+        if let Some(word) = &mut self.active {
+            let evidence = match &mut word.glyphs {
+                Some(g) => g.pop_front().ok_or_else(|| std::io::Error::other(FLATTEN))?,
+                None => Default::default(),
+            };
+            let approved = evidence.title
+                && word.plain_fill
+                && (!word.clip_known
+                    || match evidence.ink {
+                        Ink::Blank => true,
+                        Ink::Bounds(r) => {
+                            trm.m31 + r.x * em >= word.clip.x
+                                && trm.m31 + r.r * em <= word.clip.r
+                                && trm.m32 + r.y * em >= word.clip.y
+                                && trm.m32 + r.b * em <= word.clip.b
+                        }
+                        Ink::Unknown => false,
+                    })
+                && !word.conditional
+                && trm.m11 > 0.
+                && trm.m22 > 0.
+                && em > 0.
+                && (trm.m11 * size / em - 1.).abs() < 0.001
+                && trm.m12.abs() < 0.0001
+                && trm.m21.abs() < 0.0001;
+            if approved && !whitespace && !c.is_empty() {
+                self.title_candidates.push(self.chars.len());
             }
+            if word.conditional || word.stroke_pad > 0. || (word.type3 && !approved) || whitespace || c.is_empty() {
+                let clip = word.clip;
+                let ink = if evidence.title && !word.plain_fill { Ink::Unknown } else { evidence.ink };
+                let extent = match ink {
+                    Ink::Blank if whitespace => return Ok(()),
+                    Ink::Blank if c.is_empty() => Rect::new(trm.m31, trm.m32, end, trm.m32 + em),
+                    Ink::Blank => return Err(std::io::Error::other(FLATTEN).into()),
+                    Ink::Bounds(r) => {
+                        let pt = |x: f64, y: f64| {
+                            (trm.m31 + size * (trm.m11 * x + trm.m21 * y), trm.m32 + size * (trm.m12 * x + trm.m22 * y))
+                        };
+                        let points = [pt(r.x, r.y), pt(r.x, r.b), pt(r.r, r.y), pt(r.r, r.b)];
+                        if !points.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
+                            return Err(std::io::Error::other(FLATTEN).into());
+                        }
+                        Rect::of(&points).unwrap().padded(word.stroke_pad).intersect(clip)
+                    }
+                    Ink::Unknown if word.clip_known => clip,
+                    Ink::Unknown => return Err(std::io::Error::other(FLATTEN).into()),
+                };
+                if !matches!(ink, Ink::Unknown)
+                    && ((c.is_empty() && !word.type3 && !word.conditional)
+                        || !whitespace
+                            && !c.is_empty()
+                            && word.dark
+                            && !word.conditional
+                            && !word.type3
+                            && word.stroke_pad > 0.
+                            && word.stroke_width <= 0.08 * em)
+                {
+                    self.strokes.push((self.chars.len(), extent.flip(self.height)));
+                } else {
+                    if extent.x <= extent.r
+                        && extent.y <= extent.b
+                        && let Some(p) = &mut self.paint
+                    {
+                        p.layers.push(extent.flip(self.height));
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        if !whitespace {
             let readable = !c.is_empty()
-                && self.active.is_none_or(|w| {
+                && self.active.as_ref().is_none_or(|w| {
                     let r = w.clip;
                     w.dark
                         && trm.m11 > 0.
@@ -125,7 +198,7 @@ impl OutputDev for Page {
             self.chars.push(Glyph {
                 em,
                 readable,
-                group: self.active.map_or(0, |w| w.group),
+                group: self.active.as_ref().map_or(0, |w| w.group),
                 x: trm.m31,
                 end: trm.m31 + w * (size * trm.m11).abs(),
                 y: self.height - trm.m32,
@@ -133,5 +206,83 @@ impl OutputDev for Page {
             });
         }
         Ok(())
+    }
+}
+
+// Only the fixed title letters of the verified 2026.3.20 master form may be
+// interpreted as static labels. Its font never supplies monetary or identity values.
+fn printed_title(c: &str, x: f64, y: f64) -> bool {
+    const TITLE: &[(&str, f64, f64)] = &[
+        ("일", 74.40, 100.80),
+        ("반", 89.64, 100.80),
+        ("과", 105.00, 100.80),
+        ("세", 120.24, 100.80),
+        ("자", 135.48, 100.80),
+        ("부", 158.04, 100.80),
+        ("가", 173.40, 100.80),
+        ("가", 188.64, 100.80),
+        ("치", 203.88, 100.80),
+        ("세", 219.24, 100.80),
+        ("[", 246.84, 84.84),
+        ("]", 261.00, 84.84),
+        ("예", 267.24, 84.84),
+        ("정", 284.04, 84.84),
+        ("[", 308.88, 84.84),
+        ("]", 323.04, 84.84),
+        ("확", 329.28, 84.84),
+        ("정", 346.08, 84.84),
+        ("[", 246.84, 100.80),
+        ("]", 261.00, 100.80),
+        ("기", 267.24, 100.80),
+        ("한", 284.04, 100.80),
+        ("후", 300.84, 100.80),
+        ("과", 317.64, 100.80),
+        ("세", 334.44, 100.80),
+        ("표", 351.24, 100.80),
+        ("준", 368.04, 100.80),
+        ("[", 246.84, 116.88),
+        ("]", 261.00, 116.88),
+        ("영", 267.24, 116.88),
+        ("세", 284.04, 116.88),
+        ("율", 300.84, 116.88),
+        ("등", 325.68, 116.88),
+        ("조", 350.40, 116.88),
+        ("기", 367.20, 116.88),
+        ("환", 384.00, 116.88),
+        ("급", 400.80, 116.88),
+        ("신", 420.96, 100.80),
+        ("고", 437.76, 100.80),
+        ("서", 454.56, 100.80),
+    ];
+    TITLE.iter().any(|&(letter, l, t)| c == letter && (x - l).abs() < 0.1 && (y - t).abs() < 0.1)
+}
+
+#[cfg(test)]
+mod ink_tests {
+    use super::*;
+    use crate::review::font_ink::GlyphPaint;
+    #[test]
+    fn uncertain_ink_is_transformed_locally_or_requires_flattening() {
+        let mut p = Page { height: 100., paint: Some(Paint::default()), ..Page::default() };
+        let local = Ink::Bounds(Rect::new(1., 0., 2., 1.));
+        let word = |ink| Word {
+            dark: false,
+            plain_fill: false,
+            conditional: true,
+            type3: false,
+            stroke_width: 0.,
+            stroke_pad: 2.,
+            group: 1,
+            clip: Rect::new(0., 0., 180., 100.),
+            clip_known: false,
+            glyphs: Some([GlyphPaint { ink, title: false }].into()),
+        };
+        let trm = Transform::row_major(1., 0., 0., 1., 5., 50.);
+        p.active = Some(word(local));
+        p.output_character(&trm, 0.3, 0., 10., "").unwrap();
+        assert!(p.layer_at(Rect::new(24., 40., 26., 50.)));
+        assert!(!p.layer_at(Rect::new(4., 39., 7., 52.)));
+        p.active = Some(word(Ink::Unknown));
+        assert!(p.output_character(&trm, 1., 0., 10., "x").is_err());
     }
 }

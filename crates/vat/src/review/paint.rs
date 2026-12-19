@@ -1,11 +1,12 @@
 //! pdf-extract reports text even when it is not painted and does not report all path
 //! painting operators. Read the graphics stream alongside its glyph callbacks. It records
 //! local obstructions so unrelated cells can still be compared.
+use super::font_ink::{Font, GlyphPaint};
 use pdf_extract::{
     Dictionary, Document, Object, ObjectId, Stream,
     content::{Content, Operation},
 };
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 pub(super) const FLATTEN: &str =
     "선택 레이어의 표시 범위를 확인할 수 없습니다. 보이는 상태로 평면화한 PDF를 선택하세요.";
 const BAD: &str = "표시 상태를 확인할 수 없는 PDF입니다. 일반 인쇄 PDF를 선택하세요.";
@@ -20,7 +21,7 @@ impl Rect {
     pub fn new(x: f64, y: f64, r: f64, b: f64) -> Self {
         Self { x: x.min(r), y: y.min(b), r: x.max(r), b: y.max(b) }
     }
-    fn of(points: &[(f64, f64)]) -> Option<Self> {
+    pub(super) fn of(points: &[(f64, f64)]) -> Option<Self> {
         let &(x, y) = points.first()?;
         let mut s = Self::new(x, y, x, y);
         for &(v, w) in points {
@@ -31,7 +32,7 @@ impl Rect {
         }
         Some(s)
     }
-    fn intersect(self, v: Self) -> Self {
+    pub(super) fn intersect(self, v: Self) -> Self {
         Self { x: self.x.max(v.x), y: self.y.max(v.y), r: self.r.min(v.r), b: self.b.min(v.b) }
     }
     pub fn touches(self, v: Self) -> bool {
@@ -44,11 +45,16 @@ impl Rect {
         Self { x: self.x, r: self.r, y: h - self.b, b: h - self.y }
     }
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Word {
     pub dark: bool,
     pub conditional: bool,
+    pub type3: bool,
+    pub plain_fill: bool,
+    pub clip_known: bool,
+    pub glyphs: Option<VecDeque<GlyphPaint>>,
     pub stroke_pad: f64,
+    pub stroke_width: f64,
     pub clip: Rect,
     pub group: usize,
 }
@@ -118,6 +124,8 @@ struct State {
     miter_limit: f64,
     mode: i64,
     native_font: bool,
+    font_name: Vec<u8>,
+    clip_known: bool,
 }
 impl State {
     fn pt(&self, x: f64, y: f64) -> (f64, f64) {
@@ -132,7 +140,8 @@ impl State {
     fn stroke_pad(&self) -> Result<f64, String> {
         // Bound caps/joins too; a centerline alone need not lie in all affected cells.
         let scale = self.m[0].hypot(self.m[2]).max(self.m[1].hypot(self.m[3]));
-        let pad = (0.5 * self.line_width * scale).max(0.5) * self.miter_limit.max(2.);
+        let radius = if self.line_width == 0. { 0.5 } else { 0.5 * self.line_width * scale };
+        let pad = radius * self.miter_limit.max(2.);
         if !self.line_width.is_finite()
             || self.line_width < 0.
             || !self.miter_limit.is_finite()
@@ -202,6 +211,8 @@ impl Paint {
 
     fn scan(d: &Document, id: ObjectId, decoded: &Content<Vec<Operation>>) -> Result<Self, String> {
         let fonts = d.get_page_fonts(id).map_err(|_| BAD)?;
+        let mut ink_fonts: BTreeMap<Vec<u8>, Font> = BTreeMap::new();
+        let mut glyph_bytes = 0usize;
         let mut o = Self::default();
         let mut stack = Vec::new();
         // Marked content is nested independently of graphics-state save/restore.
@@ -225,6 +236,8 @@ impl Paint {
             miter_limit: 10.,
             mode: 0,
             native_font: false,
+            font_name: vec![],
+            clip_known: false,
         };
         let mut pts: Vec<(f64, f64)> = Vec::new();
         let mut paths: Vec<(Rect, bool)> = Vec::new();
@@ -343,12 +356,12 @@ impl Paint {
                     };
                     // With no provable bounds, PDF allows shading to fill the whole
                     // current clipping region. Never take absent bbox as no paint.
-                    if (conditional || own_layer) && bounds.is_none() {
+                    if bounds.is_none() && !s.clip_known {
                         return Err(FLATTEN.into());
                     }
                     let r = bounds.unwrap_or(s.clip).intersect(s.clip);
                     if r.x < r.r && r.y < r.b {
-                        if conditional || own_layer {
+                        if conditional || own_layer || bounds.is_none() {
                             o.layers.push(r);
                         }
                         o.shapes.push(r);
@@ -362,6 +375,10 @@ impl Paint {
                 }
                 "Tf" => {
                     let name = v.first().and_then(|o| o.as_name().ok()).ok_or(BAD)?;
+                    s.font_name = name.to_vec();
+                    ink_fonts
+                        .entry(name.to_vec())
+                        .or_insert_with(|| fonts.get(name).map_or(Font::Unknown, |f| Font::from_resource(d, f)));
                     s.native_font = fonts
                         .get(name)
                         .and_then(|f| f.get(b"Subtype").ok())
@@ -403,14 +420,30 @@ impl Paint {
                     if o.words.len() + count > 180_000 {
                         return Err(BAD.into());
                     }
-                    if conditional && !s.native_font && count != 0 {
-                        return Err(FLATTEN.into());
+                    let stroke_pad = if matches!(s.mode, 1 | 2) { s.stroke_pad()? } else { 0. };
+                    let operands =
+                        if code == "TJ" { v[0].as_array().map_err(|_| BAD)?.as_slice() } else { &v[v.len() - 1..] };
+                    for operand in operands {
+                        if let Object::String(bytes, _) = operand {
+                            glyph_bytes = glyph_bytes.saturating_add(bytes.len());
+                            if glyph_bytes > 600_000 {
+                                return Err(BAD.into());
+                            }
+                            let glyphs = ink_fonts.get_mut(&s.font_name).and_then(|f| f.glyphs(bytes));
+                            o.words.push_back(Word {
+                                dark,
+                                conditional,
+                                stroke_pad,
+                                clip: s.clip,
+                                group,
+                                glyphs,
+                                type3: !s.native_font,
+                                stroke_width: 2. * stroke_pad / s.miter_limit.max(2.),
+                                plain_fill: s.mode == 0 && s.dark && s.stroke && s.miter_limit <= 10. && s.opaque(),
+                                clip_known: s.clip_known,
+                            });
+                        }
                     }
-                    let stroke_pad = if conditional && matches!(s.mode, 1 | 2) { s.stroke_pad()? } else { 0. };
-                    o.words.extend(std::iter::repeat_n(
-                        Word { dark, conditional, stroke_pad, clip: s.clip, group },
-                        count,
-                    ));
                 }
                 "m" => {
                     finish(&mut pts, &mut paths, &mut curved);
@@ -458,6 +491,7 @@ impl Paint {
                             return Err("사각형이 아닌 PDF 클리핑은 지원하지 않습니다.".into());
                         };
                         s.clip = s.clip.intersect(*r);
+                        s.clip_known = true;
                         pending_clip = false;
                     }
                     paths.clear();

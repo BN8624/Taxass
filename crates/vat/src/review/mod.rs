@@ -1,6 +1,7 @@
 //! Final review of saved Taxass XLSX against a text-native general VAT return.
 //! All comparisons are read-only. No OCR, AI, network or credential access.
 mod eval;
+mod font_ink;
 mod glyph;
 mod package;
 mod paint;

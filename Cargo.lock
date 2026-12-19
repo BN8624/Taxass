@@ -5623,11 +5623,14 @@ dependencies = [
  "chrono",
  "pdf-extract",
  "quick-xml 0.41.0",
+ "read-fonts",
  "regex",
  "rust_decimal",
  "rust_xlsxwriter",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
+ "ttf-parser",
  "zip",
 ]
 

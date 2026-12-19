@@ -53,6 +53,11 @@ impl Line<'_> {
         Some((l?, r))
     }
 }
+pub(super) fn printed_period_origin(p: &Page) -> Option<(f64, f64)> {
+    let line = lines(p).into_iter().find(|l| l.text.contains("신고기간"))?;
+    let x = line.span("신고기간")?.0;
+    Some((x, line.g.iter().find(|g| g.x == x && g.text.starts_with('신'))?.y))
+}
 fn region(p: &Page, min: f64, max: f64, y: f64, dy: f64) -> Vec<&Glyph> {
     let mut g: Vec<_> = p.chars.iter().filter(|g| g.x >= min && g.x < max && (g.y - y).abs() < dy).collect();
     g.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -156,6 +161,7 @@ fn checked(p: &Page, ls: &[Line<'_>], at: f64, k: &str) -> Result<bool, String> 
     let left = l.g.iter().rev().find(|g| g.text == "[" && g.x < right.x).ok_or("체크 칸 왼쪽 경계 누락")?;
     let size = left.em;
     let boxr = Rect::new(left.end + 0.05, l.y - size * 0.89, right.x - 0.05, l.y + size * 0.17);
+    clear_layer(p, boxr)?;
     if boxr.r - boxr.x <= 1. || p.marked(boxr) {
         return Err("선·도형으로 표시된 체크 칸을 판독하지 못했습니다.".into());
     }
@@ -174,10 +180,34 @@ fn compact(s: &str) -> String {
 fn metadata(p: &Page, ls: &[Line<'_>]) -> Result<(String, NaiveDate, NaiveDate, u8, String), String> {
     let at = ls.iter().find(|l| l.text.contains("신고기간")).ok_or("PDF 신고기간 누락")?;
     let date_glyphs = region(p, f64::NEG_INFINITY, f64::INFINITY, at.y, 3.5);
-    // The form title, filing-kind restrictions (including an optional correction
-    // label), and filing period are identified from this header band. Do not
-    // accept a shorter, apparently valid header after removing conditional text.
-    clear_layer(p, Rect::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, at.y + 3.5))?;
+    // Trust only the identity lines, including the space between their printed
+    // choices. A bounded decoration in the page margin is not a filing field.
+    let mut header: Option<Rect> = None;
+    for line in ls.iter().filter(|l| {
+        l.y <= at.y
+            && [
+                "별지제21호서식",
+                "개정2026.3.20.",
+                "부가가치세",
+                "예정",
+                "확정",
+                "기한후과세표준",
+                "영세율등조기환급",
+                "신고기간",
+            ]
+            .iter()
+            .any(|key| l.text.contains(key))
+    }) {
+        if let Some(bounds) = text_bounds(&line.g) {
+            clear_layer(p, bounds)?;
+            header = Some(header.map_or(bounds, |a| {
+                Rect::new(a.x.min(bounds.x), a.y.min(bounds.y), a.r.max(bounds.r), a.b.max(bounds.b))
+            }));
+        }
+    }
+    if let Some(r) = header {
+        clear_layer(p, r)?;
+    }
     if date_glyphs.iter().any(|g| !g.readable && g.text.chars().any(|v| v.is_ascii_digit())) {
         return Err("신고기간의 보이는 숫자를 확인할 수 없습니다.".into());
     }
@@ -210,6 +240,15 @@ fn metadata(p: &Page, ls: &[Line<'_>]) -> Result<(String, NaiveDate, NaiveDate, 
         .map(|v| v.1)
         .fold(h_left.1, f64::max);
     let bounds = p.bounds((end_label + h_right) / 2., h.y + 1.).ok_or("PDF 상호 칸 테두리 누락")?;
+    for line in ls.iter().filter(|line| (line.y - h.y).abs() < 11.) {
+        for label in ["상호", "성명", "(법인명)", "(대표자명)"] {
+            if let Some((x, r)) = line.span(label)
+                && let Some(band) = text_bounds(&line.g)
+            {
+                clear_layer(p, Rect::new(x, band.y, r, band.b))?;
+            }
+        }
+    }
     clear_layer(p, bounds)?;
     if bounds.x < end_label || bounds.r > h_right || p.marked(interior(bounds)) {
         return Err("PDF 상호 칸 전체를 확인할 수 없습니다.".into());
@@ -501,5 +540,16 @@ mod first_page_policy {
             attrs.set("Annots", untrusted);
             assert!(check_annotations(&d, &attrs).is_err());
         }
+    }
+    #[test]
+    fn verified_top_margin_does_not_identify_the_return() {
+        let mut d = Document::load_mem(include_bytes!("../../tests/review-fixtures/return.pdf")).unwrap();
+        let id = d.get_pages()[&1];
+        let mut p = Page { paint: Some(Paint::scan_for_extraction(&mut d, id).unwrap()), ..Default::default() };
+        pdf_extract::output_doc_page(&d, &mut p, 1).unwrap();
+        let original = parse_body(&p, 1).unwrap();
+        p.paint.as_mut().unwrap().layers.push(Rect::new(3., 3., 6., 6.));
+        let with_decoration = parse_body(&p, 1).expect("blank margin isn't an identity field");
+        assert_eq!(with_decoration.values, original.values);
     }
 }
