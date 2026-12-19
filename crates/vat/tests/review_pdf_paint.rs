@@ -153,23 +153,30 @@ fn unchanged_rows(pdf: &[u8]) {
 
 #[test]
 fn standard_times_footer_keeps_all_31_amounts() {
-    check_footer("Times-Roman");
+    check_footer("Times-Roman", "Printed by Test");
 }
 #[test]
 fn unembedded_arial_footer_keeps_all_31_amounts() {
-    check_footer("Arial");
+    check_footer("Arial", "Printed by Test");
 }
 #[test]
 fn embedded_winansi_truetype_footer_keeps_all_31_amounts() {
-    check_footer("DejaVuSans");
+    check_footer("DejaVuSans", "Printed by Test");
 }
 
-fn check_footer(base: &str) {
+#[test]
+fn ordinary_page_numbers_in_supported_pdf_footers_preserve_all_amounts() {
+    for font in ["Times-Roman", "Arial"] {
+        check_footer(font, "Page 1");
+    }
+}
+
+fn check_footer(base: &str, text: &str) {
     let pdf = document(|d, p, s| {
         let font = footer_font(d, base);
         let id = d.add_object(font);
         add_resource(d, p, "Font", "Footer", id);
-        format!("{s}\nq 0 g BT /Footer 8 Tf 30 10 Td (Printed by Test) Tj ET Q\n")
+        format!("{s}\nq 0 g BT /Footer 8 Tf 30 10 Td ({text}) Tj ET Q\n")
     });
     unchanged_rows(&pdf);
 }

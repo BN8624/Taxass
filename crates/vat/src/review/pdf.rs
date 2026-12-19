@@ -553,3 +553,60 @@ mod first_page_policy {
         assert_eq!(with_decoration.values, original.values);
     }
 }
+
+#[cfg(test)]
+mod amount_evidence_tests {
+    use super::*;
+    use crate::review::font_ink::{GlyphPaint, Ink};
+    use crate::review::paint::Word;
+    use pdf_extract::{OutputDev, Transform};
+
+    // Exercise the extractor callback and comparison result directly; these are
+    // abstract glyph observations, not saved or modified PDF documents.
+    fn observed(ink: Ink, text: &str, clip_known: bool) -> Result<Page, pdf_extract::OutputError> {
+        let paint = Paint {
+            rules: vec![Rect::new(0., 40., 80., 40.), Rect::new(0., 60., 80., 60.), Rect::new(40., 40., 40., 60.)],
+            ..Default::default()
+        };
+        let mut p = Page {
+            height: 100.,
+            paint: Some(paint),
+            active: Some(Word {
+                dark: true,
+                conditional: false,
+                stroke_width: 0.,
+                stroke_pad: 0.,
+                type3: false,
+                group: 1,
+                plain_fill: true,
+                clip_known,
+                clip: Rect::new(1., 41., 39., 59.),
+                glyphs: Some([GlyphPaint { ink, ..Default::default() }].into()),
+            }),
+            ..Page::default()
+        };
+        p.output_character(&Transform::row_major(1., 0., 0., 1., 10., 50.), 0.6, 0., 8., text)?;
+        Ok(p)
+    }
+
+    #[test]
+    fn blank_ink_is_zero_only_for_actual_whitespace() {
+        for (ink, text, expected) in [
+            (Ink::Blank, " ", Some(0)),
+            (Ink::Bounds(Rect::new(0., 0., 0.5, 0.8)), "7", Some(7)),
+            (Ink::Blank, "7", None),
+        ] {
+            let p = observed(ink, text, false).unwrap();
+            assert_eq!(cell_amount(&p, 20., 50.).ok(), expected);
+            assert_eq!(cell_amount(&p, 60., 50.).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn unknown_numeric_ink_needs_a_proven_affected_area() {
+        let p = observed(Ink::Unknown, "7", true).unwrap();
+        assert!(cell_amount(&p, 20., 50.).is_err());
+        assert_eq!(cell_amount(&p, 60., 50.).unwrap(), 0);
+        assert!(observed(Ink::Unknown, "7", false).is_err());
+    }
+}

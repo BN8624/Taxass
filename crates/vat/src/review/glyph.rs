@@ -116,6 +116,37 @@ impl OutputDev for Page {
                 Some(g) => g.pop_front().ok_or_else(|| std::io::Error::other(FLATTEN))?,
                 None => Default::default(),
             };
+            // An extracted token is not a visible amount when the underlying glyph
+            // is empty or its ink cannot be bounded. Preserve the claimed position:
+            // dropping the token alone would make a non-verifiable cell look empty.
+            let money_token = c.chars().any(|ch| ch.is_ascii_digit()) || matches!(c, "," | "-" | "−" | "△" | "(" | ")");
+            let standard_amount = evidence.standard_amount.is_some_and(|code| c.as_bytes() == [code]);
+            if !c.is_empty()
+                && !whitespace
+                && (matches!(evidence.ink, Ink::Blank)
+                    || (money_token && !standard_amount && matches!(evidence.ink, Ink::Unknown)))
+            {
+                if !(trm.m11 > 0.
+                    && trm.m22 > 0.
+                    && trm.m12 == 0.
+                    && trm.m21 == 0.
+                    && em > 0.
+                    && em.is_finite()
+                    && end.is_finite()
+                    && end > trm.m31)
+                {
+                    return Err(std::io::Error::other(FLATTEN).into());
+                }
+                let p = self.paint.as_mut().ok_or_else(|| std::io::Error::other(FLATTEN))?;
+                if matches!(evidence.ink, Ink::Unknown) {
+                    if !word.clip_known {
+                        return Err(std::io::Error::other(FLATTEN).into());
+                    }
+                    p.layers.push(word.clip.flip(self.height));
+                }
+                p.layers.push(Rect::new(trm.m31, trm.m32 - 0.25 * em, end, trm.m32 + em).flip(self.height));
+                return Ok(());
+            }
             let approved = evidence.title.is_some_and(|letter| c.chars().eq([letter]))
                 && word.plain_fill
                 && (!word.clip_known
@@ -275,7 +306,7 @@ mod ink_tests {
             group: 1,
             clip: Rect::new(0., 0., 180., 100.),
             clip_known: false,
-            glyphs: Some([GlyphPaint { ink, title: None }].into()),
+            glyphs: Some([GlyphPaint { ink, ..Default::default() }].into()),
         };
         let trm = Transform::row_major(1., 0., 0., 1., 5., 50.);
         p.active = Some(word(local));

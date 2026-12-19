@@ -16,6 +16,9 @@ pub(super) enum Ink {
 pub(super) struct GlyphPaint {
     pub ink: Ink,
     pub title: Option<char>,
+    // Only an unembedded supported Latin face with an unmodified encoding
+    // may back plain ASCII monetary text independently of outline bounds.
+    pub standard_amount: Option<u8>,
 }
 pub(super) enum Font {
     Simple { space: Ink, other: Ink },
@@ -110,7 +113,20 @@ impl Font {
     pub fn glyphs(&mut self, bytes: &[u8]) -> Option<VecDeque<GlyphPaint>> {
         match self {
             Self::Simple { space, other } => Some(
-                bytes.iter().map(|&b| GlyphPaint { ink: if b == 32 { *space } else { *other }, title: None }).collect(),
+                bytes
+                    .iter()
+                    .map(|&b| GlyphPaint {
+                        ink: if b == 32 {
+                            *space
+                        } else if b.is_ascii_graphic() {
+                            *other
+                        } else {
+                            Ink::Unknown
+                        },
+                        standard_amount: (b.is_ascii_digit() || b",()-".contains(&b)).then_some(b),
+                        ..Default::default()
+                    })
+                    .collect(),
             ),
             Self::SingleByte { glyphs } => Some(bytes.iter().map(|&b| glyphs[b as usize]).collect()),
             Self::Cid { bytes: font, map, cache, cff_gids } if bytes.len().is_multiple_of(2) => {
@@ -158,7 +174,7 @@ impl Font {
                                 };
                                 glyf_ink(&face, gid)
                             });
-                            GlyphPaint { ink, title: None }
+                            GlyphPaint { ink, ..Default::default() }
                         })
                         .collect(),
                 )
@@ -203,29 +219,52 @@ fn simple_font(d: &Document, f: &Dictionary, subtype: &[u8]) -> Option<Font> {
                 return Some(Font::SingleByte {
                     glyphs: Box::new(std::array::from_fn(|code| {
                         let ink = t.glyph_index(code as u32).map_or(Ink::Unknown, |id| glyf_ink(&face, id.0));
-                        GlyphPaint { ink, title: None }
+                        GlyphPaint { ink, ..Default::default() }
                     })),
                 });
             }
             if flags & 36 != 32 || !latin {
                 return None;
             }
-            // Non-symbolic simple codes can resolve by Unicode, Mac Roman, or glyph name.
-            // Accept the outline only when all available selectors agree on this space.
-            let mut selected = face.glyph_index_by_name("space");
-            for table in face.tables().cmap?.subtables {
-                if !table.is_unicode()
-                    && !(table.platform_id == ttf_parser::PlatformId::Macintosh && table.encoding_id == 0)
-                {
-                    return None;
+            // StandardEncoding and WinAnsi agree on the monetary ASCII codes.
+            // Only record ink when glyph-name, Unicode and Mac Roman selectors agree.
+            let selected = |code: u8, name: &str| -> Option<Ink> {
+                let mut gid = face.glyph_index_by_name(name);
+                for table in face.tables().cmap?.subtables {
+                    if !table.is_unicode()
+                        && !(table.platform_id == ttf_parser::PlatformId::Macintosh && table.encoding_id == 0)
+                    {
+                        return None;
+                    }
+                    let next = table.glyph_index(u32::from(code))?;
+                    if gid.is_some_and(|prev| prev != next) {
+                        return None;
+                    }
+                    gid = Some(next);
                 }
-                let gid = table.glyph_index(0x20)?;
-                if selected.is_some_and(|prev| prev != gid) {
-                    return None;
-                }
-                selected = Some(gid);
+                Some(glyf_ink(&face, gid?.0))
+            };
+            let mut glyphs = Box::new([GlyphPaint::default(); 256]);
+            glyphs[32].ink = selected(b' ', "space")?;
+            for (&code, name) in b"0123456789,()-".iter().zip([
+                "zero",
+                "one",
+                "two",
+                "three",
+                "four",
+                "five",
+                "six",
+                "seven",
+                "eight",
+                "nine",
+                "comma",
+                "parenleft",
+                "parenright",
+                "hyphen",
+            ]) {
+                glyphs[usize::from(code)].ink = selected(code, name).unwrap_or(Ink::Unknown);
             }
-            return Some(Font::Simple { space: glyf_ink(&face, selected?.0), other: Ink::Unknown });
+            return Some(Font::SingleByte { glyphs });
         }
         if flags & 36 != 32 || obj(d, desc, b"FontName")?.as_name().ok()? != base {
             return None;
@@ -336,6 +375,7 @@ fn type3(d: &Document, f: &Dictionary) -> Option<Box<[GlyphPaint; 256]>> {
                 filled_ink(&bytes, matrix).unwrap_or(Ink::Unknown)
             },
             title,
+            ..Default::default()
         };
     }
     Some(out)
