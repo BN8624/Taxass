@@ -46,16 +46,10 @@ struct CompanyCheck {
 }
 
 impl CompanyCheck {
-    fn check_sheet(&mut self, file: &str, sheet: &RawSheet, contributes: bool) -> Result<()> {
+    fn check_sheet(&mut self, file: &str, sheet: &RawSheet, layout: &SheetLayout, contributes: bool) -> Result<()> {
         let source = format!("{file} / {}", sheet.name);
         let mut marked = false;
-        for cell in sheet
-            .rows
-            .iter()
-            .take(12)
-            .take_while(|r| opening_columns(r).is_none() && Columns::from_header(r).is_none())
-            .flatten()
-        {
+        for cell in layout.fields(sheet) {
             let Some((key, value)) = cell.get_string().and_then(label_value) else { continue };
             if compact(key) != "회사명" || value.is_empty() {
                 continue;
@@ -77,26 +71,134 @@ impl CompanyCheck {
     }
 }
 
-fn opening_year(book: &[RawSheet]) -> Option<i32> {
-    book.iter().flat_map(|sheet| sheet.rows.iter().take(12)).flatten().find_map(|c| {
-        let (key, value) = label_value(c.get_string()?)?;
-        matches!(compact(key).as_str(), "년도" | "연도")
-            .then(|| value.trim_end_matches('년').trim().parse().ok())
-            .flatten()
-    })
-}
-
 fn full_date(s: &str) -> Option<NaiveDate> {
     ["%Y-%m-%d", "%Y.%m.%d", "%Y/%m/%d", "%Y%m%d"]
         .iter()
         .find_map(|format| NaiveDate::parse_from_str(s.trim(), format).ok())
 }
 
-fn declared_period(book: &RawBook) -> Option<(NaiveDate, NaiveDate)> {
-    book.iter().flat_map(|sheet| sheet.rows.iter().take(12)).flatten().find_map(|c| {
-        let (start, end) = c.get_string()?.split_once(['~', '～'])?;
-        Some((full_date(start)?, full_date(end)?))
-    })
+type Dates = (NaiveDate, NaiveDate);
+fn period_field(raw: &str) -> Option<Dates> {
+    let raw = label_value(raw)
+        .filter(|(key, _)| matches!(compact(key).as_str(), "조회기간" | "기간"))
+        .map_or(raw, |(_, v)| v);
+    let (a, b) = raw.split_once(['~', '～'])?;
+    Some((full_date(a)?, full_date(b)?))
+}
+fn year_field(raw: &str) -> Option<i32> {
+    let (key, value) = label_value(raw)?;
+    matches!(compact(key).as_str(), "년도" | "연도").then(|| value.trim_end_matches('년').trim().parse().ok()).flatten()
+}
+
+// The first preamble can span any number of lines. Later page preambles
+// must lead into a repeated table header; ordinary postings remain body rows.
+struct SheetLayout {
+    titles: Vec<bool>,
+    data: bool,
+    table: bool,
+}
+impl SheetLayout {
+    fn fields<'a>(&'a self, sheet: &'a RawSheet) -> impl Iterator<Item = &'a Data> {
+        sheet.rows.iter().zip(&self.titles).filter(|(_, title)| **title).flat_map(|(r, _)| r)
+    }
+    fn new(sheet: &RawSheet, role: FileRole) -> Self {
+        let mut titles = vec![false; sheet.rows.len()];
+        let mut first = true;
+        for (i, row) in sheet.rows.iter().enumerate() {
+            let header = match role {
+                FileRole::Ledger => Columns::from_header(row).is_some(),
+                FileRole::Openings => opening_columns(row).is_some(),
+            };
+            if !header {
+                continue;
+            }
+            if first {
+                titles[..i].fill(true);
+                first = false;
+            } else {
+                for j in (0..i).rev() {
+                    if !sheet.rows[j].iter().all(|c| {
+                        matches!(c, Data::Empty)
+                            || c.get_string().is_some_and(|v| {
+                                v.trim().is_empty()
+                                    || period_field(v).is_some()
+                                    || matches!(compact(v).as_str(), "계정별원장" | "거래처별초기이월")
+                                    || label_value(v).is_some_and(|(k, _)| {
+                                        matches!(compact(k).as_str(), "회사명" | "계정과목" | "년도" | "연도")
+                                    })
+                            })
+                    }) {
+                        break;
+                    }
+                    titles[j] = true;
+                }
+            }
+        }
+        let mut data = false;
+        let mut ledger = None;
+        let mut opening = None;
+        for (r, title) in sheet.rows.iter().zip(&titles) {
+            if *title {
+                continue;
+            }
+            match role {
+                FileRole::Ledger => {
+                    if let Some(c) = Columns::from_header(r) {
+                        ledger = Some(c);
+                        continue;
+                    }
+                    if let Some(c) = ledger {
+                        data |= date(&r[c.date], 2000).is_some() || compact(&cell_text(&r[c.memo])) == "전기이월";
+                    }
+                }
+                FileRole::Openings => {
+                    if let Some(c) = opening_columns(r) {
+                        opening = Some(c);
+                        continue;
+                    }
+                    if let Some((code, _, account, label, _)) = opening {
+                        data |= !vendor_code(&r[code]).is_empty()
+                            || !account_code(&cell_text(&r[account])).is_empty()
+                            || !matches!(
+                                compact(&cell_text(&r[label])).trim_matches(['[', ']']),
+                                "" | "합계" | "소계" | "누계"
+                            );
+                    }
+                }
+            }
+            if data {
+                break;
+            }
+        }
+        Self { titles, data, table: !first }
+    }
+}
+
+fn consistent_field<T: Copy + Eq>(
+    book: &RawBook,
+    layouts: &[SheetLayout],
+    select: impl Fn(&SheetLayout) -> bool,
+    field: impl Fn(&str) -> Option<T>,
+    describe: impl Fn(T) -> String,
+    label: &str,
+) -> Result<Option<T>> {
+    let mut first: Option<(T, &str)> = None;
+    for (sheet, layout) in book.iter().zip(layouts).filter(|(_, l)| select(l)) {
+        for v in layout.fields(sheet).filter_map(|c| c.get_string().and_then(&field)) {
+            if let Some((prev, name)) = first {
+                ensure!(
+                    v == prev,
+                    "자료 탭의 {label}이 다릅니다: {name} ({}), {} ({}).",
+                    describe(prev),
+                    sheet.name,
+                    describe(v)
+                );
+            } else {
+                first = Some((v, &sheet.name))
+            }
+        }
+    }
+    Ok(first.map(|(v, _)| v))
 }
 
 fn date(cell: &Data, year: i32) -> Option<NaiveDate> {
@@ -212,6 +314,7 @@ type OpeningAccounts = BTreeMap<String, OpeningAccount>;
 
 fn opening_balance(
     book: &RawBook,
+    layouts: &[SheetLayout],
     magnitude: &mut u64,
     names: &mut CompanyCheck,
     file: &str,
@@ -219,10 +322,13 @@ fn opening_balance(
     let mut accounts = OpeningAccounts::new();
     let mut found = false;
     let mut empty_templates = Vec::new();
-    for (sheet_index, sheet) in book.iter().enumerate() {
+    for (sheet_index, (sheet, layout)) in book.iter().zip(layouts).enumerate() {
         let mut columns = None;
         let mut owner_checked = false;
         for (index, row) in sheet.rows.iter().enumerate() {
+            if layout.titles[index] {
+                continue;
+            }
             if let Some(found_columns) = opening_columns(row) {
                 columns = Some(found_columns);
                 found = true;
@@ -244,7 +350,7 @@ fn opening_balance(
                 continue;
             }
             if !owner_checked {
-                names.check_sheet(file, sheet, true)?;
+                names.check_sheet(file, sheet, layout, true)?;
                 owner_checked = true;
             }
             let row_num = index + sheet.row_offset + 1;
@@ -268,15 +374,18 @@ fn opening_balance(
             );
             group.total += amount;
         }
-        if !owner_checked && columns.is_some() && opening_year(std::slice::from_ref(sheet)).is_some() {
-            empty_templates.push(sheet);
+        if !owner_checked
+            && columns.is_some()
+            && layout.fields(sheet).any(|v| v.get_string().and_then(year_field).is_some())
+        {
+            empty_templates.push((sheet, layout));
         }
     }
     // A genuine, empty yearly opening report may be the only positive company evidence.
     // Do not treat a cover or a stray empty sheet in a populated book as an identity source.
     if accounts.is_empty() {
-        for sheet in empty_templates {
-            names.check_sheet(file, sheet, false)?;
+        for (sheet, layout) in empty_templates {
+            names.check_sheet(file, sheet, layout, false)?;
         }
     }
     ensure!(found, "거래처별 초기이월의 열 제목을 찾을 수 없습니다.");
@@ -343,12 +452,13 @@ fn location(book: &RawBook, source: Location) -> String {
 fn scan_sections(
     book: &RawBook,
     year: i32,
+    layouts: &[SheetLayout],
     magnitude: &mut u64,
     names: &mut CompanyCheck,
     file: &str,
 ) -> Result<Vec<Section>> {
     let mut sections = Vec::new();
-    for (sheet_index, sheet) in book.iter().enumerate() {
+    for (sheet_index, (sheet, layout)) in book.iter().zip(layouts).enumerate() {
         let previous_sections = sections.len();
         let mut columns = None;
         let mut heading = None::<AccountLabel>;
@@ -356,10 +466,12 @@ fn scan_sections(
         for (index, row) in sheet.rows.iter().enumerate() {
             let source = Location { sheet: sheet_index, row: index + sheet.row_offset + 1 };
             let at = || location(book, source);
-            if let Some(title) = row.iter().find_map(|c| {
-                let (key, value) = label_value(c.get_string()?)?;
-                (compact(key) == "계정과목").then_some(value)
-            }) {
+            if !columns.is_some_and(|c: Columns| date(&row[c.date], year).is_some())
+                && let Some(title) = row.iter().find_map(|c| {
+                    let (key, value) = label_value(c.get_string()?)?;
+                    (compact(key) == "계정과목").then_some(value)
+                })
+            {
                 let label = AccountLabel::heading(title);
                 ensure!(!label.key().is_empty(), "{}: 계정과목 제목을 읽을 수 없습니다.", at());
                 if active
@@ -371,6 +483,9 @@ fn scan_sections(
                 }
                 sections.extend(active.take());
                 heading = Some(label);
+                continue;
+            }
+            if layout.titles[index] {
                 continue;
             }
             if let Some(header) = Columns::from_header(row) {
@@ -426,7 +541,7 @@ fn scan_sections(
         }
         sections.extend(active);
         if sections.len() != previous_sections {
-            names.check_sheet(file, sheet, true)?;
+            names.check_sheet(file, sheet, layout, true)?;
         }
     }
     ensure!(!sections.is_empty(), "계정별 원장의 열 제목과 계정 구간을 찾을 수 없습니다.");
@@ -673,17 +788,28 @@ pub(crate) fn parse_named(files: [Vec<u8>; 2], names: [&str; 2]) -> Result<Input
         (Some(FileRole::Openings), Some(FileRole::Ledger)) => (second, first, names[1], names[0]),
         _ => bail!("거래처별 초기이월과 계정별 원장을 하나씩 넣으세요."),
     };
-    let declared = declared_period(&ledger);
-    let year = opening_year(&openings)
-        .or_else(|| declared.map(|(start, _)| start.year()))
-        .context("초기이월과 원장에서 검토 연도를 읽을 수 없습니다.")?;
+    let ledger_layout: Vec<_> = ledger.iter().map(|s| SheetLayout::new(s, FileRole::Ledger)).collect();
+    let opening_layout: Vec<_> = openings.iter().map(|s| SheetLayout::new(s, FileRole::Openings)).collect();
+    let declared =
+        consistent_field(&ledger, &ledger_layout, |l| l.data, period_field, |(a, b)| format!("{a} ~ {b}"), "조회기간")?;
+    let has_openings = opening_layout.iter().any(|l| l.data);
+    let year = consistent_field(
+        &openings,
+        &opening_layout,
+        |l| l.data || (!has_openings && l.table),
+        year_field,
+        |y| format!("{y}년"),
+        "이월 연도",
+    )?
+    .or_else(|| declared.map(|(start, _)| start.year()))
+    .context("초기이월과 원장에서 검토 연도를 읽을 수 없습니다.")?;
     if let Some((start, _)) = declared {
         ensure!(start.year() == year, "초기이월 연도({year}년)와 계정별 원장 연도({}년)가 다릅니다.", start.year());
     }
     let mut ownership = CompanyCheck::default();
     let mut magnitude = 0;
-    let opening_accounts = opening_balance(&openings, &mut magnitude, &mut ownership, opening_file)?;
-    let sections = scan_sections(&ledger, year, &mut magnitude, &mut ownership, ledger_file)?;
+    let opening_accounts = opening_balance(&openings, &opening_layout, &mut magnitude, &mut ownership, opening_file)?;
+    let sections = scan_sections(&ledger, year, &ledger_layout, &mut magnitude, &mut ownership, ledger_file)?;
     let (company_name, _) = ownership.owner.context("데이터 탭에서 회사명을 찾을 수 없습니다.")?;
     let period = closing_period(declared, year, &sections)?;
     let reading = read_ledger(&ledger, sections, &period, opening_accounts)?;
