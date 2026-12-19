@@ -90,6 +90,16 @@ fn year_field(raw: &str) -> Option<i32> {
     matches!(compact(key).as_str(), "년도" | "연도").then(|| value.trim_end_matches('년').trim().parse().ok()).flatten()
 }
 
+fn page_marker(value: &str) -> bool {
+    let value = compact(value);
+    let number = |s: &str| !s.is_empty() && s.len() <= 5 && s.bytes().all(|c| c.is_ascii_digit());
+    let (page, labelled) = match label_value(&value) {
+        Some(("쪽" | "페이지" | "Page" | "PAGE", v)) => (v, true),
+        None => (value.as_str(), false),
+        _ => return false,
+    };
+    page.split_once('/').map_or_else(|| labelled && number(page), |(n, total)| number(n) && number(total))
+}
 // The first preamble can span any number of lines. Later page preambles
 // must lead into a repeated table header; ordinary postings remain body rows.
 struct SheetLayout {
@@ -104,6 +114,7 @@ impl SheetLayout {
     fn new(sheet: &RawSheet, role: FileRole) -> Self {
         let mut titles = vec![false; sheet.rows.len()];
         let mut first = true;
+        let mut date_col = None::<usize>;
         for (i, row) in sheet.rows.iter().enumerate() {
             let header = match role {
                 FileRole::Ledger => Columns::from_header(row).is_some(),
@@ -117,10 +128,14 @@ impl SheetLayout {
                 first = false;
             } else {
                 for j in (0..i).rev() {
+                    if date_col.is_some_and(|idx| date(&sheet.rows[j][idx], 2000).is_some()) {
+                        break;
+                    }
                     if !sheet.rows[j].iter().all(|c| {
                         matches!(c, Data::Empty)
                             || c.get_string().is_some_and(|v| {
                                 v.trim().is_empty()
+                                    || page_marker(v)
                                     || period_field(v).is_some()
                                     || matches!(compact(v).as_str(), "계정별원장" | "거래처별초기이월")
                                     || label_value(v).is_some_and(|(k, _)| {
@@ -132,6 +147,9 @@ impl SheetLayout {
                     }
                     titles[j] = true;
                 }
+            }
+            if matches!(role, FileRole::Ledger) {
+                date_col = Columns::from_header(row).map(|c| c.date);
             }
         }
         let mut data = false;

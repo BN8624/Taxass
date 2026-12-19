@@ -25,6 +25,7 @@ fn ledger(sheets: &[(&str, &str)], repeated: Option<&str>, cover: bool) -> Resul
         s.write_row(15, 0, ["01-01", "회사명 : 적요속 상호", "000001", "상점", "20", "", "20"])?;
         if let Some(name) = repeated {
             s.write_string(16, 0, name)?;
+            s.write_string(16, 6, "쪽 : 2 / 3")?;
             s.write_row(17, 0, COLS)?;
         }
         s.write_row(18, 0, ["11-01", "대금", "000001", "상점", "200", "", "220"])?;
@@ -45,6 +46,7 @@ fn openings(name: &str, cover: bool, repeated: Option<&str>) -> Result<Vec<u8>> 
     s.write_row(14, 0, ["000001", "상점", "108", "채권", "0"])?;
     if let Some(n) = repeated {
         s.write_string(15, 0, n)?;
+        s.write_string(15, 4, "2 / 3")?;
         s.write_row(16, 0, OPEN)?;
         s.write_row(17, 0, ["000002", "회사명 : 거래처명", "108", "채권", "0"])?;
     }
