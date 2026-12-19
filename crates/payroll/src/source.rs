@@ -143,11 +143,16 @@ fn resolve_target(target: &str) -> String {
 impl Sheet {
     /// `.xlsx`를 읽어 지원하는 원천 시트 하나를 찾는다.
     pub fn read(path: &Path) -> Result<Sheet, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("{} 파일을 열 수 없습니다: {e}", display_name(path)))?;
+        Self::from_bytes(path, bytes)
+    }
+
+    /// Parse the same bytes that the caller captured for source-change detection.
+    pub fn from_bytes(path: &Path, bytes: Vec<u8>) -> Result<Sheet, String> {
         let ext_ok = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("xlsx"));
         if !ext_ok {
             return Err("xlsx 파일을 선택하세요.".into());
         }
-        let bytes = std::fs::read(path).map_err(|e| format!("{} 파일을 열 수 없습니다: {e}", display_name(path)))?;
         let archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
             .map_err(|_| format!("{}은(는) 엑셀(xlsx) 파일이 아닙니다.", display_name(path)))?;
         let mut z = Zip { archive };

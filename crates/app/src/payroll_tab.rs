@@ -136,7 +136,7 @@ pub struct PayrollTab {
     error: String,
     zoom: f32,
     preview: Option<Rendered>,
-    queued: Vec<Sheet>,
+    queued: receive::Queued,
     show_extension: bool,
     wehago: Option<Wehago>,
     chosen: [bool; 5],
@@ -168,7 +168,7 @@ impl Default for PayrollTab {
             error: String::new(),
             zoom: 1.,
             preview: None,
-            queued: vec![],
+            queued: Default::default(),
             show_extension: false,
             wehago: None,
             chosen: [false; 5],
@@ -746,7 +746,7 @@ impl PayrollTab {
             }
             if ui
                 .add_enabled(
-                    self.chosen.contains(&true) && self.queued.is_empty(),
+                    self.chosen.contains(&true) && self.queued.sheets.is_empty(),
                     egui::Button::new("위하고에서 받기"),
                 )
                 .clicked()
@@ -757,7 +757,7 @@ impl PayrollTab {
         if let Some(r) = self.retry.as_ref().zip(self.book.as_ref()).and_then(|(r, b)| r.left(b)) {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(style::ERROR, format!("받지 못한 자료: {}", r.describe()));
-                if ui.add_enabled(self.queued.is_empty(), egui::Button::new("다시 받기")).clicked() {
+                if ui.add_enabled(self.queued.sheets.is_empty(), egui::Button::new("다시 받기")).clicked() {
                     self.retry_fetch(r);
                 }
             });
@@ -768,14 +768,14 @@ impl PayrollTab {
             {
                 self.import(paths, None);
             }
-            if !self.queued.is_empty() {
-                ui.strong(format!("연결 대기 {}개", self.queued.len()));
+            if !self.queued.sheets.is_empty() {
+                ui.strong(format!("연결 대기 {}개", self.queued.sheets.len()));
                 if ui.add_enabled(self.book.is_some(), egui::Button::new("이 장부에 넣기")).clicked() {
                     let r = self.manual(true);
                     self.notify(r);
                 }
                 if ui.small_button("선택 취소").clicked() {
-                    self.queued.clear();
+                    self.queued = Default::default();
                 }
             } else {
                 ui.label("급여대장 한 달부터 추가할 수 있습니다. 엑셀 파일을 끌어 놓아도 됩니다.");

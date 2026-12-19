@@ -256,7 +256,7 @@ fn dropped_excel_opens_or_creates_the_book_from_its_company_name() {
     let b = t.selected().unwrap();
     assert_eq!(b.office().code, "001");
     assert_eq!(b.status()[0][1], Status::Data);
-    assert!(t.queued.is_empty());
+    assert!(t.queued.sheets.is_empty());
 
     let mut fresh = PayrollTab {
         db: Some(Store::open(Path::new(":memory:")).unwrap()),
@@ -390,4 +390,25 @@ fn print_copy_is_the_saved_result_in_its_own_folder() {
     assert!(!first.exists() || first == second, "이전 사본은 지운다");
     assert!(std::fs::metadata(&second).unwrap().len() > 0);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn changed_queued_source_never_updates_the_book_after_confirmation() {
+    let mut t = tab();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("가상상사-202401.xlsx");
+    std::fs::copy(sal(1), &path).unwrap();
+    ANSWER.with(|a| a.set(false));
+    t.import(vec![path.clone(), sal(2)], None);
+    ANSWER.with(|a| a.set(true));
+    assert_eq!(t.queued.sheets.len(), 2);
+    std::fs::copy(sal(3), &path).unwrap();
+    let msg = t.manual(true).expect_err("changed source must be requeued");
+    assert!(msg.contains("가상상사-202401.xlsx") && msg.contains("다시"), "{msg}");
+    let b = t.selected().unwrap();
+    assert_eq!(&b.status()[0][1..=2], &[Status::Missing; 2]);
+    assert!(t.queued.sheets.is_empty(), "discard stale selection");
+    std::fs::copy(sal(1), &path).unwrap();
+    t.import(vec![path, sal(2)], None);
+    assert_eq!(&t.selected().unwrap().status()[0][1..=2], &[Status::Data; 2]);
 }

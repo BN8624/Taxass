@@ -1,4 +1,5 @@
 use super::*;
+use sha2::{Digest, Sha256};
 
 // 위하고 파일명은 업체명의 금지문자를 _로 바꾼다. filing::safe_name과 같은 규칙.
 fn same_name(saved: &str, seen: &str) -> bool {
@@ -18,12 +19,31 @@ const STEP_LABELS: [(&str, &str); 6] = [
     ("퇴직소득", "retirement"),
 ];
 
-fn read(paths: &[PathBuf], expected: Option<&str>) -> Result<Vec<Sheet>, String> {
-    if paths.is_empty() {
-        return Ok(vec![]);
+#[derive(Default)]
+pub(super) struct Queued {
+    pub(super) sheets: Vec<Sheet>,
+    hashes: Vec<[u8; 32]>,
+}
+impl Queued {
+    fn check_sources(&self) -> Result<(), String> {
+        for (s, expected) in self.sheets.iter().zip(&self.hashes) {
+            let digest = std::fs::read(&s.path).map(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)));
+            if digest.as_ref().ok() != Some(expected) {
+                return Err(format!(
+                    "대기 중 원천 파일이 변경되었거나 읽을 수 없습니다: {}. 파일을 다시 선택하세요.",
+                    s.path.display()
+                ));
+            }
+        }
+        Ok(())
     }
-    let list = paths.iter().map(|p| Sheet::read(p)).collect::<Result<Vec<_>, _>>()?;
-    for s in &list {
+}
+fn read(paths: &[PathBuf], expected: Option<&str>) -> Result<Queued, String> {
+    let mut batch = Queued::default();
+    for p in paths {
+        let bytes = std::fs::read(p).map_err(|e| format!("{} 파일을 열 수 없습니다: {e}", p.display()))?;
+        let hash = Sha256::digest(&bytes).into();
+        let s = Sheet::from_bytes(p, bytes)?;
         if let Some(kind) = expected
             && kind != s.kind
         {
@@ -40,8 +60,10 @@ fn read(paths: &[PathBuf], expected: Option<&str>) -> Result<Vec<Sheet>, String>
         {
             return Err(format!("파일명의 {k}과 머리글의 {} 유형이 다릅니다.", s.kind));
         }
+        batch.sheets.push(s);
+        batch.hashes.push(hash);
     }
-    Ok(list)
+    Ok(batch)
 }
 
 impl PayrollTab {
@@ -51,7 +73,7 @@ impl PayrollTab {
             return;
         }
         match read(&paths, expected) {
-            Ok(s) if !s.is_empty() => {
+            Ok(s) if !s.sheets.is_empty() => {
                 self.queued = s;
                 self.error.clear();
                 if self.book.is_some() {
@@ -61,6 +83,7 @@ impl PayrollTab {
                 }
                 let named = self
                     .queued
+                    .sheets
                     .iter()
                     .filter(|s| s.payroll_year > 0 && !s.employer.is_empty())
                     .max_by_key(|s| s.payroll_year)
@@ -191,6 +214,7 @@ impl PayrollTab {
 
     fn queued_names(&self) -> String {
         self.queued
+            .sheets
             .iter()
             .filter_map(|s| s.path.file_name())
             .map(|p| p.to_string_lossy().into_owned())
@@ -200,7 +224,7 @@ impl PayrollTab {
 
     pub(super) fn manual(&mut self, ask: bool) -> Result<(), String> {
         let b = self.selected()?;
-        let mapped = self.queued.iter().any(|s| s.payroll_year == 0 || s.employer != b.office().name);
+        let mapped = self.queued.sheets.iter().any(|s| s.payroll_year == 0 || s.employer != b.office().name);
         let extra = if mapped {
             "\n업체명 표기가 다르거나 연도 표시가 없는 자료가 있습니다. 원천의 업체와 연도를 직접 확인하세요."
         } else {
@@ -224,7 +248,9 @@ impl PayrollTab {
             return Ok(());
         }
         let files = std::mem::take(&mut self.queued);
-        let result = self.change(Change::Import(self.period, Batch { files: &files, mapped, ..Default::default() }));
+        files.check_sources()?;
+        let result =
+            self.change(Change::Import(self.period, Batch { files: &files.sheets, mapped, ..Default::default() }));
         if result.is_err() {
             self.queued = files;
         }
@@ -365,7 +391,7 @@ impl PayrollTab {
         }
         let requested = self.fetch.kinds.clone();
         let want = self.fetch.months.clone();
-        let list = read(paths, None)?;
+        let list = read(paths, None)?.sheets;
         let kind_of = |s: &Sheet| TYPES.iter().position(|t| *t == s.kind).map(|i| KEYS[i]);
         let mut supplied: Vec<&str> = vec![];
         for s in &list {
