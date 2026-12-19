@@ -16,9 +16,8 @@ pub(super) enum Ink {
 pub(super) struct GlyphPaint {
     pub ink: Ink,
     pub title: Option<char>,
-    // Only an unembedded supported Latin face with an unmodified encoding
-    // may back plain ASCII monetary text independently of outline bounds.
-    pub standard_amount: Option<u8>,
+    // Original byte for a supported, unembedded Latin font with standard encoding.
+    pub standard_code: Option<u8>,
 }
 pub(super) enum Font {
     Simple { space: Ink, other: Ink },
@@ -123,7 +122,7 @@ impl Font {
                         } else {
                             Ink::Unknown
                         },
-                        standard_amount: (b.is_ascii_digit() || b",()-".contains(&b)).then_some(b),
+                        standard_code: Some(b),
                         ..Default::default()
                     })
                     .collect(),

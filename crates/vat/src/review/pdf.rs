@@ -564,6 +564,10 @@ mod amount_evidence_tests {
     // Exercise the extractor callback and comparison result directly; these are
     // abstract glyph observations, not saved or modified PDF documents.
     fn observed(ink: Ink, text: &str, clip_known: bool) -> Result<Page, pdf_extract::OutputError> {
+        observed_glyph(GlyphPaint { ink, ..Default::default() }, text, clip_known)
+    }
+
+    fn observed_glyph(glyph: GlyphPaint, text: &str, clip_known: bool) -> Result<Page, pdf_extract::OutputError> {
         let paint = Paint {
             rules: vec![Rect::new(0., 40., 80., 40.), Rect::new(0., 60., 80., 60.), Rect::new(40., 40., 40., 60.)],
             ..Default::default()
@@ -581,7 +585,7 @@ mod amount_evidence_tests {
                 plain_fill: true,
                 clip_known,
                 clip: Rect::new(1., 41., 39., 59.),
-                glyphs: Some([GlyphPaint { ink, ..Default::default() }].into()),
+                glyphs: Some([glyph].into()),
             }),
             ..Page::default()
         };
@@ -599,6 +603,20 @@ mod amount_evidence_tests {
             let p = observed(ink, text, false).unwrap();
             assert_eq!(cell_amount(&p, 20., 50.).ok(), expected);
             assert_eq!(cell_amount(&p, 60., 50.).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn standard_font_amount_requires_matching_printed_character() {
+        use crate::review::font_ink::Font;
+        for ink in [Ink::Bounds(Rect::new(0., 0., 0.5, 0.8)), Ink::Unknown] {
+            let mut font = Font::Simple { space: Ink::Blank, other: ink };
+            for (printed, extracted, expected) in [(b'7', "7", Some(7)), (b'3', "7", None), (b'X', "7", None)] {
+                let evidence = font.glyphs(&[printed]).unwrap().pop_front().unwrap();
+                let page = observed_glyph(evidence, extracted, true).unwrap();
+                assert_eq!(cell_amount(&page, 20., 50.).ok(), expected);
+                assert_eq!(cell_amount(&page, 60., 50.).unwrap(), 0);
+            }
         }
     }
 

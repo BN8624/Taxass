@@ -120,12 +120,16 @@ impl OutputDev for Page {
             // is empty or its ink cannot be bounded. Preserve the claimed position:
             // dropping the token alone would make a non-verifiable cell look empty.
             let money_token = c.chars().any(|ch| ch.is_ascii_digit()) || matches!(c, "," | "-" | "−" | "△" | "(" | ")");
-            let standard_amount = evidence.standard_amount.is_some_and(|code| c.as_bytes() == [code]);
-            if !c.is_empty()
-                && !whitespace
-                && (matches!(evidence.ink, Ink::Blank)
-                    || (money_token && !standard_amount && matches!(evidence.ink, Ink::Unknown)))
-            {
+            // Standard-font bytes identify digits and monetary punctuation independently
+            // of both Unicode extraction and ink bounds. Never use bounds to override a conflict.
+            let unverified_amount = match evidence.standard_code {
+                Some(code) => {
+                    let money_code = code.is_ascii_digit() || b",()-".contains(&code);
+                    (money_token || money_code) && !(money_code && c.as_bytes() == [code])
+                }
+                None => money_token && matches!(evidence.ink, Ink::Unknown),
+            };
+            if unverified_amount || (!c.is_empty() && !whitespace && matches!(evidence.ink, Ink::Blank)) {
                 if !(trm.m11 > 0.
                     && trm.m22 > 0.
                     && trm.m12 == 0.
@@ -138,11 +142,22 @@ impl OutputDev for Page {
                     return Err(std::io::Error::other(FLATTEN).into());
                 }
                 let p = self.paint.as_mut().ok_or_else(|| std::io::Error::other(FLATTEN))?;
-                if matches!(evidence.ink, Ink::Unknown) {
-                    if !word.clip_known {
-                        return Err(std::io::Error::other(FLATTEN).into());
+                match evidence.ink {
+                    Ink::Unknown if !word.clip_known => return Err(std::io::Error::other(FLATTEN).into()),
+                    Ink::Unknown => p.layers.push(word.clip.flip(self.height)),
+                    Ink::Bounds(r) => {
+                        let sx = size * trm.m11;
+                        let sy = size * trm.m22;
+                        let x = trm.m31 + sx * r.x;
+                        let y = trm.m32 + sy * r.y;
+                        let right = trm.m31 + sx * r.r;
+                        let top = trm.m32 + sy * r.b;
+                        if ![x, y, right, top, word.stroke_pad].into_iter().all(f64::is_finite) {
+                            return Err(std::io::Error::other(FLATTEN).into());
+                        }
+                        p.layers.push(Rect::new(x, y, right, top).padded(word.stroke_pad).flip(self.height));
                     }
-                    p.layers.push(word.clip.flip(self.height));
+                    Ink::Blank => {}
                 }
                 p.layers.push(Rect::new(trm.m31, trm.m32 - 0.25 * em, end, trm.m32 + em).flip(self.height));
                 return Ok(());
