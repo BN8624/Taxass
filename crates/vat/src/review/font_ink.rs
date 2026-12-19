@@ -2,7 +2,6 @@
 //! Coordinates are font-em units, not PDF page or character-advance coordinates.
 use super::paint::Rect;
 use pdf_extract::{Dictionary, Document, Object, content::Content};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
 use ttf_parser::{Face, GlyphId, Tag};
 
@@ -16,20 +15,12 @@ pub(super) enum Ink {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct GlyphPaint {
     pub ink: Ink,
-    pub title: bool,
+    pub title: Option<char>,
 }
 pub(super) enum Font {
-    /// A simple, unmodified standard Helvetica. Code 32 has no ink.
-    Helvetica,
-    Cid {
-        bytes: Vec<u8>,
-        map: Option<Vec<u8>>,
-        cache: BTreeMap<u16, Ink>,
-        cff_gids: Option<BTreeMap<u16, u16>>,
-    },
-    Type3 {
-        glyphs: Box<[GlyphPaint; 256]>,
-    },
+    Simple { space: Ink, other: Ink },
+    Cid { bytes: Vec<u8>, map: Option<Vec<u8>>, cache: BTreeMap<u16, Ink>, cff_gids: Option<BTreeMap<u16, u16>> },
+    SingleByte { glyphs: Box<[GlyphPaint; 256]> },
     Unknown,
 }
 
@@ -55,17 +46,7 @@ impl Font {
         (|| {
             let subtype = obj(d, f, b"Subtype")?.as_name().ok()?;
             match subtype {
-                b"Type1"
-                    if obj(d, f, b"BaseFont")?.as_name().ok()? == b"Helvetica"
-                        && !f.has(b"FontDescriptor")
-                        && (!f.has(b"Encoding")
-                            || matches!(
-                                obj(d, f, b"Encoding")?.as_name().ok()?,
-                                b"WinAnsiEncoding" | b"StandardEncoding"
-                            )) =>
-                {
-                    Some(Self::Helvetica)
-                }
+                b"Type1" | b"TrueType" => simple_font(d, f, subtype),
                 b"Type0" if obj(d, f, b"Encoding")?.as_name().ok()? == b"Identity-H" => {
                     let [child] = obj(d, f, b"DescendantFonts")?.as_array().ok()?.as_slice() else { return None };
                     let child = d.dereference(child).ok()?.1.as_dict().ok()?;
@@ -120,7 +101,7 @@ impl Font {
                     let bytes = obj(d, desc, b"FontFile2")?.as_stream().ok()?.get_plain_content().ok()?;
                     Some(Self::Cid { bytes, map, cache: Default::default(), cff_gids: None })
                 }
-                b"Type3" => type3(d, f).map(|glyphs| Self::Type3 { glyphs }),
+                b"Type3" => type3(d, f).map(|glyphs| Self::SingleByte { glyphs }),
                 _ => None,
             }
         })()
@@ -128,16 +109,10 @@ impl Font {
     }
     pub fn glyphs(&mut self, bytes: &[u8]) -> Option<VecDeque<GlyphPaint>> {
         match self {
-            Self::Helvetica => Some(
-                bytes
-                    .iter()
-                    .map(|&b| GlyphPaint {
-                        ink: if b == 32 { Ink::Blank } else { Ink::Bounds(Rect::new(-0.17, -0.23, 1.01, 0.94)) },
-                        title: false,
-                    })
-                    .collect(),
+            Self::Simple { space, other } => Some(
+                bytes.iter().map(|&b| GlyphPaint { ink: if b == 32 { *space } else { *other }, title: None }).collect(),
             ),
-            Self::Type3 { glyphs } => Some(bytes.iter().map(|&b| glyphs[b as usize]).collect()),
+            Self::SingleByte { glyphs } => Some(bytes.iter().map(|&b| glyphs[b as usize]).collect()),
             Self::Cid { bytes: font, map, cache, cff_gids } if bytes.len().is_multiple_of(2) => {
                 let face = Face::parse(font, 0).ok()?;
                 Some(
@@ -183,7 +158,7 @@ impl Font {
                                 };
                                 glyf_ink(&face, gid)
                             });
-                            GlyphPaint { ink, title: false }
+                            GlyphPaint { ink, title: None }
                         })
                         .collect(),
                 )
@@ -191,6 +166,83 @@ impl Font {
             _ => None,
         }
     }
+}
+
+// Use the actual code, PDF encoding and embedded outlines, not the extracted Unicode.
+// A different encoding or unresolvable font returns Unknown and keeps the existing rejection.
+fn simple_font(d: &Document, f: &Dictionary, subtype: &[u8]) -> Option<Font> {
+    let base = obj(d, f, b"BaseFont")?.as_name().ok()?;
+    let enc = obj(d, f, b"Encoding");
+    let latin = (!f.has(b"Encoding") && subtype == b"Type1")
+        || enc.and_then(|e| e.as_name().ok()).is_some_and(|n| matches!(n, b"WinAnsiEncoding" | b"StandardEncoding"));
+    let desc = if f.has(b"FontDescriptor") { Some(obj(d, f, b"FontDescriptor")?.as_dict().ok()?) } else { None };
+    if let Some(desc) = desc {
+        let flags = obj(d, desc, b"Flags")?.as_i64().ok()?;
+        if desc.has(b"FontFile") || desc.has(b"FontFile3") {
+            return None;
+        }
+        if desc.has(b"FontFile2") {
+            if subtype != b"TrueType" {
+                return None;
+            }
+            let bytes = obj(d, desc, b"FontFile2")?.as_stream().ok()?.get_plain_content().ok()?;
+            let face = Face::parse(&bytes, 0).ok()?;
+            if face.tables().glyf.is_none()
+                || [b"CFF ", b"CFF2"].iter().any(|t| face.raw_face().table(Tag::from_bytes(t)).is_some())
+            {
+                return None;
+            }
+            if flags & 36 == 4 && !f.has(b"Encoding") {
+                // Writer embeds subsets with byte codes in one Mac Roman cmap. There is no
+                // ambiguity about the rendered glyph; ToUnicode is not evidence of its ink.
+                let tables = face.tables().cmap?.subtables;
+                let t = tables.get(0)?;
+                if tables.len() != 1 || t.platform_id != ttf_parser::PlatformId::Macintosh || t.encoding_id != 0 {
+                    return None;
+                }
+                return Some(Font::SingleByte {
+                    glyphs: Box::new(std::array::from_fn(|code| {
+                        let ink = t.glyph_index(code as u32).map_or(Ink::Unknown, |id| glyf_ink(&face, id.0));
+                        GlyphPaint { ink, title: None }
+                    })),
+                });
+            }
+            if flags & 36 != 32 || !latin {
+                return None;
+            }
+            // Non-symbolic simple codes can resolve by Unicode, Mac Roman, or glyph name.
+            // Accept the outline only when all available selectors agree on this space.
+            let mut selected = face.glyph_index_by_name("space");
+            for table in face.tables().cmap?.subtables {
+                if !table.is_unicode()
+                    && !(table.platform_id == ttf_parser::PlatformId::Macintosh && table.encoding_id == 0)
+                {
+                    return None;
+                }
+                let gid = table.glyph_index(0x20)?;
+                if selected.is_some_and(|prev| prev != gid) {
+                    return None;
+                }
+                selected = Some(gid);
+            }
+            return Some(Font::Simple { space: glyf_ink(&face, selected?.0), other: Ink::Unknown });
+        }
+        if flags & 36 != 32 || obj(d, desc, b"FontName")?.as_name().ok()? != base {
+            return None;
+        }
+    }
+    // Unembedded, nonsymbolic, standard Latin faces use the ordinary space at
+    // code 32. Do not assign Helvetica's appearance or metrics to another face.
+    if !latin {
+        return None;
+    }
+    let other = match (subtype, base) {
+        (b"Type1", b"Helvetica") if desc.is_none() => Ink::Bounds(Rect::new(-0.17, -0.23, 1.01, 0.94)),
+        (b"Type1", b"Times-Roman") => Ink::Unknown,
+        (b"TrueType" | b"Type1", b"Arial" | b"ArialMT") if enc.is_some() => Ink::Unknown,
+        _ => return None,
+    };
+    Some(Font::Simple { space: Ink::Blank, other })
 }
 
 fn glyf_ink(face: &Face<'_>, gid: u16) -> Ink {
@@ -270,46 +322,62 @@ fn type3(d: &Document, f: &Dictionary) -> Option<Box<[GlyphPaint; 256]>> {
             _ => return None,
         }
     }
-    // The supported March 2026 form prints its fixed Korean title and option
-    // labels with a small static Type 3 font. Recognize those exact outlines
-    // and their Unicode map, not a font name or a claimed glyph bounding box.
-    let mut hash = Sha256::new();
-    for bytes in programs.values() {
-        hash.update(u32::try_from(bytes.len()).ok()?.to_be_bytes());
-        hash.update(bytes);
-    }
-    let ordinary = programs.keys().copied().eq(0..28)
-        && matrix.iter().zip([0.001, 0., 0., 0.001, 0., 0.]).all(|(a, b)| (a - b).abs() < 1e-9)
-        && hash.finalize().as_slice()
-            == [
-                0xed, 0xc3, 0x4e, 0x83, 0x2, 0xce, 0x28, 0xc2, 0xc, 0xaa, 0xb1, 0x4a, 0x98, 0x19, 0x43, 0xe3, 0x6,
-                0xc5, 0x66, 0x50, 0x3b, 0xbe, 0xfa, 0x78, 0xbf, 0x48, 0xe2, 0x97, 0xb1, 0x53, 0x35, 0x5,
-            ]
-        && obj(d, f, b"ToUnicode")
-            .and_then(|v| v.as_stream().ok())
-            .and_then(|s| s.get_plain_content().ok())
-            .is_some_and(|b| {
-                Sha256::digest(b).as_slice()
-                    == [
-                        0x3, 0xfd, 0xe7, 0x5e, 0xd0, 0xb1, 0xa, 0xbd, 0x77, 0xfe, 0xc9, 0xd2, 0xc1, 0xd0, 0x82, 0xeb,
-                        0xb3, 0x2f, 0x51, 0xad, 0x57, 0x1, 0xfc, 0xa7, 0xde, 0xce, 0xd4, 0x70, 0xf0, 0xef, 0x88, 0x6f,
-                    ]
-            });
+    let normal_matrix = matrix.iter().zip([0.001, 0., 0., 0.001, 0., 0.]).all(|(a, b)| (a - b).abs() < 1e-9);
     let mut out = Box::new([GlyphPaint::default(); 256]);
     for (code, bytes) in programs {
+        let title = normal_matrix.then(|| title_outline(&bytes)).flatten();
         out[code] = GlyphPaint {
-            ink: if ordinary {
+            ink: if let Some(letter) = title {
                 // Across the verified master programs the path control points are in
                 // [28,-100,951,789]. Their own line width is 20, so for inherited
                 // miter <= 10 the conservative stroked hull adds 100 font units.
-                if code == 5 { Ink::Blank } else { Ink::Bounds(Rect::new(-0.073, -0.201, 1.052, 0.890)) }
+                if letter == ' ' { Ink::Blank } else { Ink::Bounds(Rect::new(-0.073, -0.201, 1.052, 0.890)) }
             } else {
                 filled_ink(&bytes, matrix).unwrap_or(Ink::Unknown)
             },
-            title: ordinary,
+            title,
         };
     }
     Some(out)
+}
+
+// Compare paths with the verified public master, not serialized font/program/CMap bytes.
+// Only this small, operand-only language occurs in the title. Do not skip unknown syntax.
+// Each row of title-outlines.txt is the Unicode label and exact integral path operands
+// from the March 2026 form's title, separated by a tab (label is a Unicode code point in hex). No taxpayer fields are stored.
+fn title_outline(bytes: &[u8]) -> Option<char> {
+    use std::fmt::Write;
+    if bytes.len() > 8192 {
+        return None;
+    }
+    let mut path = String::new();
+    for line in bytes.split(|b| matches!(b, b'\r' | b'\n')) {
+        let body = line.split(|&b| b == b'%').next()?;
+        for token in body.split(|b| matches!(b, 0 | 9 | 12 | 32)).filter(|s| !s.is_empty()) {
+            if !path.is_empty() {
+                path.push(' ');
+            }
+            let token = std::str::from_utf8(token).ok()?;
+            if matches!(token, "d1" | "w" | "m" | "l" | "c" | "h" | "B") {
+                path.push_str(token);
+            } else {
+                let (whole, dec) = token.split_once('.').unwrap_or((token, ""));
+                if !dec.bytes().all(|b| b == b'0') {
+                    return None;
+                }
+                let n = match whole {
+                    "" | "+" | "-" if !dec.is_empty() => 0,
+                    _ => whole.parse::<i32>().ok()?,
+                };
+                write!(path, "{n}").ok()?;
+            }
+        }
+    }
+    include_str!("title-outlines.txt")
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .find(|(_, reference)| *reference == path)
+        .and_then(|(label, _)| char::from_u32(u32::from_str_radix(label, 16).ok()?))
 }
 
 struct NoDraw;

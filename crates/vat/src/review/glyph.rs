@@ -116,7 +116,7 @@ impl OutputDev for Page {
                 Some(g) => g.pop_front().ok_or_else(|| std::io::Error::other(FLATTEN))?,
                 None => Default::default(),
             };
-            let approved = evidence.title
+            let approved = evidence.title.is_some_and(|letter| c.chars().eq([letter]))
                 && word.plain_fill
                 && (!word.clip_known
                     || match evidence.ink {
@@ -141,7 +141,7 @@ impl OutputDev for Page {
             }
             if word.conditional || word.stroke_pad > 0. || (word.type3 && !approved) || whitespace || c.is_empty() {
                 let clip = word.clip;
-                let ink = if evidence.title && !word.plain_fill { Ink::Unknown } else { evidence.ink };
+                let ink = if evidence.title.is_some() && !word.plain_fill { Ink::Unknown } else { evidence.ink };
                 let extent = match ink {
                     Ink::Blank if whitespace => return Ok(()),
                     Ink::Blank if c.is_empty() => Rect::new(trm.m31, trm.m32, end, trm.m32 + em),
@@ -275,7 +275,7 @@ mod ink_tests {
             group: 1,
             clip: Rect::new(0., 0., 180., 100.),
             clip_known: false,
-            glyphs: Some([GlyphPaint { ink, title: false }].into()),
+            glyphs: Some([GlyphPaint { ink, title: None }].into()),
         };
         let trm = Transform::row_major(1., 0., 0., 1., 5., 50.);
         p.active = Some(word(local));

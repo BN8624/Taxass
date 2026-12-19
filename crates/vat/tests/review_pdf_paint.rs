@@ -116,3 +116,106 @@ fn form_text_and_shading_are_local_obstructions_not_absent_zeroes() {
         assert_eq!(row(&r, 30).difference(), None);
     }
 }
+
+fn footer_font(d: &mut Document, base: &str) -> Dictionary {
+    let embedded = base == "DejaVuSans";
+    let mut font = dictionary! {
+        "Type" => "Font", "Subtype" => if base == "Times-Roman" { "Type1" } else { "TrueType" },
+        "BaseFont" => base, "Encoding" => "WinAnsiEncoding"
+    };
+    if base != "Times-Roman" {
+        let mut desc = dictionary! {
+            "Type" => "FontDescriptor", "FontName" => base, "Flags" => 32,
+            "FontBBox" => vec![(-1100).into(), (-500).into(), 1800.into(), 1300.into()],
+            "ItalicAngle" => 0, "Ascent" => 930, "Descent" => -240, "CapHeight" => 730, "StemV" => 80,
+        };
+        if embedded {
+            let ttf = include_bytes!("review-fixtures/footer-dejavu.ttf");
+            desc.set(
+                "FontFile2",
+                d.add_object(Stream::new(dictionary! { "Length1" => ttf.len() as i64 }, ttf.to_vec())),
+            );
+        }
+        font.set("FontDescriptor", d.add_object(desc));
+        font.set("FirstChar", 32);
+        font.set("LastChar", 121);
+        font.set("Widths", Object::Array(vec![650.into(); 90]));
+    }
+    font
+}
+
+fn unchanged_rows(pdf: &[u8]) {
+    let result = prepare_bytes(BOOK, pdf).unwrap().confirm();
+    assert_eq!(result.rows.len(), 31);
+    assert!(result.rows.iter().all(|r| r.difference() == Some(0)));
+    assert_eq!(row(&result, 30).pdf, Ok(53_400));
+}
+
+#[test]
+fn standard_times_footer_keeps_all_31_amounts() {
+    check_footer("Times-Roman");
+}
+#[test]
+fn unembedded_arial_footer_keeps_all_31_amounts() {
+    check_footer("Arial");
+}
+#[test]
+fn embedded_winansi_truetype_footer_keeps_all_31_amounts() {
+    check_footer("DejaVuSans");
+}
+
+fn check_footer(base: &str) {
+    let pdf = document(|d, p, s| {
+        let font = footer_font(d, base);
+        let id = d.add_object(font);
+        add_resource(d, p, "Font", "Footer", id);
+        format!("{s}\nq 0 g BT /Footer 8 Tf 30 10 Td (Printed by Test) Tj ET Q\n")
+    });
+    unchanged_rows(&pdf);
+}
+
+#[test]
+fn resaved_fixed_title_preserves_all_31_amounts() {
+    let pdf = document(|d, _, s| {
+        let title = d
+            .objects
+            .values()
+            .filter_map(|o| o.as_dict().ok())
+            .find(|f| f.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Type3"))
+            .unwrap();
+        let procs = title.get_deref(b"CharProcs", d).unwrap().as_dict().unwrap();
+        let id = procs.get(b"HFT1").unwrap().as_reference().unwrap();
+        let st = d.get_object_mut(id).unwrap().as_stream_mut().unwrap();
+        let src = String::from_utf8(st.get_plain_content().unwrap()).unwrap();
+        st.set_plain_content(format!("% print export\r\n{}\n", src.replace("331 760 m", "331.0   760 m")).into_bytes());
+        s
+    });
+    unchanged_rows(&pdf);
+}
+
+// Preserve the actual Writer-produced glyph codes, cmap and embedded outlines.
+// Only translate its single printed line into the bottom margin of the synthetic form.
+#[test]
+fn libreoffice_exported_footer_preserves_all_31_amounts() {
+    let src = Document::load_mem(include_bytes!("review-fixtures/footer-libreoffice.pdf")).unwrap();
+    let page = src.get_pages()[&1];
+    let res = src.get_dictionary(page).unwrap().get_deref(b"Resources", &src).unwrap().as_dict().unwrap();
+    let fonts = res.get_deref(b"Font", &src).unwrap().as_dict().unwrap();
+    let mut f = fonts.get_deref(b"F1", &src).unwrap().as_dict().unwrap().clone();
+    let mut desc = f.get_deref(b"FontDescriptor", &src).unwrap().as_dict().unwrap().clone();
+    let file = desc.get_deref(b"FontFile2", &src).unwrap().clone();
+    let unicode = f.get_deref(b"ToUnicode", &src).unwrap().clone();
+    let mut body = pdf_extract::content::Content::decode(&src.get_page_content(page).unwrap()).unwrap();
+    body.operations.retain(|o| o.operator == "TJ");
+    assert_eq!(body.operations.len(), 1);
+    let show = String::from_utf8(body.encode().unwrap()).unwrap();
+    let pdf = document(|d, p, s| {
+        desc.set("FontFile2", d.add_object(file));
+        f.set("ToUnicode", d.add_object(unicode));
+        f.set("FontDescriptor", d.add_object(desc));
+        let font = d.add_object(f);
+        add_resource(d, p, "Font", "Footer", font);
+        format!("{s}\nq 0 g BT /Footer 8 Tf 30 10 Td {show} ET Q\n")
+    });
+    unchanged_rows(&pdf);
+}

@@ -5629,7 +5629,6 @@ dependencies = [
  "rust_xlsxwriter",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "ttf-parser",
  "zip",
 ]

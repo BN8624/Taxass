@@ -439,7 +439,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Return, String> {
 
     let mut p = Page { paint: Some(Paint::scan_for_extraction(&mut d, id)?), ..Page::default() };
     pdf_extract::output_doc_page(&d, &mut p, 1)
-        .map_err(|_| "PDF 글자 위치 판독 실패. 보이는 상태로 평면화한 PDF를 선택하세요.")?;
+        .map_err(|_| "PDF 글자 위치를 확인할 수 없습니다. 글꼴을 포함한 텍스트 PDF로 다시 내보내세요. 레이어가 있다면 보이는 상태로 평면화하세요.")?;
     if p.chars.is_empty() && p.paint.as_ref().is_some_and(|paint| !paint.layers.is_empty()) {
         return Err(FLATTEN.into());
     }
