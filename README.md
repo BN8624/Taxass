@@ -54,7 +54,10 @@ cargo build --release -p taxass
 cargo build --release --target x86_64-pc-windows-gnu -p taxass
 ```
 
-`main`에 올리면 GitHub Actions가 테스트를 돌리고 Windows 실행 파일을 만듭니다. `v0.1.0` 같은 태그를 올리면 릴리스에 실행 파일을 첨부합니다. `v0.1.0-beta.1`처럼 하이픈이 붙은 태그는 시험판으로 표시합니다. 태그 없이 Actions의 `CI` 워크플로에서 `Run workflow`를 눌러 태그 이름을 넣어도 릴리스를 만듭니다.
+일반 브랜치(예: `main`)에 코드를 push하면 CI 검사만 실행하며 배포용 exe를 만들지 않습니다. 문서만 바꾼 push는 검사도 생략합니다.
+
+- exe만 필요하면 Actions의 `CI → Run workflow`에서 빌드할 브랜치를 고르고 태그 입력을 **비워** 두세요. 검사가 통과하면 실행 결과물 `Taxass-windows`에서 받을 수 있습니다.
+- 릴리스는 `v0.1.0` 같은 태그를 push하거나 수동 실행에 태그 이름을 입력합니다. 없는 태그는 수동 빌드한 커밋에 만들고, 기존 태그가 다른 커밋이면 릴리스를 중단합니다. `v0.1.0-beta.1`처럼 하이픈이 있으면 시험판입니다.
 
 ### 원본과 결과가 같은지 확인하는 방법
 
