@@ -230,9 +230,8 @@ fn simple_font(d: &Document, f: &Dictionary, subtype: &[u8]) -> Option<Font> {
             let selected = |code: u8, name: &str| -> Option<Ink> {
                 let mut gid = face.glyph_index_by_name(name);
                 for table in face.tables().cmap?.subtables {
-                    if !table.is_unicode()
-                        && !(table.platform_id == ttf_parser::PlatformId::Macintosh && table.encoding_id == 0)
-                    {
+                    let mac_roman = table.platform_id == ttf_parser::PlatformId::Macintosh && table.encoding_id == 0;
+                    if !(table.is_unicode() || mac_roman) {
                         return None;
                     }
                     let next = table.glyph_index(u32::from(code))?;

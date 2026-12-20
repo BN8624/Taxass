@@ -484,7 +484,7 @@ fn scan_sections(
         for (index, row) in sheet.rows.iter().enumerate() {
             let source = Location { sheet: sheet_index, row: index + sheet.row_offset + 1 };
             let at = || location(book, source);
-            if !columns.is_some_and(|c: Columns| date(&row[c.date], year).is_some())
+            if columns.is_none_or(|c: Columns| date(&row[c.date], year).is_none())
                 && let Some(title) = row.iter().find_map(|c| {
                     let (key, value) = label_value(c.get_string()?)?;
                     (compact(key) == "계정과목").then_some(value)
