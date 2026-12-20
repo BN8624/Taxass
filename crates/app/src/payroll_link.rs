@@ -241,12 +241,26 @@ impl Link {
 
     /// 화면의 응답 대기 시간이 지나면 준비 중인 요청까지 취소한다. 늦은 답은 다음 요청과 섞지 않는다.
     pub fn cancel(&self) {
+        self.send_cancel(None);
+    }
+
+    /// 사용자가 받기를 멈춘다. 확장은 위하고 조작을 그만두고 받은 파일 목록도 버린다.
+    /// reason이 없는 예전 확장은 시간 초과 문구로 멈춘다.
+    pub fn stop(&self) {
+        self.send_cancel(Some("user"));
+    }
+
+    fn send_cancel(&self, reason: Option<&str>) {
         let mut s = self.state.lock().unwrap();
         s.events.clear();
         if s.waiting.take().is_some()
             && let Some((_, _, tx)) = &s.client
         {
-            let _ = tx.send(json!({"type":"cancel", "id":s.next_id}).to_string());
+            let mut msg = json!({"type":"cancel", "id":s.next_id});
+            if let Some(r) = reason {
+                msg["reason"] = json!(r);
+            }
+            let _ = tx.send(msg.to_string());
         }
     }
 
@@ -427,6 +441,10 @@ mod tests {
         assert_eq!(next(), json!({"id":1, "type":"probe"}));
         assert_eq!(next(), json!({"id":1, "type":"cancel"}));
         assert_eq!(next(), json!({"id":2, "type":"probe"}));
+        link.stop();
+        assert_eq!(next(), json!({"id":2, "type":"cancel", "reason":"user"}));
+        link.stop();
+        assert!(rx.try_recv().is_err(), "멈출 요청이 없으면 보내지 않는다");
     }
 
     #[tokio::test]

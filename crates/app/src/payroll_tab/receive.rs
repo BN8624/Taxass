@@ -266,6 +266,19 @@ impl PayrollTab {
         self.begin_fetch(kinds, None);
     }
 
+    /// 받는 중에 사용자가 멈춘다. 받은 파일은 장부에 넣지 않는다(다운로드 폴더에는 남는다).
+    pub(super) fn stop_fetch(&mut self) {
+        if self.fetch.since.take().is_none() {
+            return;
+        }
+        self.wehago().link.stop();
+        self.fetch.status.clear();
+        self.fetch.log.push((
+            "받기를 멈췄습니다. 이번에 받은 파일은 장부에 넣지 않았습니다(다운로드 폴더에는 남아 있습니다).".into(),
+            true,
+        ));
+    }
+
     pub(super) fn retry_fetch(&mut self, r: Retry) {
         if self.fetch.since.is_some() {
             return;

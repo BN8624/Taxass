@@ -412,3 +412,27 @@ fn changed_queued_source_never_updates_the_book_after_confirmation() {
     t.import(vec![path, sal(2)], None);
     assert_eq!(&t.selected().unwrap().status()[0][1..=2], &[Status::Data; 2]);
 }
+#[test]
+fn stopping_a_fetch_cancels_it_and_ignores_files_that_arrive_late() {
+    let mut t = tab();
+    let (link, mut sent) = Link::connected();
+    t.wehago = Some(Wehago { link: Arc::new(link), extension: Ok(PathBuf::new()), register_error: None });
+    t.chosen = [true, false, false, false, false];
+    t.start_fetch();
+    let link = t.wehago.as_ref().unwrap().link.clone();
+    link.push_for_test(Event::Site { company: "가상상사".into(), year: 2024, tab_id: 7 });
+    t.poll_fetch();
+    let msgs = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>| -> Vec<serde_json::Value> {
+        std::iter::from_fn(|| rx.try_recv().ok()).map(|m| serde_json::from_str(&m).unwrap()).collect()
+    };
+    let run = msgs(&mut sent).into_iter().find(|m| m["type"] == "runScoped").expect("runScoped");
+    t.stop_fetch();
+    assert!(t.fetch.since.is_none());
+    assert_eq!(msgs(&mut sent), [serde_json::json!({"type":"cancel", "id":run["id"], "reason":"user"})]);
+    assert!(t.fetch.log.last().unwrap().0.contains("멈췄습니다"));
+    link.push_for_test(Event::Done { files: vec![sal(1)], todo: vec![], empty: vec![], empty_kinds: vec![] });
+    t.poll_fetch();
+    assert_eq!(t.selected().unwrap().status()[0][1], Status::Missing, "멈춘 뒤 온 파일은 넣지 않는다");
+    t.stop_fetch();
+    assert!(msgs(&mut sent).is_empty());
+}

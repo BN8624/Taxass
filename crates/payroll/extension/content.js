@@ -63,10 +63,29 @@
       (e) => vis(e) && asks(e) && ![...e.children].some((c) => vis(c) && asks(c)),
     );
   }
+  // 복사 창이 아닌 '예/아니오' 확인 창. 엔터가 기본 단추 '예'를 누르면 위하고에 자료가 저장될 수 있다
+  // (0원 급여 줄이 저장된 달이 있었다, 2026-12-20). 그 창의 글(단추 제외)을 돌려준다.
+  const YES = /^(예|네)(\(|$)/;
+  const NO = /^(아니오|아니요)(\(|$)/;
+  function askBox() {
+    const label = (b) => (vis(b) ? b.textContent.trim() : "");
+    for (const yes of [...document.querySelectorAll("button")].filter((b) => YES.test(label(b)))) {
+      for (let box = yes.parentElement; box; box = box.parentElement) {
+        const buttons = box.querySelectorAll ? [...box.querySelectorAll("button")] : [];
+        if (!buttons.some((b) => NO.test(label(b)))) continue;
+        let text = shown(box);
+        for (const b of buttons) text = text.replace(b.textContent, " ");
+        return text.replace(/\s+/g, " ").trim().slice(0, 120) || "(글 없음)";
+      }
+    }
+    return null;
+  }
   // 키 하나가 그 창의 '예'를 눌러 위하고에 자료가 생기지 않도록, 그 창이 떠 있으면 어떤 키도 보내지 않는다.
   function key(el, k, extra = {}) {
     front();
     if (copyPrompt()) throw new Error(COPY_OPEN);
+    const ask = askBox();
+    if (ask) halt(`위하고 확인 창이 떠 있어 키를 보내지 않고 멈췄습니다: "${ask}" 위하고에서 직접 확인해 주세요.`);
     const code = k === "Enter" ? 13 : k.toUpperCase().charCodeAt(0);
     const name = /^\d$/.test(k) ? "Digit" + k : k.length === 1 ? "Key" + k.toUpperCase() : k;
     for (const t of ["keydown", "keypress", "keyup"])

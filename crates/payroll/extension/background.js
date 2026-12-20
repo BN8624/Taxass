@@ -40,7 +40,9 @@ function connect() {
     if (msg.type === "cancel") {
       if (pending?.id === msg.id) pending = null;
       if (prepared?.id === msg.id) prepared = null;
-      if (job?.id === msg.id) failJob("위하고 응답 시간이 지나 중단했습니다. 다시 확인해 주세요.");
+      if (job?.id === msg.id) {
+        failJob(msg.reason === "user" ? "Taxass에서 받기를 멈췄습니다." : "위하고 응답 시간이 지나 중단했습니다. 다시 확인해 주세요.");
+      }
       return;
     }
     if (job || pending) return send({ id: msg.id, type: "refused", message: "이미 위하고 요청을 처리 중입니다." });

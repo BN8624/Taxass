@@ -54,6 +54,7 @@ async function browser(manual = false) {
     document: { title: tab.title, hasFocus: () => true, getElementById: () => null },
     location: new URL("https://smarta.wehagot.com/"), crypto, setTimeout, clearTimeout,
     PerformanceObserver: class { observe() {} },
+    KeyboardEvent: class { constructor(type, init) { Object.assign(this, init, { type }); } },
   };
   // 닫힌 함수에 시험용 화면만 연결한다.
   vm.runInNewContext(script("content.js").replace(/\}\)\(\);\s*$/, `
@@ -109,6 +110,22 @@ async function browser(manual = false) {
         return { found, error: e.message, stopped };
       }
     };
+    // 복사 창이 아닌 '예/아니오' 확인 창이 떠 있을 때 키를 보내는지 본다. 엔터가 그 창의 '예'를 누르면 위하고에 자료가 저장된다.
+    window.press = (question, labels) => {
+      const sent = [];
+      const field = { offsetParent: 1, textContent: "", children: [], dispatchEvent: (e) => sent.push(e.key) };
+      const box = { offsetParent: 1, parentElement: null };
+      const msg = { offsetParent: 1, textContent: question, innerText: question, children: [], parentElement: box };
+      const buttons = labels.map((t) => ({ offsetParent: 1, textContent: t, innerText: t, children: [], parentElement: box }));
+      Object.assign(box, { textContent: question + labels.join(""), innerText: question + labels.join(""), children: [msg, ...buttons], querySelectorAll: (q) => (q === "button" ? buttons : []) });
+      document.querySelectorAll = (q) => (q === "button" ? buttons : q === "*" ? [box, msg, ...buttons, field] : []);
+      try {
+        key(field, "Enter");
+        return { sent, stopped };
+      } catch (e) {
+        return { sent, stopped, error: e.message };
+      }
+    };
     window.refuse = async (labels) => {
       const clicked = [];
       const box = { offsetParent: 1, parentElement: null };
@@ -151,6 +168,7 @@ async function browser(manual = false) {
     month: env.window.month,
     refuse: env.window.refuse,
     cover: env.window.cover,
+    press: env.window.press,
     grid: env.window.grid,
     offer,
     async finish() {
@@ -232,6 +250,20 @@ test("월 구분 목록은 세 번 모두 비었을 때만 자료 없음이다",
   assert.equal(await b.month(["empty", "empty", "empty"]), "none");
   assert.equal(await b.month(["nomatch", "nomatch", "empty"]), "check");
   assert.equal(await b.month(["empty", "empty", "nomatch"]), "check");
+});
+
+test("예/아니오 확인 창이 떠 있으면 키를 보내지 않고 멈추며 그 창의 글을 알린다", async () => {
+  const b = await browser();
+  const r = b.press("급여자료를 저장 후 [지급일자]를 실행하시겠습니까?", ["예(Y)", "아니오(N)"]);
+  assert.deepEqual([...r.sent], []);
+  assert.equal(r.stopped, true);
+  assert.match(r.error, /확인 창/);
+  assert.match(r.error, /저장 후 \[지급일자\]를 실행하시겠습니까/);
+  // 확인 창이 없으면 키는 그대로 간다.
+  const c = await browser();
+  const ok = c.press("", []);
+  assert.deepEqual([...ok.sent], ["Enter", "Enter", "Enter"]);
+  assert.equal(ok.stopped, false);
 });
 
 test("화면 전체 상자의 숨은 글이 이어져도 복사 창으로 보지 않는다", async () => {
@@ -337,4 +369,15 @@ test("앱 대기 시간 초과 후 늦은 답으로는 예약을 되살리지 �
   assert.equal((await b.send({ type: "probe", id: 3 })).type, "site");
   await b.send({ type: "cancel", id: 3 });
   assert.equal((await b.send({ ...scoped, id: 4 })).type, "refused");
+});
+
+test("Taxass의 멈추기는 받던 일을 그만두게 하고 멈춘 이유를 알린다", async () => {
+  const b = await browser();
+  const stopped = [];
+  b.env.chrome.runtime.onMessage.emit = ((emit) => (m, s, r) => { if (m.type === "stop") stopped.push(m.message); return emit(m, s, r); })(b.env.chrome.runtime.onMessage.emit);
+  const failed = await b.send({ type: "cancel", id: scoped.id, reason: "user" });
+  assert.equal(failed.type, "failed");
+  assert.equal(failed.message, "Taxass에서 받기를 멈췄습니다.");
+  assert.deepEqual(stopped, ["Taxass에서 받기를 멈췄습니다."]);
+  assert.equal(b.offer("가상-202601.xlsx").filename, undefined, "멈춘 뒤 받는 파일은 예약하지 않는다");
 });

@@ -495,6 +495,9 @@ impl PayrollTab {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label(&self.fetch.status);
+                            if ui.button("멈추기").clicked() {
+                                self.stop_fetch();
+                            }
                         });
                     }
                     self.extension_ui(ui);
