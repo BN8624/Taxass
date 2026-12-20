@@ -32,7 +32,7 @@ impl Table {
         for cell in &header_row {
             let base = match cell {
                 Cell::Empty => "__EMPTY".to_string(),
-                Cell::Text(s) => s.clone(),
+                Cell::Text(s) | Cell::Error(s) => s.clone(),
                 Cell::Number(v) | Cell::Date(v) => format_number(*v),
                 Cell::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
             };
@@ -68,7 +68,8 @@ fn format_number(v: f64) -> String {
 
 fn to_cell(d: &Data) -> Cell {
     match d {
-        Data::Empty | Data::Error(_) => Cell::Empty,
+        Data::Empty => Cell::Empty,
+        Data::Error(error) => Cell::Error(error.to_string()),
         Data::Int(i) => Cell::Number(*i as f64),
         Data::Float(f) => Cell::Number(*f),
         // 통합 문서의 기준일(1900·1904)을 반영한 날짜를 공통 일련번호로 바꾼다.
@@ -122,6 +123,13 @@ mod tests {
 
     fn t(s: &str) -> Cell {
         Cell::Text(s.into())
+    }
+
+    #[test]
+    fn excel_error_is_not_a_confirmed_zero_amount() {
+        use crate::parse::parse_amount;
+        assert!(parse_amount(&to_cell(&Data::Empty)).ok);
+        assert!(!parse_amount(&to_cell(&Data::Error(calamine::CellErrorType::Value))).ok);
     }
 
     #[test]

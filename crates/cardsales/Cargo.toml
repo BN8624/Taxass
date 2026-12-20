@@ -10,7 +10,7 @@ rust-version.workspace = true
 [dependencies]
 anyhow = "1"
 base64 = "0.23"
-calamine = "0.39"
+calamine = {version = "0.39", features = ["chrono"]}
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 rust_xlsxwriter = "0.105"
 scraper = "0.27"

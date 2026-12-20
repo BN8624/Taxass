@@ -3,13 +3,14 @@ use std::io::Cursor;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
-use calamine::{Data, Range, Reader, Xls};
+use calamine::{Data, DataType, Range, Reader, Xls};
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, IgnoreError, Workbook};
 
 /// 결과 양식 한 줄.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Record {
     pub trade_date: String,
+    pub purchase_date: chrono::NaiveDate,
     pub approval_no: String,
     pub card_company: String,
     pub card_no: String,
@@ -89,6 +90,7 @@ pub fn records_from_range(range: &Range<Data>) -> Result<Vec<Record>> {
         (col(COL_TRADE_DATE)?, col(COL_APPROVAL)?, col(COL_CARD_CO)?, col(COL_CARD_NO)?, col(COL_CARD_TYPE)?);
     let (c_amt, c_fee, c_pay, c_pdate) = (col(COL_AMOUNT)?, col(COL_FEE)?, col(COL_PAYOUT)?, col(COL_PAY_DATE)?);
 
+    let c_purchase = col("매입일자")?;
     let empty = Data::Empty;
     let mut out = Vec::new();
     for row in &rows[header_idx + 1..] {
@@ -96,13 +98,22 @@ pub fn records_from_range(range: &Range<Data>) -> Result<Vec<Record>> {
         if cell_text(get(c_appr)).is_empty() && cell_text(get(c_trade)).is_empty() {
             continue;
         }
+        let amount = cell_number(get(c_amt), COL_AMOUNT)?;
+        if cell_text(get(c_amt)).is_empty() || amount.fract() != 0.0 || amount.abs() >= (1u64 << 53) as f64 {
+            bail!("상세 엑셀의 매입금액을 원 단위로 확인할 수 없습니다");
+        }
         out.push(Record {
+            purchase_date: match get(c_purchase) {
+                v @ (Data::DateTime(_) | Data::DateTimeIso(_)) => v.as_date(),
+                v => normalize_date(&cell_text(v)).parse().ok(),
+            }
+            .context("상세 엑셀의 매입일자가 올바르지 않습니다")?,
             trade_date: normalize_date(&cell_text(get(c_trade))),
             approval_no: cell_text(get(c_appr)),
             card_company: cell_text(get(c_co)),
             card_no: cell_text(get(c_no)),
             card_type: cell_text(get(c_type)),
-            sales_amount: cell_number(get(c_amt), COL_AMOUNT)?,
+            sales_amount: amount,
             fee: cell_number(get(c_fee), COL_FEE)?,
             payout: cell_number(get(c_pay), COL_PAYOUT)?,
             pay_date: normalize_date(&cell_text(get(c_pdate))),
@@ -262,6 +273,7 @@ mod tests {
         assert_eq!(
             recs[0],
             Record {
+                purchase_date: "2026-11-01".parse().unwrap(),
                 trade_date: "2026-10-31".into(),
                 approval_no: "00000101".into(),
                 card_company: "가나카드".into(),

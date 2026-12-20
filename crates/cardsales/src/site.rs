@@ -6,6 +6,7 @@ use serde::Deserialize;
 
 use crate::period::DaySummary;
 
+pub const DAILY_PAGE_SIZE: u64 = 20;
 pub const BASE_URL: &str = "https://www.cardsales.or.kr";
 const TERM_PAGE: &str = "/page/purchase/term";
 const DETAIL_EXCEL: &str = "/page/api/purchase/termDetailExcel";
@@ -40,7 +41,7 @@ pub fn term_url(group: &str, start: NaiveDate, end: NaiveDate) -> String {
             ("q.merNo", ""),
             ("q.searchStrDate", &s),
             ("q.searchEndDate", &e),
-            ("q.dataPerPage", "20"),
+            ("q.dataPerPage", &DAILY_PAGE_SIZE.to_string()),
         ],
     )
 }
@@ -83,7 +84,7 @@ fn comma(n: i64) -> String {
 }
 
 /// 조회 결과 HTML에서 매입일자별 체크박스 값과 건수(tcnt)·금액(amt)을 읽는다.
-pub fn parse_term_page(html: &str, expected_start: &str) -> Result<Vec<DaySummary>> {
+pub fn parse_term_page(html: &str, expected_start: &str, expected_end: &str) -> Result<Vec<DaySummary>> {
     let page = Html::parse_document(html);
     let selector = |css| Selector::parse(css).expect("static selector");
     if page.select(&selector("form#searchForm")).next().is_none() {
@@ -97,6 +98,33 @@ pub fn parse_term_page(html: &str, expected_start: &str) -> Result<Vec<DaySummar
     if start != expected_start {
         bail!("조회 시작일이 요청({expected_start})과 다릅니다: {start}");
     }
+    if let Some(end) = page.select(&selector("#oldSearchEndDate")).next()
+        && end.attr("value") != Some(expected_end)
+    {
+        bail!("조회 종료일이 요청({expected_end})과 다릅니다");
+    }
+    let (from, to) = (expected_start.parse::<NaiveDate>()?, expected_end.parse::<NaiveDate>()?);
+    // 서버가 요청한 한 페이지보다 작은 단위로 잘랐다면 부분자료를 완료로 내보내지 않는다.
+    let more = page.select(&selector("a[rel~=next], nav a[href], .paging a[href], .pagination a[href]")).any(|a| {
+        if a.attr("aria-disabled") == Some("true")
+            || a.value().classes().any(|class| class == "disabled")
+            || a.parent().and_then(scraper::ElementRef::wrap).is_some_and(|p| {
+                p.attr("aria-disabled") == Some("true") || p.value().classes().any(|s| s == "disabled")
+            })
+        {
+            return false;
+        }
+        let href = a.attr("href").unwrap_or("");
+        let label = a.text().collect::<String>();
+        a.attr("rel").is_some_and(|s| s.split_whitespace().any(|r| r == "next"))
+            || (href.to_ascii_lowercase().contains("page")
+                && (label.trim().starts_with("다음") || label.trim().parse::<usize>().is_ok_and(|n| n > 1)))
+    });
+    if more {
+        bail!("조회 결과가 여러 쪽입니다. 한 쪽만으로는 전체 일자를 확인할 수 없습니다");
+    }
+    let mut explicit_empty = false;
+    let mut seen = std::collections::HashSet::new();
     let body = page.select(&selector("tbody#tbodyMain")).next().context("조회 결과 표를 찾지 못했습니다")?;
     let date_col = selector("input[name=chkArrBase]");
     let amount_col = selector("input[name=amt]");
@@ -107,19 +135,27 @@ pub fn parse_term_page(html: &str, expected_start: &str) -> Result<Vec<DaySummar
         let Some(date) = value(&date_col) else {
             let text = row.text().collect::<String>();
             if out.is_empty()
+                && !explicit_empty
                 && matches!(
                     text.trim().trim_end_matches('.'),
                     "조회된 내역이 없습니다" | "조회된 데이터가 없습니다" | "조회 결과가 없습니다"
                 )
             {
+                explicit_empty = true;
                 continue;
             }
             bail!("조회 결과 행에서 매입일자를 찾지 못했습니다");
         };
-        NaiveDate::parse_from_str(date, "%Y%m%d").context("매입일자가 올바르지 않습니다")?;
+        let parsed = NaiveDate::parse_from_str(date, "%Y%m%d").context("매입일자가 올바르지 않습니다")?;
+        if explicit_empty || !(from..=to).contains(&parsed) || !seen.insert(parsed) {
+            bail!("매입일자 {parsed}가 조회 범위와 다르거나 조회 결과가 중복·충돌합니다");
+        }
         let amount = value(&amount_col).context("조회 결과 행에서 금액을 찾지 못했습니다")?.parse()?;
         let count = value(&count_col).context("조회 결과 행에서 건수를 찾지 못했습니다")?.parse()?;
         out.push(DaySummary { date: date.to_owned(), count, amount });
+    }
+    if out.is_empty() && !explicit_empty {
+        bail!("조회가 완료된 0건 결과인지 확인할 수 없습니다");
     }
     Ok(out)
 }
@@ -155,7 +191,7 @@ mod tests {
     #[test]
     fn parses_day_rows() {
         let html = page(&[("20261101", 410000, 2), ("20261103", -5000, 7)], "2026-11-01");
-        let days = parse_term_page(&html, "2026-11-01").unwrap();
+        let days = parse_term_page(&html, "2026-11-01", "2026-11-30").unwrap();
         assert_eq!(
             days,
             vec![
@@ -170,17 +206,39 @@ mod tests {
         let start = "2026-11-01";
         let html = page(&[("20261101", 410000, 2), ("20261102", 0, 1)], start);
         let quoted = html.replacen(r#"id="mainHistoryTr""#, "id='mainHistoryTr'", 1);
-        assert_eq!(parse_term_page(&quoted, start).unwrap().len(), 2);
+        assert_eq!(parse_term_page(&quoted, start, "2026-11-30").unwrap().len(), 2);
         let changed = html.replacen("mainHistoryTr", "unknown", 1).replacen("chkArrBase", "unknown", 1);
-        assert!(parse_term_page(&changed, start).is_err());
-        assert!(parse_term_page(&page(&[], start).replace("tbodyMain", "unknown"), start).is_err());
+        assert!(parse_term_page(&changed, start, "2026-11-30").is_err());
+        assert!(parse_term_page(&page(&[], start).replace("tbodyMain", "unknown"), start, "2026-11-30").is_err());
     }
 
     #[test]
     fn empty_result_and_wrong_pages() {
-        assert!(parse_term_page(&page(&[], "2026-11-01"), "2026-11-01").unwrap().is_empty());
-        assert!(parse_term_page(&page(&[], "2026-10-01"), "2026-11-01").is_err());
-        assert!(parse_term_page("<html>login</html>", "2026-11-01").is_err());
+        let blank = page(&[], "2026-11-01");
+        assert!(parse_term_page(&blank, "2026-11-01", "2026-11-30").is_err());
+        let empty = blank.replace("</tbody>", "<tr><td>조회된 내역이 없습니다.</td></tr></tbody>");
+        assert!(parse_term_page(&empty, "2026-11-01", "2026-11-30").unwrap().is_empty());
+        assert!(parse_term_page(&page(&[], "2026-10-01"), "2026-11-01", "2026-11-30").is_err());
+        assert!(parse_term_page("<html>login</html>", "2026-11-01", "2026-11-30").is_err());
+    }
+
+    #[test]
+    fn daily_query_rejects_another_month_or_duplicated_day() {
+        let start = "2026-11-01";
+        for rows in [vec![("20261201", 10000, 1)], vec![("20261101", 10000, 1), ("20261101", 10000, 1)]] {
+            assert!(parse_term_page(&page(&rows, start), start, "2026-11-30").is_err());
+        }
+    }
+
+    #[test]
+    fn announced_next_page_is_not_a_complete_summary() {
+        let start = "2026-11-01";
+        let html = page(&[("20261101", 410000, 2)], start);
+        for nav in ["<nav><a href='?page=2'>다음</a></nav>", "<a rel='next' href='?p=2'>›</a>"] {
+            assert!(parse_term_page(&(html.clone() + nav), start, "2026-11-30").is_err());
+        }
+        let disabled = html + "<nav><span class='disabled'><a rel='next' href='?page=2'>다음</a></span></nav>";
+        assert_eq!(parse_term_page(&disabled, start, "2026-11-30").unwrap().len(), 1);
     }
 
     #[test]

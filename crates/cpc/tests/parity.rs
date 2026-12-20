@@ -219,6 +219,24 @@ fn written_workbook_reads_back() {
 }
 
 #[test]
+fn file_with_a_formula_error_in_the_original_amount_has_no_export() {
+    use rust_xlsxwriter::{Formula, Workbook};
+    let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(fixtures().join("cases.json")).unwrap()).unwrap();
+    let path = std::env::temp_dir().join(format!("taxass-cpc-error-{}.xlsx", std::process::id()));
+    let mut book = Workbook::new();
+    let sheet = book.add_worksheet();
+    sheet.write_row(0, 0, ["전표일자", "합계"]).unwrap();
+    sheet.write_string(1, 0, "2024-04-07").unwrap();
+    sheet.write_formula(1, 1, Formula::new("1/0").set_result("#DIV/0!")).unwrap();
+    book.save(&path).unwrap();
+    let res = cpc::run_file(&request(&cases[0]), &path, &|| false);
+    std::fs::remove_file(path).unwrap();
+    assert!(
+        matches!(res.outcome, Err(Failure::Error(error)) if error.contains("2024-04-07") && error.contains("#DIV/0!"))
+    );
+}
+
+#[test]
 fn cancel_is_reported() {
     let dir = fixtures();
     let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(dir.join("cases.json")).unwrap()).unwrap();

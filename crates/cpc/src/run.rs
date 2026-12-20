@@ -284,7 +284,14 @@ fn process(
             invalid_dates += 1;
             continue;
         };
-        let amount = parse::parse_amount(table.cell(row, amount_col));
+        let cell = table.cell(row, amount_col);
+        if let parse::Cell::Error(error) = cell {
+            return Err(format!(
+                "{date}: 원본의 {} 칸이 엑셀 오류({error})입니다. 수정한 뒤 다시 산출하세요.",
+                table.headers[amount_col]
+            ));
+        }
+        let amount = parse::parse_amount(cell);
         if !amount.ok {
             invalid_amounts += 1;
         }

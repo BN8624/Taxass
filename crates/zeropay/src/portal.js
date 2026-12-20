@@ -101,30 +101,52 @@
     if (start.value !== from || end.value !== to) return "controls";
 
     searchState?.observer.disconnect();
-    const current = { changed: false, requestDone: false, observer: null };
+    const empty = document.getElementById("divNoResultList");
+    const current = { rowsChanged: false, emptyChanged: false, previousEmpty: noRows() ? empty : null,
+      from, to, business: document.getElementById("biz_no").value, store: document.getElementById("aflt_nm").value,
+      request: null, success: false, observer: null };
     searchState = current;
-    current.observer = new MutationObserver((records) => {
-      if (records.length) current.changed = true;
+    current.observer = new MutationObserver(records => {
+      const nowRows = document.getElementById("recResultList");
+      const nowEmpty = document.getElementById("divNoResultList");
+      for (const record of records) {
+        if (nowRows && (nowRows !== rows || nowRows.contains(record.target))) current.rowsChanged = true;
+        if (nowEmpty && (nowEmpty !== empty || nowEmpty.contains(record.target))) current.emptyChanged = true;
+      }
     });
     current.observer.observe(rows.parentElement, { childList: true, subtree: true, characterData: true });
-    const empty = document.getElementById("divNoResultList");
-    if (empty) current.observer.observe(empty, { attributes: true, attributeFilter: ["style", "class", "hidden"] });
+    if (empty) current.observer.observe(empty, { childList: true, subtree: true, characterData: true });
+
+    // ajaxStop은 실패·다른 요청에도 온다. 조회 버튼에서 낸 해당 기간 요청의 성공만 인정한다.
+    let submitting = true;
     const jq = window.jQuery;
-    if (jq) {
-      jq(document).off(".zeroPayDesktopSearch").one("ajaxStop.zeroPayDesktopSearch", () => { current.requestDone = true; });
-    }
-    queryButton.click();
+    if (jq) jq(document).off(".zeroPayDesktopSearch").on("ajaxSend.zeroPayDesktopSearch", (_, xhr, settings) => {
+      if (!submitting || searchState !== current) return;
+      const sources = [new URL(settings.url, location.origin).searchParams, new URLSearchParams(settings.data)];
+      const matches = (el, fallback, value) => sources.some(params =>
+        [el.name, el.id, fallback].some(key => key && params.get(key)?.replace(/[-./]/g,"") === value.replace(/[-./]/g,"")));
+      if (!matches(start, "str_dt", from) || !matches(end, "end_dt", to)) return;
+      current.request = xhr;
+      current.success = false;
+      xhr.done(() => { if (current.request === xhr) current.success = true; });
+    });
+    try { queryButton.click(); } finally { submitting = false; }
     return "requested";
   }
 
   function result() {
     if (access() === "login") return "login";
-    if (!searchState || !(searchState.changed || searchState.requestDone)) return "pending";
-    if (window.jQuery?.active > 0) return "pending";
+    const state = searchState;
+    if (!state || window.jQuery?.active > 0) return "pending";
+    if (document.getElementById("str_dt")?.value !== state.from || document.getElementById("end_dt")?.value !== state.to
+      || document.getElementById("biz_no")?.value !== state.business || document.getElementById("aflt_nm")?.value !== state.store) return "pending";
     const rows = document.getElementById("recResultList");
     if (!rows) return "pending";
-    if (noRows()) return "empty";
-    if (visible(download()) && q("tr", rows).some((row) => row.cells.length > 1)) return "ready";
+    if (noRows()) {
+      const fresh = document.getElementById("divNoResultList") !== state.previousEmpty || state.emptyChanged;
+      return fresh && state.success ? "empty" : "pending";
+    }
+    if (state.rowsChanged && visible(download()) && q("tr", rows).some(row => row.cells.length > 1)) return "ready";
     return "pending";
   }
 

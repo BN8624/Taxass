@@ -1,4 +1,5 @@
 // 브라우저(에고라이트 또는 크롬·엣지)에 로그인돼 있는 계정의 매입내역을 기간별로 받아 양식 xlsx로 저장하는 받기 흐름 (진행 상황은 log 콜백으로 알림)
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -97,21 +98,25 @@ pub async fn fetch(job: &FetchJob, log: &(dyn Fn(String) + Sync)) -> Result<Fetc
     let account = Account { id: probe.member_id, group: group.name.clone(), company };
     log(format!("로그인 계정: {} / 가맹점그룹: {}", account.id.as_deref().unwrap_or("?"), group.name));
 
-    // 2) 달마다 [조회]
-    let term_reqs: Vec<FetchRequest> = ranges
+    // 일별 요약은 1일 1행이다. 한 요청이 한 페이지를 넘지 않게 기간을 나눈다.
+    let windows = term_windows(&ranges);
+    let term_reqs: Vec<_> = windows
         .iter()
         .enumerate()
-        .map(|(i, r)| {
-            FetchRequest::new(site::term_url(&group.code, r.start, r.end), &work.file(&format!("term_{i}.html")))
+        .map(|(i, (_, from, to))| {
+            FetchRequest::new(site::term_url(&group.code, *from, *to), &work.file(&format!("term_{i}.html")))
         })
         .collect();
     let term_results = browser.run(&term_reqs, false).await?.results;
-    let mut month_days: Vec<(MonthRange, Vec<DaySummary>)> = Vec::new();
-    for ((r, req), res) in ranges.iter().zip(&term_reqs).zip(&term_results) {
-        ensure_ok(res, &format!("{} 조회", r.month.label()))?;
+    if term_results.len() != term_reqs.len() {
+        bail!("조회 기간 중 응답하지 않은 구간이 있습니다");
+    }
+    let mut month_days: Vec<(MonthRange, Vec<DaySummary>)> = ranges.iter().map(|r| (*r, Vec::new())).collect();
+    for (((mi, from, to), req), res) in windows.iter().zip(&term_reqs).zip(&term_results) {
+        ensure_ok(res, &format!("{from} ~ {to} 조회"))?;
         let html = std::fs::read_to_string(&req.save_as).context("조회 결과 파일을 읽을 수 없습니다")?;
-        let days = site::parse_term_page(&html, &r.start.format("%Y-%m-%d").to_string())?;
-        month_days.push((*r, days));
+        let days = site::parse_term_page(&html, &from.to_string(), &to.to_string())?;
+        month_days[*mi].1.extend(days);
     }
 
     // 3) 달마다 매입일 전체 선택 → [상세조회] → [엑셀]
@@ -126,6 +131,10 @@ pub async fn fetch(job: &FetchJob, log: &(dyn Fn(String) + Sync)) -> Result<Fetc
     }
     let excel_results = browser.run(&excel_reqs, true).await?.results;
 
+    if excel_results.len() != excel_reqs.len() {
+        bail!("요청한 상세 엑셀 중 일부가 도착하지 않았습니다");
+    }
+
     // 4) 읽어서 한 파일로 합치기
     let mut per_month: Vec<Vec<sheet::Record>> = vec![Vec::new(); month_days.len()];
     for ((req, res), &mi) in excel_reqs.iter().zip(&excel_results).zip(&excel_month) {
@@ -136,10 +145,7 @@ pub async fn fetch(job: &FetchJob, log: &(dyn Fn(String) + Sync)) -> Result<Fetc
     }
     let mut all = Vec::new();
     for ((r, days), records) in month_days.iter().zip(per_month) {
-        let expected: u64 = days.iter().map(|d| d.count).sum();
-        if records.len() as u64 != expected {
-            bail!("{}: 조회 건수 {expected}건과 엑셀 건수 {}건이 다릅니다", r.month.label(), records.len());
-        }
+        reconcile_days(days, &records).with_context(|| format!("{}: 매입 상세 대조 실패", r.month.label()))?;
         if records.is_empty() {
             log(format!("{}: 매입내역 없음", r.month.label()));
         } else {
@@ -151,6 +157,45 @@ pub async fn fetch(job: &FetchJob, log: &(dyn Fn(String) + Sync)) -> Result<Fetc
     let path = output_path(&job.out, account.label(), &ranges);
     sheet::write_xlsx(&path, &all)?;
     Ok(FetchOutput { account, path, rows: all.len() })
+}
+
+fn term_windows(ranges: &[MonthRange]) -> Vec<(usize, chrono::NaiveDate, chrono::NaiveDate)> {
+    let mut windows = Vec::new();
+    for (month, range) in ranges.iter().enumerate() {
+        let mut from = range.start;
+        loop {
+            let end =
+                from.checked_add_days(chrono::Days::new(site::DAILY_PAGE_SIZE - 1)).unwrap_or(range.end).min(range.end);
+            windows.push((month, from, end));
+            if end == range.end {
+                break;
+            }
+            from = end.succ_opt().expect("end before range.end");
+        }
+    }
+    windows
+}
+
+// 월 합이 우연히 맞는 경우도 있어 일별 매입일·건수·금액을 한꺼번에 맞춘다.
+// 전월 거래의 당월 매입, 같은 날의 같은 금액 및 음수 취소는 정상이다.
+fn reconcile_days(days: &[DaySummary], records: &[sheet::Record]) -> Result<()> {
+    let mut actual = BTreeMap::new();
+    for record in records {
+        let (n, amount) = actual.entry(record.purchase_date).or_insert((0u64, 0i128));
+        *n += 1;
+        *amount += record.sales_amount as i128;
+    }
+    for day in days {
+        let date = chrono::NaiveDate::parse_from_str(&day.date, "%Y%m%d")?;
+        let (n, amount) = actual.remove(&date).unwrap_or_default();
+        if (n, amount) != (day.count, i128::from(day.amount)) {
+            bail!("{date}: 요약 {}건 {}원과 상세 {n}건 {amount}원이 다릅니다", day.count, day.amount);
+        }
+    }
+    if let Some((date, _)) = actual.first_key_value() {
+        bail!("조회 요약에 없는 매입일 {date}가 상세 엑셀에 있습니다");
+    }
+    Ok(())
 }
 
 fn ensure_ok(res: &FetchResult, what: &str) -> Result<()> {
@@ -188,6 +233,51 @@ fn safe_file_part(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn month_with_31_purchase_days_has_no_unqueried_or_repeated_date() {
+        use chrono::Datelike;
+        let m = Month { year: 2026, month: 1 };
+        let ranges = month_ranges(m, m, m.last_day()).unwrap();
+        let windows = term_windows(&ranges);
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows.iter().map(|(_, a, b)| (a.day(), b.day())).collect::<Vec<_>>(), [(1, 20), (21, 31)]);
+        assert!(windows.iter().all(|(_, a, b)| (*b - *a).num_days() < site::DAILY_PAGE_SIZE as i64));
+    }
+
+    #[test]
+    fn monthly_total_does_not_hide_wrong_purchase_days_or_daily_amounts() {
+        let d = |s: &str| s.parse().unwrap();
+        let rec = |date: &str, amount| sheet::Record {
+            purchase_date: d(date),
+            sales_amount: amount,
+            trade_date: "2025-12-30".into(),
+            approval_no: "0001".into(),
+            card_company: "C".into(),
+            card_no: "0000".into(),
+            card_type: "신용".into(),
+            fee: 0.,
+            payout: amount,
+            pay_date: "".into(),
+        };
+        let days = [
+            DaySummary { date: "20260101".into(), count: 3, amount: 10000 },
+            DaySummary { date: "20260102".into(), count: 1, amount: 9000 },
+        ];
+        let mut rows = vec![
+            rec("2026-01-01", 10000.),
+            rec("2026-01-01", 10000.),
+            rec("2026-01-01", -10000.),
+            rec("2026-01-02", 9000.),
+        ];
+        assert!(reconcile_days(&days, &rows).is_ok());
+        rows[0].sales_amount = 9000.;
+        rows[3].sales_amount = 10000.;
+        assert!(reconcile_days(&days, &rows).is_err());
+        rows[0].sales_amount = 10000.;
+        rows[3] = rec("2026-02-02", 9000.);
+        assert!(reconcile_days(&days, &rows).is_err());
+    }
 
     #[test]
     fn output_name_includes_company_and_period() {

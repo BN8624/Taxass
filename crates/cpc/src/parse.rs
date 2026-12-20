@@ -15,6 +15,7 @@ pub enum Cell {
     /// 날짜 서식이 붙은 숫자 셀(엑셀 일련번호).
     Date(f64),
     Text(String),
+    Error(String),
     Bool(bool),
 }
 
@@ -123,7 +124,7 @@ pub fn parse_date(cell: &Cell, order: DateOrder) -> Option<NaiveDate> {
     None
 }
 
-/// 파일 전체를 훑어 첫 숫자가 12를 넘는 `xx/xx/YYYY` 값이 하나라도 있으면 일/월/연으로 본다.
+/// 파일 전체를 훑어 첫 숫자가 12를 넘는 `xx/xx/YYYY` 유효한 날짜가 있으면 일/월/연으로 본다.
 pub fn detect_date_order<'a>(cells: impl IntoIterator<Item = &'a Cell>) -> DateOrder {
     for cell in cells {
         let Some(raw) = cell_text(cell) else { continue };
@@ -132,6 +133,7 @@ pub fn detect_date_order<'a>(cells: impl IntoIterator<Item = &'a Cell>) -> DateO
         }
         if let Some(c) = RE_XXY.captures(js::trim(&raw))
             && num(&c[1]) > 12
+            && make_valid_date(num(&c[3]), num(&c[2]), num(&c[1])).is_some()
         {
             return DateOrder::Dmy;
         }
@@ -159,7 +161,7 @@ pub fn parse_amount(cell: &Cell) -> Amount {
             return if v.is_finite() { Amount { ok: true, value: *v } } else { Amount::FAIL };
         }
         // 날짜 셀은 JS에서 Date 객체 문자열이 되어 해석에 실패한다.
-        Cell::Date(_) => return Amount::FAIL,
+        Cell::Date(_) | Cell::Error(_) => return Amount::FAIL,
         Cell::Text(s) => s.clone(),
         Cell::Bool(b) => b.to_string(),
     };
@@ -285,6 +287,19 @@ mod tests {
         assert_eq!(order(&["2024.01.05", "5/1/2024", "20/3/2024"]), DateOrder::Dmy);
         let mixed = [Cell::Date(45296.0), t("5/1/2024")];
         assert_eq!(detect_date_order(mixed.iter()), DateOrder::Mdy);
+    }
+
+    #[test]
+    fn impossible_day_is_not_evidence_for_reversing_the_entire_file() {
+        for invalid in ["32/01/2026", "31/02/2026", "29/02/2025"] {
+            let cells = [t("01/02/2026"), t("10/13/2026"), t(invalid)];
+            let order = detect_date_order(&cells);
+            assert_eq!(ymd(parse_date(&cells[0], order)), some("2026-01-02"));
+            assert!(parse_date(&cells[1], order).is_some());
+            assert!(parse_date(&cells[2], order).is_none());
+        }
+        let valid = [t("01/02/2024"), t("29/02/2024")];
+        assert_eq!(ymd(parse_date(&valid[0], detect_date_order(&valid))), some("2024-02-01"));
     }
 
     #[test]

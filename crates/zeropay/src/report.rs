@@ -71,13 +71,20 @@ fn read_rows(path: &Path) -> Result<Vec<Vec<Data>>> {
     let bytes = fs::read(path)?;
     if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
         let mut book = open_workbook_auto_from_rs(Cursor::new(bytes))?;
-        for range in book.worksheets().into_iter().map(|(_, rows)| rows) {
+        let mut found = None;
+        for name in book.sheet_names() {
+            let range = book.worksheet_range(&name).with_context(|| format!("시트 '{name}' 판독 실패"))?;
             let rows: Vec<_> = range.rows().map(<[Data]>::to_vec).collect();
             if recognizable(&rows).is_some() {
-                return Ok(rows);
+                if let Some((first, _)) = found {
+                    bail!(
+                        "결제내역 표가 '{first}', '{name}' 등 여러 시트에 있습니다. 중복·누락을 피하려면 원본을 확인하세요."
+                    );
+                }
+                found = Some((name, rows));
             }
         }
-        bail!("엑셀 파일에서 결제내역 표를 찾지 못했습니다.");
+        return found.map(|(_, rows)| rows).context("엑셀 파일에서 결제내역 표를 찾지 못했습니다.");
     }
 
     let text = read_text(&bytes)?;
@@ -352,6 +359,35 @@ mod tests {
             for date in ["2026-02-01", "20260201", "확인불가", ""] {
                 fs::write(file.path(), format!("{header},결제금액\n{date},100\n"))?;
                 assert!(validate_period(file.path(), period).is_err(), "{header} {date}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn merge_does_not_lose_or_double_count_a_second_transaction_sheet() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let p = Period::from_months("2026-01", "2026-01")?;
+        let shop = Shop { id: Uuid::new_v4(), name: "가상".into(), secret: None };
+        let mut job = Job::new(p, dir.path().into(), &[shop])?;
+        let path = dir.path().join("input.xlsx");
+        let mut wb = Workbook::new();
+        wb.add_worksheet().write_string(0, 0, "안내")?;
+        for (name, amount) in [("매출A", 1000), ("매출B", 2000)] {
+            let sheet = wb.add_worksheet();
+            sheet.set_name(name)?;
+            sheet.write_row(0, 0, ["거래일", "결제금액"])?;
+            sheet.write_string(1, 0, "2026-01-03")?;
+            sheet.write_number(1, 1, amount)?;
+            wb.save(&path)?;
+            job.segments[0].status = Status::File(path.clone());
+            if name == "매출A" {
+                assert!(merge(&job).is_ok());
+            } else {
+                let old = fs::read(output_path(&job))?;
+                let err = merge(&job).expect_err("여러 거래표를 확인하지 않고 다운로드 완료");
+                assert!(format!("{err:#}").contains("매출B"));
+                assert_eq!(fs::read(output_path(&job))?, old);
             }
         }
         Ok(())
