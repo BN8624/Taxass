@@ -183,21 +183,81 @@ fn coverage_survives_selected_workbook_and_print() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[test]
-fn reopened_helper_year_uses_declared_end_even_without_a_last_month_posting() -> anyhow::Result<()> {
+// Match the extension's two workbook headers and use the desktop's two file entry points.
+fn helper_books(start: &str, end: &str, postings: bool, helper_opening: bool) -> anyhow::Result<[Workbook; 2]> {
     let mut w = Workbook::new();
     let s = w.add_worksheet();
     s.write_string(0, 0, "계정별 원장")?;
-    s.write_string(1, 0, "조회기간 : 2026-10-01 ~ 2027-09-30")?;
+    s.write_string(1, 0, format!("조회기간 : {start} ~ {end}"))?;
     s.write_string(2, 0, "회사명 : 가상")?;
     s.write_string(3, 0, "계정과목 : [108]외상매출금")?;
     s.write_row(4, 0, ["날짜", "적요", "코드", "거래처", "차변", "대변", "잔액"])?;
-    s.write_row(5, 0, ["2026-10-03", "매출", "7", "갑", "100", "0", "100"])?;
+    s.write_row(5, 0, ["", "전기이월", "", "", "5000", "0", "5000"])?;
+    if postings {
+        s.write_row(6, 0, ["2026-10-21", "매출", "7", "갑", "700", "0", "5700"])?;
+        s.write_row(7, 0, ["2026-11-04", "입금", "7", "갑", "0", "200", "5500"])?;
+    }
     let mut o = Workbook::new();
     let s = o.add_worksheet();
-    s.write_row(0, 0, ["회사명 : 가상", "년도 : 2026년"])?;
-    s.write_row(1, 0, ["코드", "거래처명", "코드", "계정과목", "금액"])?;
-    let r = ledger::review_files(vec![w.save_to_buffer()?, o.save_to_buffer()?])?;
-    assert_eq!(r.period.label(), "2026.10.01 ~ 2027.09.30");
+    s.write_string(0, 0, if helper_opening { "거래처별 초기이월" } else { "수동 이월표" })?;
+    s.write_row(1, 0, ["회사명 : 가상", "년도 : 2026"])?;
+    s.write_row(2, 0, ["코드", "거래처명", "코드", "계정과목", "금액"])?;
+    s.write_row(3, 0, ["7", "갑", "10800", "외상매출금", "5000"])?;
+    Ok([w, o])
+}
+
+fn compare_reopened_helper(
+    start: &str,
+    end: &str,
+    postings: bool,
+    expected_end: &str,
+    expected_buckets: [i64; 4],
+) -> anyhow::Result<()> {
+    let mut books = helper_books(start, end, postings, true)?;
+    let paths = ["ledger", "opening"].map(|kind| {
+        std::env::temp_dir().join(format!("taxass-reopen-{}-{start}-{end}-{postings}-{kind}.xlsx", std::process::id()))
+    });
+    for (book, path) in books.iter_mut().zip(&paths) {
+        book.save(path)?;
+    }
+    let request = DirectReview { company: "가상".into(), start: start.parse()?, end: end.parse()?, cutoff: None };
+    let direct = ledger::review_direct_paths(&paths, &request);
+    let reopened = ledger::review_paths(&paths);
+    for path in &paths {
+        std::fs::remove_file(path)?;
+    }
+    for report in [direct?, reopened?] {
+        assert_eq!(report.period.start, request.start);
+        assert_eq!(report.period.end.to_string(), expected_end);
+        let [row] = report.rows.as_slice() else { panic!("한 거래처여야 함") };
+        assert_eq!(row.balance, expected_buckets.iter().sum::<i64>());
+        assert_eq!(row.buckets, expected_buckets);
+    }
+    Ok(())
+}
+
+#[test]
+fn reopened_helper_fiscal_year_uses_last_posting_month_and_same_buckets() -> anyhow::Result<()> {
+    compare_reopened_helper("2026-10-01", "2027-09-30", true, "2026-11-30", [5000, 0, 700, -200])
+}
+
+#[test]
+fn reopened_helper_short_first_term_uses_last_posting_month() -> anyhow::Result<()> {
+    compare_reopened_helper("2026-10-20", "2026-12-31", true, "2026-11-30", [5000, 0, 700, -200])
+}
+
+#[test]
+fn reopened_helper_without_postings_uses_fiscal_end() -> anyhow::Result<()> {
+    for (start, end) in [("2026-10-01", "2027-09-30"), ("2026-10-20", "2026-12-31")] {
+        compare_reopened_helper(start, end, false, end, [5000, 0, 0, 0])?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_short_manual_range_needs_more_than_a_helper_looking_ledger() -> anyhow::Result<()> {
+    let [mut w, mut o] = helper_books("2026-10-20", "2026-12-31", true, false)?;
+    let e = ledger::review_files(vec![w.save_to_buffer()?, o.save_to_buffer()?]).err().expect("부분 원장이 통과함");
+    assert!(e.to_string().contains("누적 검토기간"), "{e}");
     Ok(())
 }

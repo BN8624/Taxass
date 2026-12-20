@@ -824,14 +824,33 @@ fn closing_period(declared: Option<(NaiveDate, NaiveDate)>, year: i32, sections:
     Period::through_month_of(basis)
 }
 
-// The helper writes one sheet with explicit ISO dates and an entire fiscal year.
-// A normal report's 조회기간 alone cannot establish a fiscal year start.
-fn helper_fiscal_year(book: &RawBook, sections: &[Section], start: NaiveDate, end: NaiveDate) -> bool {
+// The helper always exports the whole selected fiscal term, not a partial query.
+fn helper_fiscal_term(
+    book: &RawBook,
+    openings: &RawBook,
+    sections: &[Section],
+    start: NaiveDate,
+    end: NaiveDate,
+) -> bool {
     let [s] = book.as_slice() else { return false };
-    if start.checked_add_months(chrono::Months::new(12)) != end.succ_opt() || start.day() != 1 {
-        return false;
-    }
     let first = |i: usize| s.rows.get(i)?.first()?.get_string();
+    // The old 12-month layout is already recognizable. For a short first term, a query
+    // range alone could be an ordinary partial ledger: require the matching helper opening layout.
+    let full_year = start.day() == 1 && start.checked_add_months(chrono::Months::new(12)) == end.succ_opt();
+    if !full_year {
+        let [o] = openings.as_slice() else { return false };
+        let at = |row: usize, col: usize| o.rows.get(row)?.get(col)?.get_string();
+        if at(0, 0) != Some("거래처별 초기이월")
+            || at(1, 0) != first(2)
+            || at(1, 1) != Some(format!("년도 : {}", start.year()).as_str())
+            || !["코드", "거래처명", "코드", "계정과목", "금액"]
+                .iter()
+                .enumerate()
+                .all(|(col, &label)| at(2, col) == Some(label))
+        {
+            return false;
+        }
+    }
     first(0) == Some("계정별 원장")
         && first(1) == Some(format!("조회기간 : {start} ~ {end}").as_str())
         && first(2).is_some_and(|s| s.starts_with("회사명 : "))
@@ -901,7 +920,9 @@ pub(crate) fn parse_named(
             Some((request.start, request.end, request.cutoff))
         }
         None => match declared {
-            Some((start, end)) if helper_fiscal_year(&ledger, &sections, start, end) => Some((start, end, Some(end))),
+            Some((start, end)) if helper_fiscal_term(&ledger, &openings, &sections, start, end) => {
+                Some((start, end, None))
+            }
             Some((start, _)) if (start.month(), start.day()) != (1, 1) => bail!(
                 "원장 조회기간이 누적 검토기간을 포함하지 않습니다. 기수 시작일부터 받은 파일을 넣거나 '위하고에서 받기'를 사용하세요."
             ),

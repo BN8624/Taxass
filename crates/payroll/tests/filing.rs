@@ -774,9 +774,13 @@ fn audit_rollover_preserves_december_listed_leaver_through_next_close() {
     import(&mut db, &mut next, First, &[], &[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5]);
     close(&mut db, &mut next, First);
     let (l, o) = next.output_pair("").unwrap();
-    assert_eq!(l.v[0][5..=10], prior.ledger().v[12][5..=10]);
+    // 일반 소득세·지방세, 퇴사 인원·연간 지급액·소득세·지방세. 양쪽이 모두 0인 이월을 통과시키지 않는다.
+    let expected = [10, 1, 1, 24_000, 30, 3].map(Some);
+    assert_eq!(prior.ledger().v[12][5..=10], expected, "전년 12월 원장");
+    assert_eq!(l.v[0][5..=10], expected, "다음 해 상반기 마감 후 전년 12월");
     let preview = payroll::output::preview(&payroll::output::review_bytes(&l, &o).unwrap()).unwrap();
-    assert!(!preview.is_empty());
+    let carry_cells: Vec<_> = preview[3][4..10].iter().map(|(text, _)| text.as_str()).collect();
+    assert_eq!(carry_cells, ["10", "1", "1", "24,000", "30", "3"], "검토 엑셀 E4:J4");
 }
 
 #[test]
