@@ -9,10 +9,12 @@ use eframe::egui::{self, Color32, RichText};
 use super::{VatTab, confirm};
 use crate::payroll_link::{self, Event, Wehago};
 use crate::style;
+use vat::CompanySettings;
 
 #[derive(Default)]
 pub(super) struct Fetch {
     pub(super) since: Option<Instant>,
+    company_at_start: Option<CompanySettings>,
     pub(super) started: bool,
     pub(super) status: String,
     pub(super) log: Vec<(String, bool)>,
@@ -28,6 +30,19 @@ impl VatTab {
             return;
         }
         self.fetch = Fetch::default();
+        if !self.company.is_empty() {
+            match self.store.get(&self.company) {
+                Ok(settings) if settings.name == self.company => self.fetch.company_at_start = Some(settings),
+                Ok(_) => {
+                    self.fetch.log.push(("업체 설정 이름이 선택한 업체와 다릅니다.".into(), true));
+                    return;
+                }
+                Err(e) => {
+                    self.fetch.log.push((e, true));
+                    return;
+                }
+            }
+        }
         let w = self.wehago().clone();
         if let Err(e) = &w.extension {
             self.fetch.log.push((format!("확장 프로그램 파일을 풀지 못했습니다: {e}"), true));
@@ -35,6 +50,7 @@ impl VatTab {
         }
         match w.link.probe_vat() {
             Ok(()) => {
+                self.processed = None;
                 self.fetch.since = Some(Instant::now());
                 self.fetch.status = "위하고의 업체 확인 중".into();
             }
@@ -42,7 +58,18 @@ impl VatTab {
         }
     }
 
+    fn verify_fetch_company(&self) -> Result<(), String> {
+        let expected = self.fetch.company_at_start.as_ref();
+        if self.company != expected.map_or("", |s| s.name.as_str())
+            || expected.is_some_and(|s| !self.store.get(&s.name).is_ok_and(|now| super::same_settings(&now, s)))
+        {
+            return Err("받기 시작 후 업체 또는 설정이 바뀌어 파일을 적용하지 않았습니다. 다시 받으세요.".into());
+        }
+        Ok(())
+    }
+
     fn site(&mut self, company: String, year: i32, tab_id: i64) -> Result<(), String> {
+        self.verify_fetch_company()?;
         let ask = if self.company.is_empty() {
             format!(
                 "위하고 {company} · {year}년 기수 매입매출장 전체를 받습니다.\n받은 뒤 부가세 업체를 고르고 처리 시작을 눌러 주세요."
@@ -56,6 +83,18 @@ impl VatTab {
         if !confirm("위하고 업체 확인", &ask) {
             return Err("자료를 받지 않았습니다.".into());
         }
+        if !self.company.is_empty()
+            && !company.split_whitespace().flat_map(str::chars).eq(self.company.split_whitespace().flat_map(str::chars))
+            && !confirm(
+                "업체명 불일치",
+                &format!(
+                    "위하고 상호 '{company}'와 Taxass 업체 '{}'의 이름이 다릅니다. 같은 업체의 자료임을 확인했습니까?",
+                    self.company
+                ),
+            )
+        {
+            return Err("업체 이름이 달라 받지 않았습니다.".into());
+        }
         self.wehago().link.run_vat(company, year, tab_id)?;
         self.fetch.since = Some(Instant::now());
         self.fetch.status = "위하고 응답 대기 중".into();
@@ -63,19 +102,20 @@ impl VatTab {
     }
 
     fn finish(&mut self, files: Vec<PathBuf>, todo: Vec<String>) -> Result<(), String> {
+        self.verify_fetch_company()?;
+        if !todo.is_empty() {
+            return Err("매입매출장을 완전히 받지 못했습니다. 위하고 탭의 기록을 확인해 주세요.".into());
+        }
         let [file] = files.as_slice() else {
-            return Err(if todo.is_empty() {
-                "받은 매입매출장 파일을 찾지 못했습니다.".into()
-            } else {
-                "매입매출장을 받지 못했습니다. 위하고 탭의 기록을 확인해 주세요.".into()
-            });
+            return Err("받은 매입매출장 파일을 하나로 확인할 수 없습니다.".into());
         };
         self.fetch.log.push((format!("받은 파일: {}", file.display()), false));
         self.file = Some(file.clone());
-        if self.company.is_empty() {
-            self.status = "매입매출장을 받았습니다. 업체를 고른 뒤 처리 시작을 누르세요.".into();
+        if let Some(settings) = self.fetch.company_at_start.clone() {
+            self.process_file(file.clone(), Ok(settings));
         } else {
-            self.process();
+            self.processed = None;
+            self.status = "매입매출장을 받았습니다. 업체를 고른 뒤 처리 시작을 누르세요.".into();
         }
         Ok(())
     }
@@ -181,5 +221,68 @@ impl VatTab {
                     },
                 );
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use vat::SettingsStore;
+
+    fn tab(dir: &Path) -> VatTab {
+        let store = SettingsStore::new(dir.join("companies.json"));
+        let settings = CompanySettings::basic("가상 A", "기본").unwrap();
+        store.save(&settings).unwrap();
+        store.save(&CompanySettings::basic("가상 B", "기본").unwrap()).unwrap();
+        VatTab {
+            companies: store.load_all().unwrap(),
+            store,
+            company: settings.name.clone(),
+            file: None,
+            processed: None,
+            status: String::new(),
+            form: None,
+            review: Default::default(),
+            wehago: None,
+            fetch: Fetch {
+                company_at_start: Some(settings),
+                since: Some(Instant::now()),
+                started: true,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn completed_download_uses_only_the_approved_company_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tab = tab(dir.path());
+        let input =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct/가상상사-매입매출장-2026.xlsx");
+        tab.company = "가상 B".into();
+        assert!(tab.finish(vec![input.clone()], vec![]).is_err());
+        assert!(tab.file.is_none() && tab.processed.is_none());
+        tab.company = "가상 A".into();
+        tab.store.save(&CompanySettings::basic("가상 A", "택시").unwrap()).unwrap();
+        assert!(tab.finish(vec![input.clone()], vec![]).is_err());
+        tab.store.save(&CompanySettings::basic("가상 A", "기본").unwrap()).unwrap();
+        tab.finish(vec![input], vec![]).unwrap();
+        assert!(tab.is_current());
+        let result = tab.processed.as_mut().unwrap();
+        assert_eq!(result.company, "가상 A");
+        result.export_to(&dir.path().join("검토.xlsx")).unwrap();
+    }
+
+    #[test]
+    fn unreadable_settings_do_not_allow_export_of_cached_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tab = tab(dir.path());
+        let input =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct/가상상사-매입매출장-2026.xlsx");
+        tab.finish(vec![input], vec![]).unwrap();
+        assert!(tab.check_current("저장하").is_ok());
+        std::fs::write(&tab.store.path, b"[").unwrap();
+        assert!(tab.check_current("저장하").is_err());
     }
 }

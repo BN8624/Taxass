@@ -231,3 +231,17 @@ fn zero_rated_columns_follow_cash_and_precede_exempt_payments() {
     assert_eq!(v(&result, "zero_other", false), 660);
     assert_eq!(v(&result, "exempt_payment", false), 660);
 }
+
+#[test]
+fn detailed_asset_account_keeps_source_code_and_specific_override() {
+    let source = t(1, "매입", "과세", 100_000, 10_000, "20600", "비품", "가상");
+    let mut s = settings("기본", true);
+    let result = process_transactions(std::slice::from_ref(&source), &s, None).unwrap();
+    assert_eq!(result.rows[0].t.account_code, "20600");
+    assert_eq!((v(&result, "fixed", false), v(&result, "fixed", true)), (100_000, 10_000));
+    assert!(result.validation_passed);
+    s.account_overrides.insert("206".into(), "고정".into());
+    s.account_overrides.insert("20600".into(), "기타".into());
+    let r = process_transactions(&[source], &s, None).unwrap();
+    assert_eq!(v(&r, "general", false), 100_000);
+}

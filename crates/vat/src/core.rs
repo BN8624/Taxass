@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use rust_decimal::{Decimal, RoundingStrategy};
 
 use crate::parse::Transaction;
-use crate::profiles::{EXEMPT_CARD_COLUMNS, EXEMPT_PAYMENT, INPUT_DEEMED, Profile, ZERO_PAYMENT, profile_for};
+use crate::profiles::{
+    EXEMPT_CARD_COLUMNS, EXEMPT_PAYMENT, INPUT_DEEMED, Profile, ZERO_PAYMENT, account_parent, profile_for,
+};
 use crate::settings::CompanySettings;
 
 pub const PURCHASE_INVOICE_TYPES: [&str; 5] = ["과세", "불공", "공통", "공통매입", "공통매입세액"];
@@ -349,7 +351,7 @@ fn sales_column(t: &Transaction) -> String {
         "면세" => return "면세".into(),
         _ => {}
     }
-    let code = t.account_code.trim();
+    let code = account_parent(&t.account_code);
     if code.chars().count() == 3 && code.chars().all(|c| c.is_ascii_digit()) && code.starts_with('2') {
         return "고정".into();
     }
@@ -686,6 +688,7 @@ pub fn process_transactions(
             let t = &rows[i].t;
             t.division == "매입"
                 && !settings.account_overrides.contains_key(&t.account_code)
+                && !settings.account_overrides.contains_key(account_parent(&t.account_code))
                 && profile.needs_review(&t.original_type, &t.account_code)
         })
         .collect();

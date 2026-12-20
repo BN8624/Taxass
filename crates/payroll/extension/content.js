@@ -218,7 +218,8 @@
     if (stopped) throw new Error(stopReason);
     if (!scope) return;
     const title = document.title;
-    if (scope.ledger && (location.href !== scope.ledger.href || title !== scope.ledger.title)) halt(CHANGED);
+    const fixedTab = scope.ledger || scope.vatTab;
+    if (fixedTab && (location.href !== fixedTab.href || title !== fixedTab.title)) halt(CHANGED);
     const main = (scope.vat ? VAT_TITLE : MAIN_TITLE).exec(title);
     if (title.startsWith("메인화면")) {
       if (!main || (!scope.vat && +main[1] !== scope.year) || main[2].trim() !== scope.company) halt(CHANGED);
@@ -925,16 +926,26 @@
       return s.length === 10 ? `${s.slice(0, 3)}-${s.slice(3, 5)}-${s.slice(5)}` : s;
     };
     const label = (map, v) => map[words(v)] ?? words(v);
-    const body = rows.filter((r) => r.ty_col == null).map((r) => [
+    const amounts = (r, row) => {
+      const values = [["mn_mnam", "공급가액"], ["mn_vat", "부가세"], ["mn_sum", "합계"]].map(([key, label]) => {
+        const v = r[key];
+        if ((typeof v !== "number" && typeof v !== "string") ||
+            !/^[+-]?\d+$/.test(String(v).trim()) || !Number.isSafeInteger(Number(v))) {
+          throw new ApiError(`매입매출장 거래 ${row}행: ${label} 금액을 확인할 수 없습니다.`);
+        }
+        return Number(v);
+      });
+      if (values[0] + values[1] !== values[2]) throw new ApiError(`매입매출장 거래 ${row}행: 공급가액과 부가세가 합계와 다릅니다.`);
+      return values;
+    };
+    const body = rows.filter((r) => r.ty_col == null).map((r, idx) => [
       label({ 0: " ", 1: "매출", 2: "매입" }, r.ty_mth),
       yearMonthDay(r.da_date),
       words(r.no_acct),
       words(r.nm_trade),
       business(r.no_bisocial),
       words(r.nm_good),
-      amount(r.mn_mnam),
-      amount(r.mn_vat),
-      amount(r.mn_sum),
+      ...amounts(r, idx + 1),
       words(r.da_singo),
       label(ELECTRONIC, r.cd_elckind),
       label({ 0: "여", 1: "부" }, r.jeonjasend15_yn),
@@ -1421,6 +1432,8 @@
     return { from: m[1], to: m[2], year: m[1].slice(0, 4) };
   }
   function taxRange() {
+    // 인사 연도 제목은 주소에 남은 회계기수를 확인해 주지 않는다.
+    if (!/^메인화면\(\d+기\)/.test(document.title)) return null;
     const range = fiscalRange();
     return range && { ...range, from: range.year + "0101" };
   }
@@ -1820,6 +1833,10 @@
     } else if (msg.type === "probeVat") {
       const m = VAT_TITLE.exec(document.title);
       const range = taxRange();
+      if (m && !/^\d+기$/.test(m[1])) {
+        confirmed = null;
+        return reply({ error: "위하고 회계 메인화면(기수 표시)을 열어 주세요." });
+      }
       if (m && !range && /^\d+기$/.test(m[1]) && /taxDate=\d{16}/.test(location.hash)) {
         confirmed = null;
         return reply({ error: "위하고 주소의 기수와 화면 기수가 다릅니다. 업체 메인화면을 새로 열어 주세요." });
@@ -1841,7 +1858,7 @@
           !m || !range || Number(range.year) !== msg.year || m[2].trim() !== msg.company) {
         return reply({ started: false, error: CHANGED });
       }
-      scope = { ...msg, vat: true };
+      scope = { ...msg, vat: true, vatTab: token };
       start(scope, runVat, "Taxass 부가세 받기");
       reply({ started: true });
     } else if (msg.type === "runScoped") {

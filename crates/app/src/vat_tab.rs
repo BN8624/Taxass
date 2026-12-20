@@ -250,15 +250,17 @@ fn same_settings(a: &CompanySettings, b: &CompanySettings) -> bool {
 
 impl VatTab {
     fn refresh_companies(&mut self) {
-        match self.store.load_all() {
-            Ok(all) => {
-                self.companies = all;
-                if !self.companies.contains_key(&self.company) {
-                    self.company = self.companies.keys().next().cloned().unwrap_or_default();
-                }
-            }
-            Err(e) => alert("업체 설정", &e, rfd::MessageLevel::Error),
+        if let Err(e) = self.reload_companies() {
+            alert("업체 설정", &e, rfd::MessageLevel::Error);
         }
+    }
+
+    fn reload_companies(&mut self) -> Result<(), String> {
+        self.companies = self.store.load_all()?;
+        if !self.companies.contains_key(&self.company) {
+            self.company = self.companies.keys().next().cloned().unwrap_or_default();
+        }
+        Ok(())
     }
 
     /// 처리 뒤 파일·업체·업체 설정이 그대로인지(화면마다 부르므로 파일은 읽지 않는다)
@@ -271,19 +273,23 @@ impl VatTab {
             && same_settings(&p.settings, current)
     }
 
-    fn require_current(&mut self, action: &str) -> bool {
-        // 앱 밖에서 설정 파일을 고쳤을 수도 있으니 결과를 쓰기 전에 다시 읽는다.
-        self.refresh_companies();
+    fn check_current(&mut self, action: &str) -> Result<(), String> {
+        // 저장 창 전후, 과세기간을 바꿀 때마다 디스크에서 읽는다.
+        self.reload_companies()?;
         if self.processed.is_none() {
-            alert("처리 결과", "먼저 엑셀 파일을 처리하세요.", rfd::MessageLevel::Warning);
-            return false;
+            return Err("먼저 엑셀 파일을 처리하세요.".into());
         }
         if !self.is_current() {
-            alert(
-                "재처리 필요",
-                &format!("처리한 뒤 파일·업체·업체 설정이 바뀌었습니다. 처리 시작을 다시 실행한 뒤 {action}세요."),
-                rfd::MessageLevel::Warning,
-            );
+            return Err(format!(
+                "처리한 뒤 파일·업체·업체 설정이 바뀌었습니다. 처리 시작을 다시 실행한 뒤 {action}세요."
+            ));
+        }
+        Ok(())
+    }
+
+    fn require_current(&mut self, action: &str) -> bool {
+        if let Err(error) = self.check_current(action) {
+            alert("처리 결과 확인", &error, rfd::MessageLevel::Warning);
             return false;
         }
         true
@@ -310,13 +316,12 @@ impl VatTab {
             alert("파일 선택", "매입매출장 엑셀을 선택하세요.", rfd::MessageLevel::Warning);
             return;
         };
-        // 새 처리를 시작하면 이전 결과를 먼저 지운다.
+        self.process_file(file, self.store.get(&self.company));
+    }
+
+    fn process_file(&mut self, file: PathBuf, settings: Result<CompanySettings, String>) {
         self.processed = None;
-        let run = || -> Result<Processed, String> {
-            let settings = self.store.get(&self.company)?;
-            Processed::load(file.clone(), settings)
-        };
-        match run() {
+        match settings.and_then(|s| Processed::load(file, s)) {
             Ok(p) => {
                 // 화면의 '재처리 필요' 판단이 방금 읽은 설정과 같은 값을 보게 한다.
                 self.companies.insert(p.company.clone(), p.settings.clone());
@@ -482,7 +487,9 @@ impl VatTab {
         {
             self.choose_file(first);
         }
-        self.form_ui(&ctx);
+        if self.fetch.since.is_none() {
+            self.form_ui(&ctx);
+        }
         self.review.show(&ctx);
         self.wehago();
         self.poll_fetch(&ctx);
@@ -493,40 +500,45 @@ impl VatTab {
             egui::Grid::new("vat-input").num_columns(3).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label("업체");
                 let mut picked = self.company.clone();
-                egui::ComboBox::from_id_salt("vat-company")
-                    .width(320.0)
-                    .selected_text(if picked.is_empty() {
-                        "업체 설정을 추가하세요".to_string()
-                    } else {
-                        picked.clone()
-                    })
-                    .show_ui(ui, |ui| {
-                        for c in self.companies.keys() {
-                            ui.selectable_value(&mut picked, c.clone(), c);
+                let can_choose = self.fetch.since.is_none();
+                ui.add_enabled_ui(can_choose, |ui| {
+                    egui::ComboBox::from_id_salt("vat-company")
+                        .width(320.0)
+                        .selected_text(if picked.is_empty() {
+                            "업체 설정을 추가하세요".to_string()
+                        } else {
+                            picked.clone()
+                        })
+                        .show_ui(ui, |ui| {
+                            for c in self.companies.keys() {
+                                ui.selectable_value(&mut picked, c.clone(), c);
+                            }
+                        });
+                });
+                self.company = picked;
+                ui.add_enabled_ui(can_choose, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("새 업체").clicked() {
+                            self.form = Some(CompanyForm::default());
+                        }
+                        let has = !self.company.is_empty();
+                        if ui.add_enabled(has, egui::Button::new("설정 수정")).clicked() {
+                            match self.store.get(&self.company) {
+                                Ok(s) => self.form = Some(CompanyForm::edit(&s)),
+                                Err(e) => alert("업체 설정 오류", &e, rfd::MessageLevel::Error),
+                            }
+                        }
+                        if ui.add_enabled(has, egui::Button::new("삭제")).clicked() {
+                            self.delete_company();
+                        }
+                        if ui
+                            .button("설정 가져오기")
+                            .on_hover_text("예전 Tally의 data/companies.json에서 업체 설정을 가져옵니다")
+                            .clicked()
+                        {
+                            self.import_companies();
                         }
                     });
-                self.company = picked;
-                ui.horizontal(|ui| {
-                    if ui.button("새 업체").clicked() {
-                        self.form = Some(CompanyForm::default());
-                    }
-                    let has = !self.company.is_empty();
-                    if ui.add_enabled(has, egui::Button::new("설정 수정")).clicked() {
-                        match self.store.get(&self.company) {
-                            Ok(s) => self.form = Some(CompanyForm::edit(&s)),
-                            Err(e) => alert("업체 설정 오류", &e, rfd::MessageLevel::Error),
-                        }
-                    }
-                    if ui.add_enabled(has, egui::Button::new("삭제")).clicked() {
-                        self.delete_company();
-                    }
-                    if ui
-                        .button("설정 가져오기")
-                        .on_hover_text("예전 Tally의 data/companies.json에서 업체 설정을 가져옵니다")
-                        .clicked()
-                    {
-                        self.import_companies();
-                    }
                 });
                 ui.end_row();
 
@@ -553,7 +565,7 @@ impl VatTab {
                         }
                     } else if ui
                         .button("위하고에서 받기")
-                        .on_hover_text("크롬의 위하고 업체 메인화면에서 기수 전체 매입매출장을 받아 처리합니다")
+                        .on_hover_text("크롬의 위하고 회계 메인화면(기수 표시)에서 매입매출장을 받습니다")
                         .clicked()
                     {
                         self.start_fetch();
@@ -586,6 +598,7 @@ impl VatTab {
                         },
                     );
                 });
+                ui.label(RichText::new("기본 과세기간은 원장의 마지막 거래월 기준입니다. 검산 완료는 기말까지 자료가 모두 수집됐다는 뜻이 아닙니다.").small().color(style::MUTED));
                 if let Some(label) = chosen {
                     self.change_period(&label);
                 }

@@ -312,7 +312,10 @@ fn normalize_type(v: &Value) -> String {
 fn electronic_flag(row: &[Value], columns: &ColumnMap) -> String {
     match col(columns, "전자세금") {
         None => String::new(),
-        Some(i) => if clean_text(cell(row, i)).starts_with("전자") { "전자" } else { "종이" }.into(),
+        Some(i) => {
+            let status = clean_text(cell(row, i));
+            if status.starts_with("전자") || status == "국세청성공" { "전자" } else { "종이" }.into()
+        }
     }
 }
 
@@ -459,6 +462,15 @@ pub fn parse_grids(grids: &[SheetGrid]) -> Result<Vec<Transaction>, String> {
             ));
         }
         let amount = |name: &str| parse_amount(&at(row, name), &sheet.name, source_row, name);
+        let supply_amount = amount("공급가액")?;
+        let tax_amount = amount("부가세")?;
+        let total_amount = amount("합계")?;
+        if supply_amount.checked_add(tax_amount) != Some(total_amount) {
+            return Err(format!(
+                "거래 금액 불일치. 시트={}, 행={source_row}: 공급가액 {supply_amount} + 부가세 {tax_amount}가 합계 {total_amount}와 다릅니다.",
+                sheet.name
+            ));
+        }
         out.push(Transaction {
             row_id: format!("{}:{source_row}", sheet.name),
             sheet: sheet.name.clone(),
@@ -468,9 +480,9 @@ pub fn parse_grids(grids: &[SheetGrid]) -> Result<Vec<Transaction>, String> {
             month: date.format("%Y-%m").to_string(),
             vendor: clean_text(&at(row, "거래처")),
             item: clean_text(&at(row, "품명")),
-            supply_amount: amount("공급가액")?,
-            tax_amount: amount("부가세")?,
-            total_amount: amount("합계")?,
+            supply_amount,
+            tax_amount,
+            total_amount,
             original_type: normalize_type(&at(row, "매입/매출 유형")),
             account_code: clean_code(&at(row, "계정코드")),
             account_name: clean_text(&at(row, "계정과목")),
@@ -499,6 +511,32 @@ mod tests {
         assert_eq!(py_repr(&Value::Empty), "None");
         let d = NaiveDate::from_ymd_opt(2026, 1, 3).unwrap().and_hms_opt(0, 0, 0).unwrap();
         assert_eq!(py_repr(&Value::DateTime(d)), "datetime.datetime(2026, 1, 3, 0, 0)");
+    }
+
+    #[test]
+    fn declared_electronic_status_and_amount_total() {
+        let mut header = REQUIRED_COLUMNS.map(|name| s(if name == "계정코드" { "Code" } else { name })).to_vec();
+        header.push(s("전자세금"));
+        let mut detail = vec![
+            s("매입"),
+            s("2026-01-05"),
+            s("가상"),
+            s("비품"),
+            s("100000"),
+            s("10000"),
+            s("110000"),
+            s("51.과세"),
+            s("20600"),
+            s("비품"),
+            s(""),
+            s(""),
+            s("국세청성공"),
+        ];
+        let parse =
+            |row: Vec<Value>| parse_grids(&[SheetGrid { name: "자료".into(), rows: vec![header.clone(), row] }]);
+        assert_eq!(parse(detail.clone()).unwrap()[0].electronic, "전자");
+        detail[4] = s("0");
+        assert!(parse(detail).unwrap_err().contains("합계"));
     }
 
     #[test]

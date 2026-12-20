@@ -40,6 +40,12 @@ fn is_three_digits(code: &str) -> bool {
     code.chars().count() == 3 && code.chars().all(|c| c.is_ascii_digit())
 }
 
+/// 위하고 세목 5자리의 앞 3자리가 계정과목이다. 원천 코드와 업체별 상세 예외는 그대로 둔다.
+pub(crate) fn account_parent(code: &str) -> &str {
+    let code = code.trim();
+    if code.len() == 5 && code.bytes().all(|b| b.is_ascii_digit()) { &code[..3] } else { code }
+}
+
 impl Profile {
     pub fn reviews_accounts(&self) -> bool {
         !self.invoice_account.is_empty()
@@ -51,7 +57,7 @@ impl Profile {
 
     /// 146·153·156 중 이 업종의 세금계산서(카드 과세 포함)·면세 매입에 맞지 않는 계정인지
     pub fn needs_review(&self, original_type: &str, code: &str) -> bool {
-        let code = code.trim();
+        let code = account_parent(code);
         if !self.reviews_accounts() || !REVIEW_ACCOUNTS.contains(&code) {
             return false;
         }
@@ -75,15 +81,19 @@ impl Profile {
         overrides: &BTreeMap<String, String>,
     ) -> (String, String) {
         let code = code.trim();
-        if let Some(target) = overrides.get(code) {
-            if self.purchase_columns.contains(&target.as_str()) {
-                return (target.clone(), String::new());
+        let parent = account_parent(code);
+        for lookup in std::iter::once(code).chain((parent != code).then_some(parent)) {
+            if let Some(target) = overrides.get(lookup) {
+                if self.purchase_columns.contains(&target.as_str()) {
+                    return (target.clone(), String::new());
+                }
+                return ("기타".into(), format!("{lookup}={target}"));
             }
-            return ("기타".into(), format!("{code}={target}"));
+            if fixed_codes.contains(lookup) {
+                return ("고정".into(), String::new());
+            }
         }
-        if fixed_codes.contains(code) {
-            return ("고정".into(), String::new());
-        }
+        let code = parent;
         if !is_three_digits(code) {
             return ("미분류".into(), String::new());
         }
@@ -103,11 +113,13 @@ impl Profile {
 
     pub fn exempt_column(&self, code: &str, overrides: &BTreeMap<String, String>) -> String {
         let code = code.trim();
-        if let Some(target) = overrides.get(code)
+        let parent = account_parent(code);
+        if let Some(target) = overrides.get(code).or_else(|| overrides.get(parent))
             && self.exempt_columns().contains(&target.as_str())
         {
             return target.clone();
         }
+        let code = parent;
         if self.exempt_codes.contains(&code) {
             return self.exempt_label.into();
         }
@@ -138,7 +150,7 @@ impl Profile {
                 "현면"
             }
         } else if self.name == "도소매" {
-            let goods = self.first_codes.contains(&code.trim());
+            let goods = self.first_codes.contains(&account_parent(code));
             if taxable_card {
                 if goods { "카드상품" } else { "카드기타" }
             } else if taxable_cash {

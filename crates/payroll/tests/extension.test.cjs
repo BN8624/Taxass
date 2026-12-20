@@ -853,6 +853,33 @@ test("부가세: 회계 메인화면에서 기수 전체 매입매출장을 서�
   assert.ok(bytes.equals(readFileSync(join(__dirname, "direct", "가상상사-매입매출장-2026.xlsx"))), "엑셀 모양이 바뀌면 고정 파일을 다시 만들고 vat 시험을 확인하세요");
 });
 
+test("부가세: 연도만 표시하는 인사 탭의 주소 기수로 받지 않는다", async () => {
+  const b = await vatBrowser();
+  const s = vatServer(b);
+  b.tabs[0].title = b.env.document.title = "메인화면(2026) - 가상상사";
+  b.env.location.hash = b.env.location.hash.replace("45", "44").replace("2026010120261231", "2025010120251231");
+  assert.equal((await b.send({ type: "probeVat", id: 1 })).type, "refused");
+  assert.deepEqual(s.saved, []);
+});
+
+test("부가세: 공급가액·세액·합계 누락 또는 불일치가 있으면 파일을 넘기지 않는다", async () => {
+  for (const patch of [{mn_mnam:undefined}, {mn_vat:null}, {mn_sum:""}, {mn_sum:109999}]) {
+    const b = await vatBrowser();
+    const s = vatServer(b, ({u}) => u.pathname.includes("/environ/") ? LEDGER_ENV : {result: [{...LEDGER_ROWS[0], ...patch}]});
+    await b.send({type:"probeVat", id:1});
+    assert.equal((await b.send(VAT_RUN)).type, "started");
+    const done = await settled(b);
+    assert.deepEqual(Array.from(done.files ?? []), []);
+    assert.ok(done.type === "failed" || done.todo.length);
+    assert.deepEqual(s.saved, []);
+  }
+  const b = await vatBrowser();
+  const neg = {...LEDGER_ROWS[0], mn_mnam:-100000, mn_vat:-10000, mn_sum:-110000};
+  const g = b.env.window.vat.ledger([neg, LEDGER_ROWS[3]], LEDGER_ENV);
+  assert.deepEqual(Array.from(g[1]).slice(6,9), [-100000,-10000,-110000]);
+  assert.deepEqual(Array.from(g[2]).slice(6,9), [0,0,0]);
+});
+
 test("부가세 매입매출장 엑셀은 위하고 엑셀변환과 같은 열·표시값으로 쓰고 합계 줄은 뺀다", async () => {
   const b = await vatBrowser();
   const grid = b.env.window.vat.ledger(LEDGER_ROWS, LEDGER_ENV);
