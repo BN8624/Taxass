@@ -1004,16 +1004,19 @@
     if (Number(ctx.year) < 2021) throw new ApiError(`${ctx.year}년 ${kind} 표는 열 구성이 달라 화면으로 받습니다`);
   };
 
-  // 일용직급여일괄입력의 지급명세서(제출집계표) 자료. 일괄 입력을 쓰지 않는 업체는 여기에 자료가 없으므로
-  // 비었으면 null을 돌려 화면(일용근로소득지급명세)으로 받게 한다.
+  // 일용직 지급명세서(제출집계표). 인사환경설정이 '일괄'인 업체는 일용직급여일괄입력(SWSA0113)에, 아닌 업체는
+  // 일용근로소득지급명세(SWSA0108)의 '2. 조회'에 자료가 있다. 두 표는 열이 같다(2026-12-20 덕양 2024·영진상회 2026 대조).
+  // 설정값을 읽는 대신 일괄 쪽을 먼저 묻고 비었으면 지급명세 쪽을 묻는다. 2021년 이전 지급명세 화면은 조회 값(str_1)이
+  // 달라 서버로 묻지 않는다. 둘 다 비었으면 null을 돌려 화면으로 받게 한다.
   async function dailyDirect(ctx) {
     const keys = companyKeys(ctx.year);
     ctx.status("일용직");
-    const r = await wehago(keys, "/smarta/swsa0113/payment/", {
+    const ask = async (path, form) => list((await wehago(keys, path, {
       ty_order: "1", emp_sort: "1", dm_fndbegin: ctx.year + "01", dm_fndend: ctx.year + "12",
-      option_workday: "2", form: "SWSA0113", str_1: "4", str_2: Number(ctx.year) + 1 + "0131",
-    });
-    const rows = list(r?.grp3, "일용직 지급명세");
+      option_workday: "2", form, str_1: "4", str_2: Number(ctx.year) + 1 + "0131",
+    }))?.grp3, "일용직 지급명세");
+    let rows = await ask("/smarta/swsa0113/payment/", "SWSA0113");
+    if (!rows.length && Number(ctx.year) > 2021) rows = await ask("/smarta/swsa0108/submission/", "SWSA0108");
     if (!rows.length) return null;
     return saveYearly(ctx, "일용직", dailyGrid(rows));
   }

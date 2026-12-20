@@ -620,7 +620,7 @@ test("서버 자료 엑셀은 위하고처럼 글자는 글자 칸, 금액은 �
 
 test("서버 자료가 없으면 파일을 만들지 않고, 일용직은 일괄입력 자료가 없을 때 화면으로 받는다", async () => {
   const b = await browser2024();
-  const empty = { "/smarta/swsa0113/payment/": { grp3: [] }, "/smarta/swym0102/": [], "/smarta/swbu0103/tab1/": { tab1_up: [], tab1_down: [] },
+  const empty = { "/smarta/swsa0113/payment/": { grp3: [] }, "/smarta/swsa0108/submission/": { grp3: [] }, "/smarta/swym0102/": [], "/smarta/swbu0103/tab1/": { tab1_up: [], tab1_down: [] },
     "/smarta/swet0107/other/tab01": { data: [], footer: [] }, "/smarta/swre0103/retire/": { grp1: [], grp2: [], grp3: false } };
   const s = yearlyServer(b, ({ u }) => empty[u.pathname]);
   const screens = [];
@@ -630,6 +630,31 @@ test("서버 자료가 없으면 파일을 만들지 않고, 일용직은 일괄
   assert.deepEqual(got, ["화면에서 받음", ...Array(4).fill("자료 없음(다시 조회해도 없음)")]);
   assert.deepEqual(screens, ["일용직"]);
   assert.deepEqual(s.saved, []);
+});
+
+test("일괄입력을 쓰지 않는 업체의 일용직은 일용근로소득지급명세 자료를 서버에서 받는다", async () => {
+  const b = await browser2024();
+  const daily = ANSWERS["/smarta/swsa0113/payment/"];
+  const s = yearlyServer(b, ({ u }) => (u.pathname === "/smarta/swsa0113/payment/" ? { grp3: [] } : u.pathname === "/smarta/swsa0108/submission/" ? daily : undefined));
+  const screens = [];
+  b.env.window.direct.screens(async (kind) => { screens.push(kind); return "화면"; });
+  assert.equal(await b.env.window.direct.yearly.daily(year2024()), "서버에서 받음");
+  assert.deepEqual(screens, []);
+  assert.deepEqual(s.calls.map((c) => [c.u.pathname, c.form.get("form")]), [["/smarta/swsa0113/payment/", "SWSA0113"], ["/smarta/swsa0108/submission/", "SWSA0108"]]);
+  const f = s.calls[1].form;
+  assert.deepEqual(["dm_fndbegin", "dm_fndend", "str_1", "str_2"].map((k) => f.get(k)), ["202401", "202412", "4", "20250131"]);
+  const bytes = Buffer.from(await s.bytes["가상상사-일용직-2024.xlsx"].arrayBuffer());
+  assert.ok(bytes.equals(readFileSync(join(__dirname, "direct", "가상상사-일용직-2024.xlsx"))), "두 표는 같은 엑셀 모양으로 쓴다");
+});
+
+test("2021년 이전 일용직은 일괄입력 자료가 없으면 지급명세 쪽을 묻지 않고 화면으로 받는다", async () => {
+  const b = await browser(false, { ...scoped, year: 2021, kinds: ["daily"] });
+  const s = yearlyServer(b, () => ({ grp3: [] }));
+  b.env.performance = { getEntriesByType: () => PAGE_REQUESTS.map((name) => ({ name: name.replace("ym_insa=2026", "ym_insa=2021") })) };
+  b.env.window.direct.screens(async (kind) => kind);
+  const ctx = { ...job([]), year: "2021", folder: "Taxass 급여자료/가상상사 2021" };
+  assert.equal(await b.env.window.direct.yearly.daily(ctx), "일용직");
+  assert.deepEqual(s.calls.map((c) => c.u.pathname), ["/smarta/swsa0113/payment/"]);
 });
 
 test("서버가 막히면 그 자료만 화면으로 받고, 2021년 전 사업·기타소득은 처음부터 화면으로 받는다", async () => {
