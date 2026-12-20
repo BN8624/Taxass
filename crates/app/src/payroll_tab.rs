@@ -847,21 +847,26 @@ impl PayrollTab {
     fn wehago(&mut self) -> &Wehago {
         self.wehago.get_or_insert_with(|| {
             let dir = paths::extension_dir();
-            Wehago {
-                link: payroll_link::start(),
-                extension: payroll::extension::write_extension(&dir).map(|()| dir).map_err(|e| e.to_string()),
-                register_error: payroll_link::register().err().map(|e| format!("{e:#}")),
+            // 파일을 먼저 푼 뒤에만 버전을 맞추게 한다. 다시 불러온 확장이 예전 파일을 읽지 않도록.
+            let extension = payroll::extension::write_extension(&dir).map(|()| dir).map_err(|e| e.to_string());
+            let link = payroll_link::start();
+            if extension.is_ok() {
+                link.expect_version(payroll::extension::version());
             }
+            Wehago { link, extension, register_error: payroll_link::register().err().map(|e| format!("{e:#}")) }
         })
     }
 
     fn extension_ui(&mut self, ui: &mut egui::Ui) {
         let w = self.wehago();
         let (browser, error, register_error) = (w.link.browser(), w.link.error(), w.register_error.clone());
+        let outdated = w.link.outdated();
         let extension = w.extension.clone();
         ui.horizontal_wrapped(|ui| {
             if let Some(e) = error.or(register_error) {
                 ui.label(RichText::new(format!("위하고 확장 프로그램 연결 불가: {e}")).color(style::ERROR).small());
+            } else if let Some(why) = outdated {
+                ui.label(RichText::new(format!("● {why}")).color(Color32::from_rgb(190, 120, 20)).small());
             } else if let Some(b) = browser {
                 ui.label(RichText::new(format!("● 위하고 확장 프로그램 연결됨 ({b})")).color(style::OK).small());
             } else {

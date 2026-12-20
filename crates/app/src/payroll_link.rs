@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -63,15 +64,28 @@ pub enum Event {
     Failed(String),
 }
 
-/// 확장 프로그램이 보낸 한 줄을 읽는다. hello(브라우저 이름)는 따로 돌려준다.
+/// 확장 프로그램의 인사말: 브라우저 이름과 확장 버전(버전을 적지 않던 예전 확장은 빈 글자).
+#[derive(Debug, PartialEq)]
 #[cfg(any(windows, test))]
-fn parse(v: &Value) -> Option<Result<Event, String>> {
+struct Hello {
+    browser: String,
+    version: String,
+}
+
+/// 확장 프로그램이 보낸 한 줄을 읽는다. hello는 따로 돌려준다.
+#[cfg(any(windows, test))]
+fn parse(v: &Value) -> Option<Result<Event, Hello>> {
     let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
     let list = |k: &str| -> Vec<String> {
         v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
     };
     Some(Ok(match v["type"].as_str()? {
-        "hello" => return Some(Err(v["browser"].as_str().unwrap_or("브라우저").to_string())),
+        "hello" => {
+            return Some(Err(Hello {
+                browser: v["browser"].as_str().unwrap_or("브라우저").to_string(),
+                version: text("version"),
+            }));
+        }
         "site" => {
             let company = text("company");
             match (v["year"].as_i64(), v["tabId"].as_i64()) {
@@ -119,14 +133,56 @@ struct State {
     error: Option<String>,
     next_id: u64,
     waiting: Option<Request>,
+    /// 붙어 있는 확장이 인사말에 적은 버전. 인사말 전에는 None.
+    version: Option<String>,
+    /// 이 Taxass가 폴더에 푼 확장의 버전. 풀기 전에는 None이라 버전을 따지지 않는다.
+    expected: Option<String>,
+    /// 확장에게 다시 불러오라고 보낸 때. 한 번만 보낸다(같은 예전 버전이 다시 붙어도 되풀이하지 않는다).
+    reload_at: Option<Instant>,
 }
+
+/// 다시 불러오라고 보낸 뒤 새 버전이 붙기를 기다리는 시간. 지나면 손으로 새로고침하라고 안내한다.
+const RELOAD_WAIT: Duration = Duration::from_secs(20);
 
 #[cfg(any(windows, test))]
 impl State {
     fn disconnect(&mut self) {
         self.client = None;
+        self.version = None;
         if self.waiting.take().is_some() {
             self.events.push(Event::Failed("크롬 연결이 끊겨 받기를 중단했습니다. 연결되면 다시 눌러 주세요.".into()));
+        }
+    }
+}
+
+impl State {
+    /// 붙어 있는 확장이 폴더의 확장과 버전이 다르면 그 이유. 버전을 아직 모르면 따지지 않는다.
+    fn outdated(&self) -> Option<String> {
+        let (expected, version) = (self.expected.as_deref()?, self.version.as_deref()?);
+        self.client.as_ref()?;
+        if version == expected {
+            return None;
+        }
+        Some(match self.reload_at {
+            Some(at) if at.elapsed() < RELOAD_WAIT => {
+                format!("위하고 확장 프로그램을 새 버전({expected})으로 바꾸는 중입니다. 몇 초 뒤 다시 눌러 주세요.")
+            }
+            _ => format!(
+                "크롬의 Taxass 도우미가 예전 버전({})입니다. 크롬 주소창에 chrome://extensions 를 열고 Taxass 도우미의 새로고침(↻)을 눌러 주세요.",
+                if version.is_empty() { "0.6 이전" } else { version }
+            ),
+        })
+    }
+
+    /// 버전이 다르면 확장에게 한 번 다시 불러오라고 한다. 받는 중에는 보내지 않는다.
+    fn reload_if_outdated(&mut self) {
+        if self.reload_at.is_some() || self.waiting.is_some() || self.outdated().is_none() {
+            return;
+        }
+        if let Some((_, _, tx)) = &self.client
+            && tx.send(json!({"type": "reload"}).to_string()).is_ok()
+        {
+            self.reload_at = Some(Instant::now());
         }
     }
 }
@@ -188,6 +244,18 @@ impl Link {
         self.state.lock().unwrap().error.clone()
     }
 
+    /// 확장 파일을 폴더에 푼 뒤 부른다. 크롬이 읽어 둔 확장이 이 버전과 다르면 다시 불러오게 한다.
+    pub fn expect_version(&self, version: &str) {
+        let mut s = self.state.lock().unwrap();
+        s.expected = Some(version.to_string());
+        s.reload_if_outdated();
+    }
+
+    /// 붙어 있는 확장이 예전 버전이면 안내 문구. 이때는 받기를 시키지 않는다.
+    pub fn outdated(&self) -> Option<String> {
+        self.state.lock().unwrap().outdated()
+    }
+
     /// 화면을 옮기거나 파일을 받지 않고 메인화면을 확인한다. 답은 Site 또는 Refused.
     pub fn probe(&self) -> Result<(), String> {
         self.request(Request::Probe, json!({"type": "probe"}))
@@ -234,6 +302,9 @@ impl Link {
         let Some((_, _, tx)) = &s.client else {
             return Err("크롬 확장 프로그램과 연결되지 않았습니다. 확장 프로그램을 설치했는지, 크롬이 켜져 있는지 확인해 주세요(크롬을 켠 뒤 30초쯤 걸릴 수 있습니다).".into());
         };
+        if let Some(why) = s.outdated() {
+            return Err(why);
+        }
         tx.send(msg.to_string()).map_err(|_| "크롬 연결이 끊겼습니다. 잠시 뒤 다시 눌러 주세요.".to_string())?;
         s.waiting = Some(request);
         Ok(())
@@ -314,10 +385,12 @@ impl Link {
                             }
                             s.events.push(e);
                         }
-                        Some(Err(browser)) => {
+                        Some(Err(hello)) => {
                             if let Some(c) = s.client.as_mut() {
-                                c.1 = browser;
+                                c.1 = hello.browser;
                             }
+                            s.version = Some(hello.version);
+                            s.reload_if_outdated();
                         }
                         _ => {}
                     }
@@ -359,13 +432,20 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    fn parse(line: &str) -> Option<Result<Event, String>> {
+    fn parse(line: &str) -> Option<Result<Event, Hello>> {
         super::parse(&serde_json::from_str(line).ok()?)
     }
 
     #[test]
     fn reads_what_the_extension_sends() {
-        assert_eq!(parse(r#"{"type":"hello","browser":"Chrome"}"#), Some(Err("Chrome".into())));
+        assert_eq!(
+            parse(r#"{"type":"hello","browser":"Chrome"}"#),
+            Some(Err(Hello { browser: "Chrome".into(), version: String::new() }))
+        );
+        assert_eq!(
+            parse(r#"{"type":"hello","browser":"Edge","version":"0.9.1"}"#),
+            Some(Err(Hello { browser: "Edge".into(), version: "0.9.1".into() }))
+        );
         assert_eq!(parse(r#"{"id":1,"type":"started"}"#), Some(Ok(Event::Started)));
         assert_eq!(
             parse(r#"{"id":1,"type":"refused","message":"메인화면이 아님"}"#),
@@ -408,6 +488,7 @@ mod tests {
         let digest = sha2::Sha256::digest(&der);
         let id: String = digest[..16].iter().flat_map(|b| [b >> 4, b & 15]).map(|n| (b'a' + n) as char).collect();
         assert_eq!(id, EXTENSION_ID);
+        assert_eq!(payroll::extension::version(), manifest["version"].as_str().unwrap());
         assert_ne!(EXTENSION_ID, cardsales::native_host::EXTENSION_ID);
         assert_ne!(pipe_name(), cardsales::bridge::pipe_name());
         // 같은 확장의 카드매출 부분은 카드매출 도우미를 찾고, 인사말에 부분을 적는다.
@@ -426,6 +507,52 @@ mod tests {
         // 예전 확장(부분 없음)은 ID로 가린다.
         assert_eq!(pipe_for(old_card, br#"{"type":"hello","browser":"Chrome"}"#), card);
         assert_eq!(pipe_for(EXTENSION_ID, br#"{"type":"hello","browser":"Chrome"}"#), pay);
+    }
+
+    #[test]
+    fn an_outdated_extension_is_told_to_reload_once_and_cannot_start_a_fetch() {
+        let (link, mut rx) = Link::connected();
+        link.expect_version("0.9.1");
+        assert!(rx.try_recv().is_err(), "인사말 전에는 버전을 모르므로 보내지 않는다");
+        assert_eq!(link.outdated(), None);
+        {
+            let mut s = link.state.lock().unwrap();
+            s.version = Some("0.9.0".into());
+            s.reload_if_outdated();
+            s.reload_if_outdated();
+        }
+        assert_eq!(serde_json::from_str::<Value>(&rx.try_recv().unwrap()).unwrap(), json!({"type": "reload"}));
+        assert!(rx.try_recv().is_err(), "한 번만 보낸다");
+        let why = link.probe().unwrap_err();
+        assert!(why.contains("새 버전(0.9.1)으로 바꾸는 중"), "{why}");
+        assert!(rx.try_recv().is_err(), "예전 확장에는 받기를 시키지 않는다");
+        // 다시 불러와도 예전 버전이 그대로면(다시 불러오기를 모르는 확장) 손으로 새로고침하라고 한다.
+        link.state.lock().unwrap().reload_at = Some(Instant::now() - RELOAD_WAIT);
+        let why = link.outdated().unwrap();
+        assert!(why.contains("예전 버전(0.9.0)") && why.contains("chrome://extensions"), "{why}");
+        link.state.lock().unwrap().version = Some("0.9.1".into());
+        assert_eq!(link.outdated(), None);
+        link.probe().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&rx.try_recv().unwrap()).unwrap()["type"], "probe");
+    }
+
+    #[tokio::test]
+    async fn the_hello_of_an_outdated_extension_gets_a_reload() {
+        let link = Arc::new(Link::default());
+        link.expect_version("9.9.9");
+        let (app, ext) = tokio::io::duplex(4096);
+        let l = link.clone();
+        let task = tokio::spawn(async move { l.handle(1, app).await });
+        let (r, mut w) = tokio::io::split(ext);
+        let mut lines = BufReader::new(r).lines();
+        w.write_all(b"{\"type\":\"hello\",\"browser\":\"Chrome\",\"version\":\"0.9.0\"}\n").await.unwrap();
+        let line = lines.next_line().await.unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), json!({"type": "reload"}));
+        assert!(link.probe().unwrap_err().contains("바꾸는 중"));
+        drop(w);
+        drop(lines);
+        task.await.unwrap();
+        assert_eq!(link.outdated(), None, "연결이 끊기면 버전도 잊는다");
     }
 
     #[test]

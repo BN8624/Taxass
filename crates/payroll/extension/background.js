@@ -45,6 +45,7 @@ function connect() {
       }
       return;
     }
+    if (msg.type === "reload") return reloadWhenIdle();
     if (job || pending) return send({ id: msg.id, type: "refused", message: "이미 위하고 요청을 처리 중입니다." });
     if (!["probe", "runScoped"].includes(msg.type)) {
       return send({ id: msg.id, type: "refused", message: "Taxass를 업데이트한 뒤 위하고 업체를 다시 확인해 주세요." });
@@ -72,6 +73,14 @@ function connect() {
   });
   // part: 연결 도우미가 이 인사말을 보고 급여 파이프에 붙는다(카드매출 부분과 같은 확장이라 ID로는 못 가린다).
   send({ type: "hello", part: "payroll", browser: browserName(), version: chrome.runtime.getManifest().version });
+}
+
+// Taxass가 새 확장 파일을 폴더에 풀고 버전이 다르면 보낸다. 압축해제 확장은 다시 불러오면 폴더를 새로 읽는다.
+// 급여·카드매출을 받는 중이면 끝날 때까지 기다린다. 열린 위하고 탭의 예전 내용 스크립트는 다음 확인(ensureContent) 때 바뀐다.
+function reloadWhenIdle() {
+  const cardBusy = typeof globalThis.taxassCardBusy === "function" && globalThis.taxassCardBusy();
+  if (job || pending || cardBusy) return void setTimeout(reloadWhenIdle, 5000);
+  chrome.runtime.reload();
 }
 
 function send(msg) {

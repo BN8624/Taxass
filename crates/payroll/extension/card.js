@@ -4,6 +4,9 @@
 (() => {
   const HOST = "com.card_sales.bridge";
   let port = null;
+  // 처리 중인 카드매출 요청 수. 급여 쪽 확장 다시 불러오기가 이 값이 0일 때까지 기다린다.
+  let busy = 0;
+  globalThis.taxassCardBusy = () => busy > 0;
 
   function browserName() {
     const ua = navigator.userAgent;
@@ -22,10 +25,13 @@
       return;
     }
     port.onMessage.addListener((msg) => {
-      handle(msg).then(
-        (reply) => send({ id: msg.id, ...reply }),
-        (e) => send({ id: msg.id, type: "error", message: String((e && e.message) || e) }),
-      );
+      busy++;
+      handle(msg)
+        .then(
+          (reply) => send({ id: msg.id, ...reply }),
+          (e) => send({ id: msg.id, type: "error", message: String((e && e.message) || e) }),
+        )
+        .finally(() => busy--);
     });
     port.onDisconnect.addListener(() => {
       void chrome.runtime.lastError;

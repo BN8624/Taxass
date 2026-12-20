@@ -12,6 +12,14 @@ pub const EXTENSION_FILES: [(&str, &str); 4] = [
     ("card.js", include_str!("../extension/card.js")),
 ];
 
+/// 담긴 manifest.json의 버전. 크롬이 읽어 둔 확장이 이와 다르면 앱이 확장에게 다시 불러오라고 한다.
+pub fn version() -> &'static str {
+    let manifest = EXTENSION_FILES[0].1;
+    let key = "\"version\": \"";
+    let rest = &manifest[manifest.find(key).expect("manifest.json에 version이 없음") + key.len()..];
+    &rest[..rest.find('"').expect("manifest.json의 version이 끝나지 않음")]
+}
+
 /// 확장 프로그램 파일을 `dir`에 푼다. 내용이 같은 파일은 다시 쓰지 않는다.
 pub fn write_extension(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;

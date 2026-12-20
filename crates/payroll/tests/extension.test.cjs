@@ -18,10 +18,13 @@ async function browser(manual = false, start = scoped) {
   const tab = { id: 7, windowId: 1, title: `메인화면(${start.year}) - 가상상사` };
   const port = { onMessage: event(), onDisconnect: event(), postMessage: (m) => sent.push(m) };
   const receive = event();
-  const tabs = [tab], activated = [], runs = [];
+  const tabs = [tab], activated = [], runs = [], reloads = [];
   let nonce = null;
   const chrome = {
-    runtime: { connectNative: () => port, getManifest: () => ({}), onMessage: event(), onInstalled: event(), onStartup: event() },
+    runtime: {
+      connectNative: () => port, getManifest: () => ({}), onMessage: event(), onInstalled: event(), onStartup: event(),
+      reload: () => reloads.push(Date.now()),
+    },
     tabs: {
       query: async () => tabs, update: (id) => activated.push(id), onRemoved: event(), onUpdated: event(),
       async sendMessage(id, m) {
@@ -37,7 +40,8 @@ async function browser(manual = false, start = scoped) {
     alarms: { create() {}, onAlarm: event() },
     downloads: { onDeterminingFilename: event(), onChanged: event(), search: ({ id }, cb) => cb([items[id]]) },
   };
-  vm.runInNewContext(script("background.js"), { chrome, navigator: { userAgent: "Chrome" }, URL, crypto });
+  const background = { chrome, navigator: { userAgent: "Chrome" }, URL, crypto, setTimeout };
+  vm.runInNewContext(script("background.js"), background);
   async function send(msg) {
     port.onMessage.emit(msg);
     await new Promise(setImmediate);
@@ -171,7 +175,7 @@ async function browser(manual = false, start = scoped) {
     assert.equal((await send(start)).type, "started");
   }
   return {
-    tabs, activated, runs, sent, send, message, env,
+    tabs, activated, runs, sent, send, message, env, reloads, background,
     reload: async () => {
       chrome.tabs.onUpdated.emit(tab.id, { status: "loading" });
       chrome.tabs.onUpdated.emit(tab.id, { status: "complete" });
@@ -658,4 +662,30 @@ test("중도퇴사자는 익월지급이면 다음 해 1월까지 묻고, 12개�
   assert.equal(s.calls[0].form.get("dt_to"), "202501");
   assert.equal(await b.env.window.direct.yearly.exits(year2024({ empty: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] })), "급여가 없어 받지 않음");
   assert.equal(s.calls.length, 1);
+});
+
+// ---------- Taxass가 푼 새 확장 파일로 바꾸기 ----------
+test("Taxass가 다시 불러오라고 하면 쉬는 중엔 바로, 받는 중엔 끝난 뒤 확장을 다시 불러온다", async () => {
+  const idle = await browser(true);
+  idle.send({ type: "reload" });
+  assert.equal(idle.reloads.length, 1);
+  assert.equal(idle.sent.filter((m) => m.type === "refused").length, 0, "알 수 없는 요청으로 거절하지 않는다");
+
+  const busy = await browser();
+  await busy.send({ type: "reload" });
+  assert.equal(busy.reloads.length, 0, "받는 중에는 다시 불러오지 않는다");
+  await busy.message({ type: "finished", todo: [] });
+  await new Promise((r) => setTimeout(r, 5200));
+  assert.equal(busy.reloads.length, 1);
+});
+
+test("카드매출 요청을 처리하는 동안에는 확장을 다시 불러오지 않는다", async () => {
+  const card = { busy: true };
+  const b = await browser(true);
+  b.background.taxassCardBusy = () => card.busy;
+  b.send({ type: "reload" });
+  assert.equal(b.reloads.length, 0);
+  card.busy = false;
+  await new Promise((r) => setTimeout(r, 5200));
+  assert.equal(b.reloads.length, 1);
 });
