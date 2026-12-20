@@ -267,6 +267,15 @@ fn ledger_sheet(ws: &mut Worksheet, report: &Report, row: &ResultRow) -> Result<
 pub(crate) fn excel(report: &Report, chosen: &[&ResultRow]) -> Result<Vec<u8>> {
     let mut workbook = Workbook::new();
     let mut used = BTreeSet::new();
+    if !report.coverage.is_empty() {
+        let ws = workbook.add_worksheet();
+        ws.set_name(sheet_name("대조 안내", &mut used))?;
+        ws.set_column_width(0, 100.)?;
+        ws.write_string(0, 0, format!("{} · {} 대조 안내", report.company, report.period.label()))?;
+        for (i, note) in report.coverage.iter().enumerate() {
+            ws.write_string(i as u32 + 1, 0, note)?;
+        }
+    }
     for row in chosen {
         let vendor = &row.vendor;
         let name = format!("{} {} {}", vendor.code, vendor.account.key(), vendor.name);
@@ -304,12 +313,20 @@ pub(crate) fn print_html(report: &Report, chosen: &[&ResultRow]) -> String {
         include_str!("../assets/print.css"),
         chosen.len()
     );
+    let mut notes = String::new();
+    if !report.coverage.is_empty() {
+        notes.push_str("<tr><td class=\"review-notes\" colspan=\"5\"><b>원장 대조 안내</b><ul>");
+        for note in &report.coverage {
+            let _ = write!(notes, "<li>{}</li>", escape(note));
+        }
+        notes.push_str("</ul></td></tr>");
+    }
     for row in chosen {
         let vendor = &row.vendor;
         // 위하고 '거래처 원장(내용)' 인쇄와 같은 모양. 맨 위·맨 아래 빈 줄은 쪽마다 되풀이되는 여백이다(print.css).
         let _ = write!(html, "<section><table><colgroup><col class=\"date\"><col class=\"memo\"><col class=\"amount\"><col class=\"amount\"><col class=\"balance\"></colgroup>
 <thead><tr class=\"top\"><td colspan=\"5\"></td></tr><tr><td class=\"title\" colspan=\"5\"><span>거래처 원장(내용)</span></td></tr>
-<tr><td class=\"period\" colspan=\"5\">{}</td></tr>
+<tr><td class=\"period\" colspan=\"5\">{}</td></tr>{notes}
 <tr><td class=\"info\" colspan=\"5\"><div><span class=\"company\">회사명 : {}</span><span class=\"account\">계정과목 : {}</span><span class=\"vendor\">거래처 : [{}] {}</span></div></td></tr><tr>",
             report.period.label(), escape(&report.company), escape(&vendor.account.label()),
             escape(&vendor.code), escape(&vendor.name));

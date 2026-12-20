@@ -670,6 +670,7 @@ fn read_ledger(
     sections: Vec<Section>,
     period: &Period,
     mut openings: OpeningAccounts,
+    direct: bool,
 ) -> Result<LedgerReading> {
     let labels = section_labels(&sections, &openings, book)?;
     let mut balances = Balances::new();
@@ -687,6 +688,11 @@ fn read_ledger(
         // 코드 없음 목록에 보이고 결과에 안내한다(2026-12-21 사용자 결정).
         let gap = carry - opening.as_ref().map_or(0, |record| record.total);
         if gap != 0 {
+            ensure!(
+                direct,
+                "{}: 초기이월 합계와 원장 전기이월이 다릅니다. 같은 기수의 누적 원장과 초기이월 파일을 확인하세요.",
+                account.name()
+            );
             let (debit, credit) = account.opening_columns(gap);
             unassigned.push(Unassigned {
                 account: account.clone(),
@@ -818,6 +824,23 @@ fn closing_period(declared: Option<(NaiveDate, NaiveDate)>, year: i32, sections:
     Period::through_month_of(basis)
 }
 
+// The helper writes one sheet with explicit ISO dates and an entire fiscal year.
+// A normal report's 조회기간 alone cannot establish a fiscal year start.
+fn helper_fiscal_year(book: &RawBook, sections: &[Section], start: NaiveDate, end: NaiveDate) -> bool {
+    let [s] = book.as_slice() else { return false };
+    if start.checked_add_months(chrono::Months::new(12)) != end.succ_opt() || start.day() != 1 {
+        return false;
+    }
+    let first = |i: usize| s.rows.get(i)?.first()?.get_string();
+    first(0) == Some("계정별 원장")
+        && first(1) == Some(format!("조회기간 : {start} ~ {end}").as_str())
+        && first(2).is_some_and(|s| s.starts_with("회사명 : "))
+        && sections.iter().flat_map(|section| &section.transactions).all(|p| {
+            let i = p.transaction.source.row - 1 - s.row_offset;
+            first(i) == Some(p.transaction.date.to_string().as_str())
+        })
+}
+
 pub fn parse(files: [Vec<u8>; 2]) -> Result<Input> {
     parse_named(files, ["첫 번째 파일", "두 번째 파일"], None)
 }
@@ -869,8 +892,6 @@ pub(crate) fn parse_named(
     let opening_accounts = opening_balance(&openings, &opening_layout, &mut magnitude, &mut ownership, opening_file)?;
     let sections = scan_sections(&ledger, year, &ledger_layout, &mut magnitude, &mut ownership, ledger_file)?;
     let (company_name, _) = ownership.owner.context("데이터 탭에서 회사명을 찾을 수 없습니다.")?;
-    // 1월 1일에 시작하지 않는 조회기간은 회계기수(예: 9월말 법인 10.01~09.30)로 보고 직접 받기와 같은 기간을 쓴다.
-    // 직접 받기로 만든 파일을 엑셀로 다시 넣어도 같은 결과가 나와야 한다(검수 지적 2026-12-21).
     let term = match direct {
         Some(request) => {
             ensure!(
@@ -879,9 +900,13 @@ pub(crate) fn parse_named(
             );
             Some((request.start, request.end, request.cutoff))
         }
-        None => {
-            declared.filter(|(start, _)| (start.month(), start.day()) != (1, 1)).map(|(start, end)| (start, end, None))
-        }
+        None => match declared {
+            Some((start, end)) if helper_fiscal_year(&ledger, &sections, start, end) => Some((start, end, Some(end))),
+            Some((start, _)) if (start.month(), start.day()) != (1, 1) => bail!(
+                "원장 조회기간이 누적 검토기간을 포함하지 않습니다. 기수 시작일부터 받은 파일을 넣거나 '위하고에서 받기'를 사용하세요."
+            ),
+            _ => None,
+        },
     };
     let period = if let Some((start, end, cutoff)) = term {
         ensure!(start <= end && (end - start).num_days() < 366, "위하고 회계기간을 확인하세요.");
@@ -893,7 +918,7 @@ pub(crate) fn parse_named(
     } else {
         closing_period(declared, year, &sections)?
     };
-    let reading = read_ledger(&ledger, sections, &period, opening_accounts)?;
+    let reading = read_ledger(&ledger, sections, &period, opening_accounts, direct.is_some())?;
     let mut coverage = Vec::new();
     match declared {
         Some((start, end)) if start > period.start || end < period.end => {

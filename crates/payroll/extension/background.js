@@ -174,7 +174,7 @@ async function prepare(msg, previous) {
     }
     const found = { ...site, year: answer.year };
     prepared = { ...found, nonce: answer.nonce, id: msg.id, vat, ledger };
-    if (ledger) return { type: "ledgerAccounts", ...found, gisu: answer.gisu, from: answer.from, to: answer.to, accounts: answer.accounts };
+    if (ledger) return { type: "ledgerAccounts", ...found, companyCode: answer.companyCode, gisu: answer.gisu, from: answer.from, to: answer.to, accounts: answer.accounts };
     return { type: "site", ...found };
   }
 

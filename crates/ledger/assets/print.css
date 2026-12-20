@@ -40,3 +40,5 @@ tbody td:nth-child(n+3){text-align:right;padding-right:1.6mm}
   tr{break-inside:avoid}
   .month{break-after:avoid}
 }
+
+.review-notes{white-space:normal;overflow-wrap:anywhere;padding:0 0 2mm;font-size:9pt}.review-notes ul{margin:0;padding-left:1.4em}

@@ -1068,7 +1068,7 @@ test("거래처원장: 누락·다른 업체·잘못된 금액·서버 실패면
 test("거래처원장: 합계잔액시산표와 잔액이 다르거나 받지 못하면 파일은 넘기고 경고를 붙인다", async () => {
   for (const [change, note] of [
     [d => d[TRIAL].main_rows[2].rrp = 3000, /다른 계정이 있습니다.*미지급금/],
-    [d => d[TRIAL].main_rows.splice(1, 1), /다른 계정이 있습니다.*외상매출금/],
+    [d => d[TRIAL].main_rows.splice(1, 1), /시산표.*없.*외상매출금/],
     [d => d[TRIAL] = 503, /합계잔액시산표를 받지 못해/],
   ]) {
     const b = await vatBrowser();
@@ -1124,4 +1124,46 @@ test("거래처원장·부가세: 주소의 기수와 제목의 기수가 다르
     assert.match(answer.message, /주소의 기수와 화면 기수/);
     assert.equal(s.calls.length, 0);
   }
+});
+
+test("거래처원장: 반대편 기말잔액은 일치가 아니며 0원 시산표 줄과 누락도 구분한다", async () => {
+  for (const [variant, note] of [["opposite", /다른 계정.*외상매출금/], ["missing", /시산표.*없.*외상매출금/], ["zero", /모두 같습니다/]]) {
+    const b = await vatBrowser();
+    ledgerServer(b, "20260101", "20261231", d => {
+      const r = d[TRIAL].main_rows[1];
+      r.llp = 0;
+      if (variant === "opposite") r.rrp = 4500;
+      else {
+        const last = d[ACCOUNT_PRINT].tables.DataTable[3];
+        last.mn_bungae_dae = 5700; last.mn_balance = 0;
+        if (variant === "missing") d[TRIAL].main_rows.splice(1, 1);
+      }
+    });
+    await ledgerProbe(b); await b.send(PICK);
+    const done = await settled(b);
+    assert.equal(done.files.length, 2);
+    assert.match(done.notes.join(" "), note);
+  }
+});
+
+test("거래처원장: 계정선택의 이월과 인쇄 이월이 바뀌면 재조회, 목록 출처와 관계없이 현금은 제외", async () => {
+  const b = await vatBrowser();
+  const s = ledgerServer(b, "20260101", "20261231", d => {
+    d[ACCOUNT_LIST] = d[ACCOUNT_LIST].filter(r => r.cd_acctit !== "10100");
+    d[OPENING_PRINT].tables.aaa[0].mn_bsftype = 4000;
+  });
+  const found = await ledgerProbe(b);
+  assert.equal(found.accounts.find(a => a.code === "10100").selectable, false);
+  await b.send(PICK); const done = await settled(b);
+  assert.equal(s.saved.length, 0); assert.equal(done.type,"failed"); assert.match(done.message, /이월.*다시/);
+});
+
+test("거래처원장: 같은 상호·기수라도 지정된 위하고 업체코드가 다르면 조회하지 않는다", async () => {
+  const b = await vatBrowser();
+  const s = ledgerServer(b, "20260101", "20261231");
+  assert.equal((await ledgerProbe(b, { companyCode: "7000002" })).type, "refused");
+  assert.equal(s.calls.length, 0);
+  const valid = await vatBrowser();
+  ledgerServer(valid, "20260101", "20261231");
+  assert.equal((await ledgerProbe(valid, { companyCode: "7000001" })).companyCode, "7000001");
 });

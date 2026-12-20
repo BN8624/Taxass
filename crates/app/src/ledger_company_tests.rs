@@ -129,6 +129,7 @@ fn direct_receipt_chooses_nonzero_accounts_and_runs_the_existing_review() -> Res
     assert_eq!(probe["gisu"], 45);
     assert_eq!(probe["company"], "가상상사");
     let site = LedgerSite {
+        company_code: "7000001".into(),
         company: "가상상사".into(),
         gisu: 45,
         tab_id: 7,

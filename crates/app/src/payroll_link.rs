@@ -65,6 +65,7 @@ impl LedgerAccount {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LedgerSite {
     pub company: String,
+    pub company_code: String,
     pub gisu: u32,
     pub tab_id: i64,
     pub from: NaiveDate,
@@ -75,6 +76,10 @@ pub struct LedgerSite {
 #[cfg(any(windows, test))]
 fn ledger_site(v: &Value) -> Option<LedgerSite> {
     let company = v["company"].as_str()?.trim().to_owned();
+    let company_code = v["companyCode"].as_str()?.to_owned();
+    if company_code.is_empty() || !company_code.bytes().all(|x| x.is_ascii_digit()) {
+        return None;
+    }
     let tab_id = v["tabId"].as_i64()?;
     let gisu = u32::try_from(v["gisu"].as_u64()?).ok()?;
     let from = NaiveDate::parse_from_str(v["from"].as_str()?, "%Y%m%d").ok()?;
@@ -110,7 +115,7 @@ fn ledger_site(v: &Value) -> Option<LedgerSite> {
             return None;
         }
     }
-    (!accounts.is_empty()).then_some(LedgerSite { company, gisu, tab_id, from, to, accounts })
+    (!accounts.is_empty()).then_some(LedgerSite { company, company_code, gisu, tab_id, from, to, accounts })
 }
 
 /// 확장 프로그램이 알려 온 것.
@@ -422,11 +427,14 @@ impl Link {
         self.request(Request::Run, json!({"type":"runVat", "company":company, "year":year, "tabId":tab_id}))
     }
 
-    pub fn probe_ledger(&self, company: &str, gisu: u32) -> Result<(), String> {
+    pub fn probe_ledger(&self, company: &str, gisu: u32, company_code: &str) -> Result<(), String> {
         if company.trim().is_empty() || gisu == 0 {
             return Err("대조할 업체명과 기수를 지정하세요.".into());
         }
-        self.request(Request::LedgerAccounts, json!({"type": "probeLedger", "company": company, "gisu": gisu}))
+        self.request(
+            Request::LedgerAccounts,
+            json!({"type": "probeLedger", "company": company, "gisu": gisu, "companyCode": company_code}),
+        )
     }
 
     pub fn run_ledger(&self, site: &LedgerSite, codes: &BTreeSet<String>) -> Result<(), String> {
@@ -661,7 +669,7 @@ mod tests {
 
     #[test]
     fn ledger_accounts_require_a_valid_term_and_unique_codes() {
-        let mut msg = json!({"type":"ledgerAccounts", "company":"가상상사", "gisu":45, "tabId":7,
+        let mut msg = json!({"type":"ledgerAccounts", "company":"가상상사", "companyCode":"7000001", "gisu":45, "tabId":7,
             "year":2026, "from":"20261001", "to":"20270930",
             "accounts":[{"code":"10800","name":"외상매출금","amount":-5000,"selectable":true,"note":""}]});
         let Some(Ok(Event::LedgerAccounts(site))) = super::parse(&msg) else { panic!() };

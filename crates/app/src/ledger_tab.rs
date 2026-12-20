@@ -138,6 +138,7 @@ pub struct LedgerTab {
     fetch: Option<fetch::Fetch>,
     companies: Vec<String>,
     company: String,
+    company_code: String,
     gisu: String,
     /// 위하고에서 받은 두 파일의 요청과, 도우미가 합계잔액시산표와 맞춰 본 결과 문장(결과 안내 맨 앞에 붙인다).
     direct: Option<(ledger::DirectReview, Vec<String>)>,

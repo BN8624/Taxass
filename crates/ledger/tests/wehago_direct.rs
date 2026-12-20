@@ -101,7 +101,22 @@ fn partial_vendor_openings_leave_the_gap_as_one_line_without_a_vendor() -> anyho
     s.write_row(1, 0, ["코드", "거래처명", "코드", "계정과목", "금액"])?;
     s.write_row(2, 0, ["000007", "가상&상회", "10800", "외상매출금", "5000"])?;
     s.write_row(3, 0, ["000007", "가상&상회", "25300", "미지급금", "2000"])?;
-    let report = ledger::review_files(vec![ledger, opening.save_to_buffer()?])?;
+    let opening = opening.save_to_buffer()?;
+    assert!(
+        ledger::review_files(vec![ledger.clone(), opening.clone()]).is_err(),
+        "수동 원장은 오래된 이월과 구분할 수 없다"
+    );
+    let path = std::env::temp_dir().join(format!("taxass-test-vendor-gap-{}.xlsx", std::process::id()));
+    std::fs::write(&path, opening)?;
+    let report = ledger::review_direct_paths(
+        &[dir.join("가상상사-계정별원장.xlsx"), path.clone()],
+        &DirectReview {
+            company: "가상상사".into(),
+            start: "2026-01-01".parse()?,
+            end: "2026-12-31".parse()?,
+            cutoff: None,
+        },
+    )?;
     let [gap] = report.unassigned.as_slice() else { panic!("{:?}", report.unassigned.len()) };
     assert_eq!(gap.name, "거래처 없음");
     assert_eq!((gap.transaction.debit, gap.transaction.credit), (0, 1000));
@@ -111,5 +126,78 @@ fn partial_vendor_openings_leave_the_gap_as_one_line_without_a_vendor() -> anyho
     let credit = report.rows.iter().find(|r| !r.vendor.account.debit_normal()).unwrap();
     assert_eq!((credit.vendor.opening, credit.balance), (2000, 2400));
     report.check_output()?;
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
+fn manual_partial_period_or_different_openings_cannot_produce_balances() -> anyhow::Result<()> {
+    fn pair(period: &str, carry: i64, initial: i64) -> anyhow::Result<Vec<Vec<u8>>> {
+        let mut w = Workbook::new();
+        let s = w.add_worksheet();
+        s.write_row(0, 0, ["회사명 : 가상", period])?;
+        s.write_string(1, 0, "계정과목 : [108]외상매출금")?;
+        s.write_row(2, 0, ["날짜", "적요", "코드", "거래처", "차변", "대변", "잔액"])?;
+        s.write_row(3, 0, ["", "전기이월"])?;
+        s.write_number(3, 4, carry as f64)?.write_number(3, 6, carry as f64)?;
+        s.write_row(4, 0, ["03-15", "매출", "7", "갑", "200", ""])?;
+        s.write_number(4, 6, (carry + 200) as f64)?;
+        let mut o = Workbook::new();
+        let s = o.add_worksheet();
+        s.write_row(0, 0, ["회사명 : 가상", "년도 : 2026"])?;
+        s.write_row(1, 0, ["코드", "거래처명", "코드", "계정과목", "금액"])?;
+        s.write_row(2, 0, ["7", "갑", "10800", "외상매출금"])?;
+        s.write_number(2, 4, initial as f64)?;
+        Ok(vec![w.save_to_buffer()?, o.save_to_buffer()?])
+    }
+    for (period, carry, initial, reason) in [
+        ("2026.03.01 ~ 2026.03.31", 400, 400, "누적 검토기간"),
+        ("2026.03.01 ~ 2026.06.30", 1500, 1000, "누적 검토기간"),
+        ("2026.01.01 ~ 2026.06.30", 1000, 800, "초기이월"),
+    ] {
+        let e = ledger::review_files(pair(period, carry, initial)?).err().expect("불완전한 입력이 통과함");
+        assert!(e.to_string().contains(reason), "{e}");
+    }
+    let r = ledger::review_files(pair("2026.01.01 ~ 2026.06.30", 400, 400)?)?;
+    assert_eq!(r.period.end.to_string(), "2026-06-30");
+    assert_eq!(r.rows[0].balance, 600);
+    Ok(())
+}
+
+#[test]
+fn coverage_survives_selected_workbook_and_print() -> anyhow::Result<()> {
+    use calamine::{Reader, open_workbook_auto_from_rs};
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct");
+    let mut r = ledger::review_paths(&[dir.join("가상상사-계정별원장.xlsx"), dir.join("가상상사-초기이월.xlsx")])?;
+    r.coverage = vec!["시산표 <대조> 확인 필요".into(), "이월 차액 100원".into()];
+    let keys = ["108:000007".into()];
+    let (bytes, _) = ledger::ledger_xlsx(&r, &keys)?;
+    let mut w = open_workbook_auto_from_rs(std::io::Cursor::new(bytes))?;
+    let first = w.worksheet_range_at(0).unwrap()?;
+    let cells = first.cells().map(|(_, _, v)| v.to_string()).collect::<Vec<_>>().join(" ");
+    for note in &r.coverage {
+        assert!(cells.contains(note), "{cells}");
+    }
+    let html = ledger::print_page(&r, &keys)?;
+    assert!(html.contains("시산표 &lt;대조&gt; 확인 필요") && html.contains("이월 차액 100원"));
+    Ok(())
+}
+
+#[test]
+fn reopened_helper_year_uses_declared_end_even_without_a_last_month_posting() -> anyhow::Result<()> {
+    let mut w = Workbook::new();
+    let s = w.add_worksheet();
+    s.write_string(0, 0, "계정별 원장")?;
+    s.write_string(1, 0, "조회기간 : 2026-10-01 ~ 2027-09-30")?;
+    s.write_string(2, 0, "회사명 : 가상")?;
+    s.write_string(3, 0, "계정과목 : [108]외상매출금")?;
+    s.write_row(4, 0, ["날짜", "적요", "코드", "거래처", "차변", "대변", "잔액"])?;
+    s.write_row(5, 0, ["2026-10-03", "매출", "7", "갑", "100", "0", "100"])?;
+    let mut o = Workbook::new();
+    let s = o.add_worksheet();
+    s.write_row(0, 0, ["회사명 : 가상", "년도 : 2026년"])?;
+    s.write_row(1, 0, ["코드", "거래처명", "코드", "계정과목", "금액"])?;
+    let r = ledger::review_files(vec![w.save_to_buffer()?, o.save_to_buffer()?])?;
+    assert_eq!(r.period.label(), "2026.10.01 ~ 2027.09.30");
     Ok(())
 }

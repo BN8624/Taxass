@@ -65,6 +65,7 @@ impl LedgerTab {
     fn matches_site(&self, site: &LedgerSite) -> bool {
         self.company.replace(char::is_whitespace, "") == site.company.replace(char::is_whitespace, "")
             && self.gisu.trim().parse::<u32>() == Ok(site.gisu)
+            && (self.company_code.trim().is_empty() || self.company_code.trim() == site.company_code)
     }
 
     fn probe(&mut self) -> Result<(), String> {
@@ -74,7 +75,7 @@ impl LedgerTab {
             return Err(e);
         }
         let gisu = self.gisu.trim().parse().map_err(|_| "위하고 기수를 숫자로 입력하세요.")?;
-        w.link.probe_ledger(self.company.trim(), gisu)?;
+        w.link.probe_ledger(self.company.trim(), gisu, self.company_code.trim())?;
         self.fetch = Some(Fetch::Loading(Instant::now()));
         Ok(())
     }
@@ -165,6 +166,7 @@ impl LedgerTab {
                     for name in &self.companies {
                         if ui.selectable_value(&mut self.company, name.clone(), name).changed() {
                             self.gisu.clear();
+                            self.company_code.clear();
                         }
                     }
                 });
@@ -173,6 +175,9 @@ impl LedgerTab {
             ui.label("제");
             ui.add(egui::TextEdit::singleline(&mut self.gisu).desired_width(46.).hint_text("숫자"));
             ui.label("기");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.company_code).hint_text("업체코드(동명 업체)").desired_width(135.),
+            );
             if ui.add_enabled(self.job.is_none(), primary("위하고에서 받기")).clicked() {
                 self.error.clear();
                 if let Err(e) = self.probe() {
@@ -181,7 +186,9 @@ impl LedgerTab {
                 ui.ctx().request_repaint();
             }
         });
-        ui.small("다음 화면에서 계정과 대조 마감월을 선택합니다.");
+        ui.small(
+            "같은 이름의 업체가 있으면 위하고 업체코드를 지정하세요. 다음 화면에서 계정과 대조 마감월을 선택합니다.",
+        );
     }
 
     pub(super) fn accounts_ui(&mut self, ctx: &egui::Context) {
@@ -191,6 +198,10 @@ impl LedgerTab {
         let modal = egui::Modal::new(egui::Id::unique("ledger-accounts")).show(ctx, |ui| {
             ui.set_width(540.);
             ui.heading(format!("{} · 제{}기", site.company, site.gisu));
+            ui.label(format!("위하고 업체코드: {}", site.company_code));
+            if self.company_code.trim().is_empty() {
+                ui.small("Taxass에 대조할 업체코드를 지정하지 않았습니다. 동명 업체라면 취소 후 코드를 입력하세요.");
+            }
             ui.label(format!("전체 조회기간  {} ~ {}", site.from, site.to));
             cutoff_ui(ui, site, cutoff);
             ui.separator();

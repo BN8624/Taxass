@@ -1507,17 +1507,16 @@
     const code = accountCode(r);
     const name = words(r.nm_acctit).trim();
     if (!/^\d{5}$/.test(code) || !name) throw new ApiError("계정 코드와 이름을 확인하세요.");
-    if (!opening) return { code, name, amount: 0, balance: 0, selectable: true, note: "" };
     const side = words(r.cd_bjoh).trim() || "0";
-    const amount = r.tot === null ? 0 : ledgerWon(r.tot);
-    const balance = ledgerWon(r.mn_amt);
+    const amount = !opening || r.tot === null ? 0 : ledgerWon(r.tot);
+    const balance = opening ? ledgerWon(r.mn_amt) : 0;
     // 위하고 계정별원장(sabk0107)은 현금(10100) 거래를 싣지 않는다: acctit_list에도 없고, 받으면 시산표와 늘 달랐다(2026-12-21 덕양).
     const note = side !== "0" ? "어음·차입금 계정은 직접 받기에서 뺍니다." :
       code === "10100" ? "현금은 위하고 계정별원장에 거래가 나오지 않아 받지 않습니다." : "";
     return { code, name, amount, balance, selectable: !note, note };
   }
 
-  async function probeLedger({ company, gisu }) {
+  async function probeLedger({ company, gisu, companyCode }) {
     const m = VAT_TITLE.exec(document.title);
     const range = fiscalRange();
     if (running || !m || location.origin !== "https://smarta.wehagot.com") throw Error(CHANGED);
@@ -1529,6 +1528,7 @@
         (m[1].endsWith("기") && parseInt(m[1], 10) !== gisu)) {
       throw new ApiError("Taxass에서 선택한 업체·기수와 위하고 메인화면이 다릅니다.");
     }
+    if (companyCode && companyCode !== keys.cno) throw new ApiError("위하고 업체코드가 입력한 코드와 다릅니다.");
     const token = { nonce: crypto.randomUUID(), href: location.href, title: document.title, range, keys };
     confirmed = token;
     stopped = false;
@@ -1551,7 +1551,7 @@
     if (!accounts.size) throw new ApiError("이 기수에 원장 자료가 있는 계정이 없습니다.");
     token.accounts = accounts;
     const sorted = [...accounts.values()].sort((a, b) => a.code.localeCompare(b.code));
-    return { nonce: token.nonce, company: m[2].trim(), gisu, year: Number(range.year), from: range.from, to: range.to, accounts: sorted };
+    return { nonce: token.nonce, company: m[2].trim(), companyCode: keys.cno, gisu, year: Number(range.year), from: range.from, to: range.to, accounts: sorted };
   }
 
   // 원장 응답에는 건수·합계가 없어 빠진 줄을 원장만으로 알 수 없다. 합계잔액시산표(SACL0104, GET sacl0104/account/ div=1의
@@ -1559,24 +1559,32 @@
   // 덕양 15기 82개 계정 모두 일치(2026-12-21 실측). 사용자 결정으로 다르면 막지 않고 결과 화면에 경고만 한다.
   function ledgerTrial(ledger, trial, codes) {
     const rows = list(trial?.main_rows, "합계잔액시산표").filter((r) => Number(r.gubun) === 3);
-    const net = new Map(codes.map((c) => [c, { carry: 0, change: 0, name: c }]));
+    const net = new Map(codes.map(c => [c, { closing: 0, name: c, known: true }]));
     for (const r of list(ledger?.tables?.DataTable, "계정별 원장")) {
       const a = net.get(accountCode(r));
       if (!a) continue;
       a.name = words(r.nm_acctit).trim() || a.name;
-      const caption = flat(words(r.nm_remark));
-      if (!words(r.da_date).trim() && !words(r.cd_trade).trim() && caption === "전기이월") a.carry = ledgerWon(r.mn_balance);
-      else if (words(r.da_date_all).trim()) a.change += ledgerWon(r.mn_bungae_cha || 0) - ledgerWon(r.mn_bungae_dae || 0);
+      const carry = !words(r.da_date).trim() && !words(r.cd_trade).trim() && flat(words(r.nm_remark)) === "전기이월";
+      if (!carry && !words(r.da_date_all).trim()) continue;
+      const change = ledgerWon(r.mn_bungae_cha || 0) - ledgerWon(r.mn_bungae_dae || 0);
+      if (carry && Math.abs(change) !== Math.abs(ledgerWon(r.mn_balance))) a.known = false;
+      a.closing += change;
     }
-    const bad = [];
+    const bad = [], unknown = [];
     for (const [code, a] of net) {
-      const r = rows.find((x) => accountCode(x) === code);
-      const left = r ? ledgerWon(r.llp || 0) - ledgerWon(r.rrp || 0) : 0;
-      if (left !== a.carry + a.change && -left !== a.carry - a.change) bad.push(a.name);
+      const matches = rows.filter(x => accountCode(x) === code);
+      if (!a.known || matches.length !== 1) {
+        unknown.push(a.name);
+        continue;
+      }
+      const { llp, rrp } = matches[0];
+      if (llp == null && rrp == null) unknown.push(a.name);
+      else if (ledgerWon(llp || 0) - ledgerWon(rrp || 0) !== a.closing) bad.push(a.name);
     }
-    return bad.length
-      ? [`위하고 합계잔액시산표의 기말 잔액과 받은 원장이 다른 계정이 있습니다. 원장 일부가 빠졌을 수 있으니 위하고에서 확인하세요: ${bad.join(", ")}`]
-      : [`위하고 합계잔액시산표와 받은 원장의 기말 잔액이 ${codes.length}개 계정 모두 같습니다.`];
+    const notes = [];
+    if (bad.length) notes.push(`위하고 합계잔액시산표의 기말 잔액과 받은 원장이 다른 계정이 있습니다. 차변·대변과 누락 여부를 확인하세요: ${bad.join(", ")}`);
+    if (unknown.length) notes.push(`시산표의 계정 줄 또는 잔액 방향을 특정할 수 없어 대조하지 못했습니다: ${unknown.join(", ")}`);
+    return notes.length ? notes : [`위하고 합계잔액시산표와 받은 원장의 기말 잔액이 ${codes.length}개 계정 모두 같습니다.`];
   }
 
   function ledgerBooks(ledger, opening, codes, { range, accounts }, company) {
@@ -1600,7 +1608,7 @@
       return code;
     };
     const book = [["계정별 원장"], [`조회기간 : ${ledgerDate(from)} ~ ${ledgerDate(to)}`], ["회사명 : " + company]];
-    const seen = new Set();
+    const seen = new Set(), carryByCode = new Map(), openingByCode = new Map();
     let previous;
     for (const r of rows) {
       const code = account(r);
@@ -1620,6 +1628,7 @@
         date = ledgerDate(raw);
         if (raw < from || raw > to) throw new ApiError("조회기간 밖의 전표가 있습니다.");
       }
+      if (summary && caption === "전기이월") carryByCode.set(code, ledgerWon(r.mn_balance));
       if (!total) seen.add(code);
       book.push([date, memo, date ? words(r.cd_trade) : "", date ? words(r.nm_trade) : "",
         ledgerWon(r.mn_bungae_cha || 0), ledgerWon(r.mn_bungae_dae || 0), total ? "" : ledgerWon(r.mn_balance)]);
@@ -1631,12 +1640,16 @@
       const code = account(r);
       if (!words(r.cd_refer).trim()) throw new ApiError("초기이월에 거래처 코드가 없습니다.");
       opened.add(code);
+      openingByCode.set(code, (openingByCode.get(code) || 0) + ledgerWon(r.mn_bsftype));
       carry.push([words(r.cd_refer), words(r.nm_trade), code, words(r.nm_acctit), ledgerWon(r.mn_bsftype)]);
     }
     const missing = codes.filter(c => !seen.has(c) || (accounts.get(c).amount !== 0 && !opened.has(c)));
     if (missing.length) {
-      throw new ApiError(`원장 또는 초기이월이 누락됐습니다. 계정 ${missing.join(", ")}`);
+      throw new ApiError(`원장 또는 초기이월이 누락됐습니다. 계정 ${missing.join(", ")}. 0건으로 보지 않았습니다. 해당 계정을 확인하거나 나머지만 골라 다시 받으세요.`);
     }
+    const changed = codes.filter(c => accounts.get(c).amount !== (openingByCode.get(c) || 0) ||
+      accounts.get(c).balance !== (carryByCode.get(c) || 0));
+    if (changed.length) throw new ApiError(`계정 선택 때와 이월 잔액이 다릅니다. 계정 목록을 다시 확인하세요: ${changed.join(", ")}`);
     return [xlsx(book), xlsx(carry)];
   }
 
