@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use chrono::{Datelike, NaiveDate};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 /// 확장 프로그램이 찾는 연결 도우미 이름 (crates/payroll/extension/background.js 의 HOST와 같아야 함).
 pub const HOST_NAME: &str = "com.taxass.payroll";
@@ -42,12 +44,63 @@ pub fn register() -> anyhow::Result<PathBuf> {
     )
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct LedgerAccount {
+    pub code: String,
+    pub name: String,
+    pub amount: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LedgerSite {
+    pub company: String,
+    pub gisu: u32,
+    pub tab_id: i64,
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub accounts: Vec<LedgerAccount>,
+}
+
+#[cfg(any(windows, test))]
+fn ledger_site(v: &Value) -> Option<LedgerSite> {
+    let company = v["company"].as_str()?.trim().to_owned();
+    let tab_id = v["tabId"].as_i64()?;
+    let gisu = u32::try_from(v["gisu"].as_u64()?).ok()?;
+    let from = NaiveDate::parse_from_str(v["from"].as_str()?, "%Y%m%d").ok()?;
+    let to = NaiveDate::parse_from_str(v["to"].as_str()?, "%Y%m%d").ok()?;
+    if company.is_empty()
+        || gisu == 0
+        || tab_id < 0
+        || from > to
+        || (to - from).num_days() >= 366
+        || v["year"] != from.year()
+    {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    let mut accounts = Vec::new();
+    for row in v["accounts"].as_array()? {
+        let code = row["code"].as_str()?;
+        let name = row["name"].as_str()?.trim();
+        if code.len() != 5 || !code.bytes().all(|n| n.is_ascii_digit()) || !seen.insert(code) || name.is_empty() {
+            return None;
+        }
+        accounts.push(LedgerAccount { code: code.into(), name: name.into(), amount: row["amount"].as_i64()? });
+    }
+    (!accounts.is_empty()).then_some(LedgerSite { company, gisu, tab_id, from, to, accounts })
+}
+
 /// 확장 프로그램이 알려 온 것.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub enum Event {
+    LedgerAccounts(LedgerSite),
     /// 위하고 메인화면에서 읽은 정보. 파일명 변환 전의 업체명이다.
-    Site { company: String, year: i32, tab_id: i64 },
+    Site {
+        company: String,
+        year: i32,
+        tab_id: i64,
+    },
     /// 위하고 탭이 받기를 시작했다.
     Started,
     /// 받기를 시작하지 못했다(위하고 탭 없음, 메인화면이 아님 등).
@@ -55,11 +108,19 @@ pub enum Event {
     /// 지금 받는 자료(예: "월별 급여대장 3월").
     Status(String),
     /// 진행 기록 한 줄. bad면 손으로 확인할 줄.
-    Log { text: String, bad: bool },
+    Log {
+        text: String,
+        bad: bool,
+    },
     /// 다 받았다: 받은 파일 전체 경로와 손으로 확인할 자료 이름.
     /// `empty`: 위하고에서 급여가 없는 달로 확인한 월(복사할지 묻는 창이 뜬 달)
     /// empty_kinds: 빈 표로 확인한 연간 자료의 키. 누락·실패와 구별한다.
-    Done { files: Vec<PathBuf>, todo: Vec<String>, empty: Vec<u32>, empty_kinds: Vec<String> },
+    Done {
+        files: Vec<PathBuf>,
+        todo: Vec<String>,
+        empty: Vec<u32>,
+        empty_kinds: Vec<String>,
+    },
     /// 받는 중에 멈췄다(탭이 닫힘 등).
     Failed(String),
 }
@@ -95,6 +156,9 @@ fn parse(v: &Value) -> Option<Result<Event, Hello>> {
                 _ => Event::Refused("위하고 업체·연도 또는 탭을 확인하지 못했습니다.".into()),
             }
         }
+        "ledgerAccounts" => ledger_site(v)
+            .map(Event::LedgerAccounts)
+            .unwrap_or_else(|| Event::Refused("위하고 기수와 초기이월 계정 목록을 확인하지 못했습니다.".into())),
         "started" => Event::Started,
         "refused" if text("message").starts_with("알 수 없는 요청:") => Event::Refused(
             "Taxass 도우미 0.6.0 이상이 필요합니다. chrome://extensions에서 도우미를 새로고침해 주세요.".into(),
@@ -121,6 +185,7 @@ fn parse(v: &Value) -> Option<Result<Event, Hello>> {
 #[derive(Clone, Copy)]
 enum Request {
     Probe,
+    LedgerAccounts,
     Run,
 }
 
@@ -330,9 +395,25 @@ impl Link {
         self.request(Request::Run, json!({"type":"runVat", "company":company, "year":year, "tabId":tab_id}))
     }
 
+    pub fn probe_ledger(&self, company: &str, gisu: u32) -> Result<(), String> {
+        if company.trim().is_empty() || gisu == 0 {
+            return Err("대조할 업체명과 기수를 지정하세요.".into());
+        }
+        self.request(Request::LedgerAccounts, json!({"type": "probeLedger", "company": company, "gisu": gisu}))
+    }
+
+    pub fn run_ledger(&self, site: &LedgerSite, codes: &BTreeSet<String>) -> Result<(), String> {
+        if codes.is_empty() || !codes.iter().all(|code| site.accounts.iter().any(|a| a.code == *code)) {
+            return Err("목록에서 대조할 계정을 선택하세요.".into());
+        }
+        self.request(Request::Run, json!({
+            "type": "runLedger", "company": site.company, "gisu": site.gisu, "year": site.from.year(), "tabId": site.tab_id, "codes": codes
+        }))
+    }
+
     fn request(&self, request: Request, mut msg: Value) -> Result<(), String> {
         let mut s = self.state.lock().unwrap();
-        if s.waiting.is_some() {
+        if s.waiting.is_some() || (matches!(request, Request::LedgerAccounts) && !s.events.is_empty()) {
             return Err("이미 위하고 요청을 처리 중입니다.".into());
         }
         s.next_id += 1;
@@ -414,6 +495,7 @@ impl Link {
                             let terminal = match (s.waiting, &e) {
                                 (_, Event::Failed(_) | Event::Refused(_))
                                 | (Some(Request::Probe), Event::Site { .. })
+                                | (Some(Request::LedgerAccounts), Event::LedgerAccounts(_))
                                 | (Some(Request::Run), Event::Done { .. }) => true,
                                 (Some(Request::Run), Event::Started | Event::Status(_) | Event::Log { .. }) => false,
                                 _ => continue,
@@ -545,6 +627,26 @@ mod tests {
         // 예전 확장(부분 없음)은 ID로 가린다.
         assert_eq!(pipe_for(old_card, br#"{"type":"hello","browser":"Chrome"}"#), card);
         assert_eq!(pipe_for(EXTENSION_ID, br#"{"type":"hello","browser":"Chrome"}"#), pay);
+    }
+
+    #[test]
+    fn ledger_accounts_require_a_valid_term_and_unique_codes() {
+        let mut msg = json!({"type":"ledgerAccounts", "company":"가상상사", "gisu":45, "tabId":7,
+            "year":2026, "from":"20261001", "to":"20270930",
+            "accounts":[{"code":"10800","name":"외상매출금","amount":-5000}]});
+        let Some(Ok(Event::LedgerAccounts(site))) = super::parse(&msg) else { panic!() };
+        assert_eq!(site.accounts[0].amount, -5000);
+        assert_eq!(site.to.year(), 2027);
+        for (key, value) in
+            [("from", json!("20260931")), ("to", json!("20280930")), ("year", json!(2027)), ("gisu", json!(0))]
+        {
+            let mut invalid = msg.clone();
+            invalid[key] = value;
+            assert!(matches!(super::parse(&invalid), Some(Ok(Event::Refused(_)))));
+        }
+        let duplicate = msg["accounts"][0].clone();
+        msg["accounts"].as_array_mut().unwrap().push(duplicate);
+        assert!(matches!(super::parse(&msg), Some(Ok(Event::Refused(_)))));
     }
 
     #[test]

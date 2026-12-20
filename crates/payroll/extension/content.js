@@ -203,6 +203,7 @@
     if (stopped) throw new Error(stopReason);
     if (!scope) return;
     const title = document.title;
+    if (scope.ledger && (location.href !== scope.ledger.href || title !== scope.ledger.title)) halt(CHANGED);
     const main = (scope.vat ? VAT_TITLE : MAIN_TITLE).exec(title);
     if (title.startsWith("메인화면")) {
       if (!main || (!scope.vat && +main[1] !== scope.year) || main[2].trim() !== scope.company) halt(CHANGED);
@@ -613,7 +614,7 @@
     };
   }
   // 연결 오류·5xx는 서명을 새로 만들어 세 번까지 보낸다(2026-12-20 실제 실행에서 한 번 연결 오류가 났다가 다시 하면 됐다).
-  async function wehago(keys, path, params, post = false) {
+  async function wehago(keys, path, params, post = false, attempts = 3) {
     for (let attempt = 1; ; attempt++) {
       front();
       const ws = cookie("wehago_s");
@@ -656,7 +657,7 @@
           throw new ApiError(`위하고 서버 답을 읽지 못했습니다(${path})`);
         }
       }
-      if (attempt === 3) {
+      if (attempt === attempts) {
         throw new ApiError(res ? `위하고 서버가 받지 않았습니다(${res.status} ${path})` : `위하고 서버에 닿지 못했습니다(${path})`);
       }
       await sleep(1000 * attempt);
@@ -1361,10 +1362,14 @@
   // 부가세 과세기간은 달력 반기라 기수 시작 연도의 1월 1일부터 기수 끝까지 받는다. 9월말 법인 16기(2026-10~2027-09)면
   // 2026-01~2027-09. 매입매출장 서버는 기수(gisu)가 아니라 from_slip_date부터 묻기 때문에 한 번에 앞 기수까지 온다
   // (2026-12-20 덕양: 한 번에 받은 것과 15기·16기를 따로 받아 이은 것이 순서까지 같았다).
-  function taxRange() {
+  function fiscalRange() {
     const hash = new URLSearchParams(location.hash.split("?")[1] || "");
     const m = /^(\d{8})(\d{8})$/.exec(hash.get("taxDate") || "");
-    return m ? { from: m[1].slice(0, 4) + "0101", to: m[2], year: m[1].slice(0, 4) } : null;
+    return m ? { from: m[1], to: m[2], year: m[1].slice(0, 4) } : null;
+  }
+  function taxRange() {
+    const range = fiscalRange();
+    return range && { ...range, from: range.year + "0101" };
   }
 
   // 매입매출장 '전체' 탭을 조회할 때 화면이 보내는 값과 같다(2026-12-20 기록). 기간만 기수 전체로 넓혔다.
@@ -1404,6 +1409,153 @@
         throw e;
       }
       ui.log(`거래 ${count}건을 받았습니다. 저장 폴더: 다운로드\\${ctx.folder.replace("/", "\\")}`);
+      return { todo: [] };
+    } finally {
+      running = false;
+      ui.status("끝");
+    }
+  }
+
+  function accountCode(row) {
+    const code = words(row.cd_acctit).trim();
+    return /^\d{3}$/.test(code) ? code + "00" : code;
+  }
+
+  function ledgerWon(value) {
+    if (!/^-?\d+$/.test(words(value).trim()) || !Number.isSafeInteger(Number(value))) {
+      throw new ApiError("원장 금액을 정수 원 단위로 읽지 못했습니다.");
+    }
+    return Number(value);
+  }
+
+  function ledgerDate(raw) {
+    const date = yearMonthDay(raw);
+    if (!/^\d{8}$/.test(raw) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) {
+      throw new ApiError("기수 또는 전표 일자를 읽지 못했습니다.");
+    }
+    return date;
+  }
+
+  async function probeLedger({ company, gisu }) {
+    const m = VAT_TITLE.exec(document.title);
+    const range = fiscalRange();
+    if (running || !m || !range || range.from > range.to || location.origin !== "https://smarta.wehagot.com") throw Error(CHANGED);
+    ledgerDate(range.from);
+    ledgerDate(range.to);
+    const keys = companyKeys(null);
+    if (flat(m[2]) !== flat(company || "") || !Number.isInteger(gisu) || gisu <= 0 || Number(keys.gisu) !== gisu ||
+        (m[1].endsWith("기") && parseInt(m[1], 10) !== gisu)) {
+      throw new ApiError("Taxass에서 선택한 업체·기수와 위하고 메인화면이 다릅니다.");
+    }
+    const token = { nonce: crypto.randomUUID(), href: location.href, title: document.title, range, keys };
+    confirmed = token;
+    stopped = false;
+    const accounts = new Map();
+    for (const [path, opening] of [["/smarta/sabm0109/bsflist_01/", true], ["/smarta/sabk0107/acctit_list/", false]]) {
+      const data = await wehago(keys, path, {}, false, 1);
+      if (confirmed !== token || token.href !== location.href || token.title !== document.title) throw Error(CHANGED);
+      const rows = list(data?.result ?? data, "계정 목록");
+      if (!opening && !rows.length) throw new ApiError("전체 계정 목록이 비어 있습니다.");
+      for (const r of rows) {
+        const code = accountCode(r);
+        const name = words(r.nm_acctit).trim();
+        if (!/^\d{5}$/.test(code) || !name) throw new ApiError("계정 코드와 이름을 확인하세요.");
+        if (accounts.has(code)) {
+          if (opening || flat(accounts.get(code).name) !== flat(name)) throw new ApiError("계정 코드가 중복되거나 이름이 다릅니다.");
+          continue;
+        }
+        accounts.set(code, { code, name, amount: opening ? ledgerWon(r.mn_amt) : 0, side: words(r.cd_bjoh) });
+      }
+    }
+    token.accounts = accounts;
+    return { nonce: token.nonce, company: m[2].trim(), gisu, year: Number(range.year), from: range.from, to: range.to, accounts: [...accounts.values()] };
+  }
+
+  function ledgerBooks(ledger, opening, codes, { range, accounts }, company) {
+    const { from, to, year } = range;
+    const owner = (v) => flat(words(v)) === flat(company);
+    if (!owner(ledger?.parameter?.["@@CO_NM"]) || !owner(opening?.parameter?.["@@NM_COMP"])) {
+      throw new ApiError("인쇄 자료의 업체명이 위하고 메인화면과 다릅니다.");
+    }
+    const yyyy = words(opening.parameter["@@YYYY"]).trim().replace(/년$/, "");
+    if (yyyy !== year && yyyy !== to.slice(0, 4)) throw new ApiError("초기이월 연도가 기수와 다릅니다.");
+    const rows = list(ledger?.tables?.DataTable, "계정별 원장");
+    const balances = list(opening?.tables?.aaa, "거래처별 초기이월");
+    const account = (r) => {
+      const code = accountCode(r);
+      if (!codes.includes(code) || !words(r.nm_acctit).trim()) throw new ApiError("선택하지 않았거나 이름이 없는 계정입니다.");
+      return code;
+    };
+    const book = [["계정별 원장"], [`조회기간 : ${ledgerDate(from)} ~ ${ledgerDate(to)}`], ["회사명 : " + company]];
+    const seen = new Set();
+    let previous;
+    for (const r of rows) {
+      const code = account(r);
+      if (code !== previous) {
+        if (seen.has(code)) throw new ApiError("원장의 계정 구간이 중복됩니다.");
+        previous = code;
+        const label = code.endsWith("00") ? code.slice(0, 3) : code;
+        book.push([`계정과목 : [${label}]${r.nm_acctit}`], ["날짜", "적요", "코드", "거래처", "차변", "대변", "잔액"]);
+      }
+      const memo = words(r.nm_remark);
+      const caption = flat(memo);
+      const summary = !words(r.da_date).trim() && !words(r.cd_trade).trim();
+      const total = summary && /^\[(월계|누계)\]$/.test(caption);
+      let date = "";
+      if (!total && !(summary && caption === "전기이월")) {
+        const raw = words(r.da_date_all);
+        date = ledgerDate(raw);
+        if (raw < from || raw > to) throw new ApiError("조회기간 밖의 전표가 있습니다.");
+      }
+      if (!total) seen.add(code);
+      book.push([date, memo, date ? words(r.cd_trade) : "", date ? words(r.nm_trade) : "",
+        ledgerWon(r.mn_bungae_cha || 0), ledgerWon(r.mn_bungae_dae || 0), total ? "" : ledgerWon(r.mn_balance)]);
+    }
+    const carry = [["거래처별 초기이월"], ["회사명 : " + company, "년도 : " + year],
+      ["코드", "거래처명", "코드", "계정과목", "금액"]];
+    const opened = new Set();
+    for (const r of balances) {
+      const code = account(r);
+      if (!words(r.cd_refer).trim()) throw new ApiError("초기이월에 거래처 코드가 없습니다.");
+      opened.add(code);
+      carry.push([words(r.cd_refer), words(r.nm_trade), code, words(r.nm_acctit), ledgerWon(r.mn_bsftype)]);
+    }
+    const missing = codes.filter(c => !seen.has(c) || (accounts.get(c).amount !== 0 && !opened.has(c)));
+    if (missing.length) {
+      throw new ApiError(`원장 또는 초기이월이 누락됐습니다. 계정 ${missing.join(", ")}`);
+    }
+    return [xlsx(book), xlsx(carry)];
+  }
+
+  async function runLedger(ui) {
+    running = true;
+    stopped = false;
+    stopReason = DISCONNECTED;
+    try {
+      const { keys, range } = scope.ledger;
+      const { from, to } = range;
+      const cd_acctits = scope.codes.join(",");
+      ui.status("계정별 원장 조회 중");
+      const ledger = await wehago(keys, "/smarta/sabk0107/print/", {
+        start_slip_date: from, end_slip_date: to, from_search_date: from, to_search_date: to,
+        cd_acctits, cd_details: "", gb_code: 0, gb_semok: 0, gubn_mon: 1, gubn_total: 1,
+        gubn_balance: 0, balance_color: 0, require_return: 1, sort: 1,
+        mn_gubun: 0, mn_start: 0, mn_end: "9999999999999999",
+      }, true, 1);
+      ui.status("거래처별 초기이월 조회 중");
+      const opening = await wehago(keys, "/smarta/sabm0109/print_01/", {
+        sDate: from, eDate: to, p_vat_sDate: from, p_vat_eDate: to, ty_year: 0, gubun: 1, cd_acctits,
+      }, true, 1);
+      front();
+      const books = ledgerBooks(ledger, opening, scope.codes, scope.ledger, scope.company);
+      const company = safe(scope.company);
+      const folder = `Taxass 거래처원장/${company} ${from}-${to}/${scope.nonce.slice(0, 12)}`;
+      ui.status("엑셀 저장 중");
+      for (const [i, kind] of ["계정별원장", "거래처별초기이월"].entries()) {
+        const name = `${company}-${kind}-${from}-${to}.xlsx`;
+        await saveFile(`${folder}/${name}`, books[i], name, "");
+      }
+      ui.log(`${scope.codes.length}개 계정의 두 파일을 다운로드/${folder}에 저장했습니다.`);
       return { todo: [] };
     } finally {
       running = false;
@@ -1518,6 +1670,20 @@
       const nonce = crypto.randomUUID();
       confirmed = { nonce, href: location.href, title: document.title };
       reply({ nonce, year: Number(m[1]), company: m[2].trim() });
+    } else if (msg.type === "probeLedger") {
+      probeLedger(msg).then(reply, (e) => reply({ error: e.message }));
+      return true;
+    } else if (msg.type === "runLedger") {
+      const token = confirmed;
+      confirmed = null;
+      if (running || !token?.accounts || Number(token.keys.gisu) !== msg.gisu || token.nonce !== msg.nonce || token.href !== location.href ||
+          token.title !== document.title || Number(token.range.year) !== msg.year ||
+          VAT_TITLE.exec(document.title)?.[2].trim() !== msg.company) return reply({ started: false, error: CHANGED });
+      if (!Array.isArray(msg.codes) || !msg.codes.length || new Set(msg.codes).size !== msg.codes.length ||
+          !msg.codes.every(c => token.accounts.has(c))) return reply({ started: false, error: "대조할 계정을 다시 선택하세요." });
+      scope = { ...msg, vat: true, ledger: token };
+      start(scope, runLedger, "Taxass 거래처원장 받기");
+      reply({ started: true });
     } else if (msg.type === "probeVat") {
       const m = VAT_TITLE.exec(document.title);
       const range = taxRange();

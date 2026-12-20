@@ -14,6 +14,8 @@ use ledger::output::LineKind;
 
 use crate::style;
 
+mod fetch;
+
 const EXCEL_EXTENSIONS: [&str; 3] = ["xls", "xlsx", "xlsm"];
 const CATEGORY_LABELS: [&str; 4] = ["마감월 발생분", "두 달 뒤 정산", "기초이월 그대로", "이상거래"];
 
@@ -132,6 +134,12 @@ impl Review {
 
 #[derive(Default)]
 pub struct LedgerTab {
+    wehago: Option<crate::payroll_link::Wehago>,
+    fetch: Option<fetch::Fetch>,
+    companies: Vec<String>,
+    company: String,
+    gisu: String,
+    direct: Option<ledger::DirectReview>,
     files: Vec<PathBuf>,
     error: String,
     /// 저장·인쇄 결과 안내(잠깐 보인다)
@@ -191,7 +199,7 @@ fn source_text(report: &Report, posting: &PostingReference) -> String {
 
 impl LedgerTab {
     pub fn is_busy(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.receiving()
     }
 
     /// 넣은 파일 받기(app.js `takeFiles`): 결과를 보고 있거나 두 개 이상이면 새로, 아니면 덧붙인다.
@@ -233,6 +241,7 @@ impl LedgerTab {
             return;
         }
         self.files = next;
+        self.direct = None;
         self.review = None;
         self.error.clear();
     }
@@ -245,10 +254,15 @@ impl LedgerTab {
         self.review = None;
         self.error.clear();
         let files = self.files.clone();
+        let direct = self.direct.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = ledger::review_paths(&files).map_err(|e| format!("{e:#}"));
+            let result = match direct {
+                Some(request) => ledger::review_direct_paths(&files, &request),
+                None => ledger::review_paths(&files),
+            }
+            .map_err(|e| format!("{e:#}"));
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -275,6 +289,7 @@ impl LedgerTab {
     }
 
     fn change_files(&mut self) {
+        self.direct = None;
         self.files.clear();
         self.review = None;
         self.error.clear();
@@ -353,6 +368,7 @@ impl LedgerTab {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.poll();
+        self.poll_fetch(&ctx);
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !dropped.is_empty() && self.review.as_ref().is_none_or(|r| r.vendor.is_none()) {
             self.take_files(dropped);
@@ -362,7 +378,7 @@ impl LedgerTab {
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                RichText::new("거래처별 초기이월과 계정별 원장을 넣으면 마감 잔액을 유형별로 나눠 보여줍니다.")
+                RichText::new("위하고에서 받거나 엑셀 두 개를 넣어 거래처별 마감 잔액을 대조합니다.")
                     .color(style::MUTED),
             );
             if let Some(review) = &self.review {
@@ -409,6 +425,7 @@ impl LedgerTab {
             }
         } else {
             self.intake_ui(ui, &ctx);
+            self.accounts_ui(&ctx);
         }
         if let Some(a) = self.vendor_window(&ctx) {
             action = Some(a);
@@ -439,6 +456,8 @@ impl LedgerTab {
             .inner_margin(20.0)
             .show(ui, |ui| {
                 ui.set_max_width(640.0);
+                self.fetch_ui(ui);
+                ui.add_space(10.0);
                 let stroke = if hovering { style::ACCENT } else { Color32::from_rgb(0xA9, 0xBC, 0xDB) };
                 let fill = if hovering { style::ACCENT_SOFT } else { style::PANEL };
                 egui::Frame::new()
@@ -449,7 +468,10 @@ impl LedgerTab {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.vertical_centered(|ui| {
-                            ui.label(RichText::new("엑셀 파일 두 개를 여기에 놓으세요").font(style::bold(16.0)));
+                            ui.label(
+                                RichText::new("직접 받기가 어려우면 엑셀 파일 두 개를 여기에 놓으세요")
+                                    .font(style::bold(16.0)),
+                            );
                             ui.label(RichText::new("거래처별 초기이월 · 계정별 원장").color(style::MUTED));
                             ui.add_space(4.0);
                             if ui.add_enabled(!busy, egui::Button::new("파일 선택")).clicked()
@@ -471,15 +493,16 @@ impl LedgerTab {
                     });
                 }
                 if let Some(i) = remove {
+                    self.direct = None;
                     self.files.remove(i);
                     self.error.clear();
                 }
                 ui.add_space(4.0);
-                let label = if busy { "대조 중…" } else { "시작" };
+                let label = if self.job.is_some() { "대조 중…" } else { "엑셀로 대조" };
                 if ui.add_enabled(!busy && self.files.len() == 2, primary(label)).clicked() {
                     self.start(ctx);
                 }
-                if busy {
+                if self.job.is_some() {
                     ui.spinner();
                 }
                 if !self.error.is_empty() {

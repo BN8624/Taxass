@@ -95,3 +95,90 @@ fn replacing_a_confirmed_input_while_choosing_a_filename_keeps_existing_output()
     assert_eq!(std::fs::read(destination)?, b"keep");
     Ok(())
 }
+
+#[test]
+fn direct_receipt_chooses_nonzero_accounts_and_runs_the_existing_review() -> Result<()> {
+    use crate::payroll_link::{Event as Reply, LedgerAccount, LedgerSite, Link, Wehago};
+    use std::sync::Arc;
+    let (link, mut rx) = Link::connected();
+    let link = Arc::new(link);
+    let mut tab = LedgerTab {
+        wehago: Some(Wehago { link: link.clone(), extension: Ok(PathBuf::new()), register_error: None }),
+        company: "가상상사".into(),
+        gisu: "45".into(),
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    crate::style::install(&ctx);
+    let click = |tab: &mut LedgerTab, label: &str| {
+        frame(tab, &ctx, vec![]);
+        let labels = frame(tab, &ctx, vec![]);
+        let pos = labels.iter().find(|(s, _)| s == label).unwrap_or_else(|| panic!("{label} {labels:?}")).1;
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(tab, &ctx, vec![Event::PointerMoved(pos), button(true)]);
+        frame(tab, &ctx, vec![button(false)]);
+    };
+    click(&mut tab, "위하고에서 받기");
+    let probe: serde_json::Value = serde_json::from_str(&rx.try_recv()?)?;
+    assert_eq!(probe["type"], "probeLedger");
+    assert_eq!(probe["gisu"], 45);
+    assert_eq!(probe["company"], "가상상사");
+    let site = LedgerSite {
+        company: "가상상사".into(),
+        gisu: 45,
+        tab_id: 7,
+        from: "2026-10-01".parse()?,
+        to: "2027-09-30".parse()?,
+        accounts: vec![
+            LedgerAccount { code: "10800".into(), name: "외상매출금".into(), amount: 5000 },
+            LedgerAccount { code: "25300".into(), name: "미지급금".into(), amount: 3000 },
+            LedgerAccount { code: "11200".into(), name: "미수금".into(), amount: 0 },
+        ],
+    };
+    link.push_for_test(Reply::LedgerAccounts(site.clone()));
+    frame(&mut tab, &ctx, vec![]);
+    let labels = frame(&mut tab, &ctx, vec![]);
+    assert!(labels.iter().any(|(s, _)| s == "2개 선택"), "{labels:?}");
+    assert!(labels.iter().any(|(s, _)| s.contains("대조 마감월")));
+    click(&mut tab, "전체 선택");
+    assert!(frame(&mut tab, &ctx, vec![]).iter().any(|(s, _)| s == "3개 선택"));
+    click(&mut tab, "[11200] 미수금");
+    click(&mut tab, "자동 · 마지막 거래월");
+    click(&mut tab, "2026-11-30");
+    click(&mut tab, "선택한 계정 받기");
+    let run: serde_json::Value = serde_json::from_str(&rx.try_recv()?)?;
+    assert_eq!(run["type"], "runLedger");
+    assert_eq!(run["codes"], serde_json::json!(["10800", "25300"]));
+    assert_eq!(run["gisu"], 45);
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct");
+    link.push_for_test(Reply::Done {
+        files: vec![dir.join("가상상사-계정별원장-9월말.xlsx"), dir.join("가상상사-초기이월.xlsx")],
+        todo: vec![],
+        empty: vec![],
+        empty_kinds: vec![],
+    });
+    frame(&mut tab, &ctx, vec![]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while tab.is_busy() {
+        tab.poll();
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let report = &tab.review.as_ref().unwrap().report;
+    assert_eq!(report.period.start, site.from);
+    assert_eq!(report.period.end.to_string(), "2026-11-30");
+    assert_eq!(report.balances.values().copied().collect::<Vec<_>>(), [5700, 3000]);
+    tab.change_files();
+    click(&mut tab, "위하고에서 받기");
+    link.push_for_test(Reply::LedgerAccounts(LedgerSite { gisu: 46, ..site }));
+    frame(&mut tab, &ctx, vec![]);
+    assert!(!tab.is_busy());
+    assert!(tab.error.contains("다릅니다"));
+    assert_eq!(rx.len(), 1);
+    Ok(())
+}

@@ -794,10 +794,14 @@ fn closing_period(declared: Option<(NaiveDate, NaiveDate)>, year: i32, sections:
 }
 
 pub fn parse(files: [Vec<u8>; 2]) -> Result<Input> {
-    parse_named(files, ["첫 번째 파일", "두 번째 파일"])
+    parse_named(files, ["첫 번째 파일", "두 번째 파일"], None)
 }
 
-pub(crate) fn parse_named(files: [Vec<u8>; 2], names: [&str; 2]) -> Result<Input> {
+pub(crate) fn parse_named(
+    files: [Vec<u8>; 2],
+    names: [&str; 2],
+    direct: Option<&crate::DirectReview>,
+) -> Result<Input> {
     let [first, second] = files;
     let first = raw_book(first, names[0])?;
     let second = raw_book(second, names[1])?;
@@ -808,28 +812,50 @@ pub(crate) fn parse_named(files: [Vec<u8>; 2], names: [&str; 2]) -> Result<Input
     };
     let ledger_layout: Vec<_> = ledger.iter().map(|s| SheetLayout::new(s, FileRole::Ledger)).collect();
     let opening_layout: Vec<_> = openings.iter().map(|s| SheetLayout::new(s, FileRole::Openings)).collect();
-    let declared =
-        consistent_field(&ledger, &ledger_layout, |l| l.data, period_field, |(a, b)| format!("{a} ~ {b}"), "조회기간")?;
-    let has_openings = opening_layout.iter().any(|l| l.data);
-    let year = consistent_field(
-        &openings,
-        &opening_layout,
-        |l| l.data || (!has_openings && l.table),
-        year_field,
-        |y| format!("{y}년"),
-        "이월 연도",
-    )?
-    .or_else(|| declared.map(|(start, _)| start.year()))
-    .context("초기이월과 원장에서 검토 연도를 읽을 수 없습니다.")?;
-    if let Some((start, _)) = declared {
-        ensure!(start.year() == year, "초기이월 연도({year}년)와 계정별 원장 연도({}년)가 다릅니다.", start.year());
-    }
+    let (declared, year) = if let Some(request) = direct {
+        (Some((request.start, request.end)), request.start.year())
+    } else {
+        let declared = consistent_field(
+            &ledger,
+            &ledger_layout,
+            |l| l.data,
+            period_field,
+            |(a, b)| format!("{a} ~ {b}"),
+            "조회기간",
+        )?;
+        let has_openings = opening_layout.iter().any(|l| l.data);
+        let year = consistent_field(
+            &openings,
+            &opening_layout,
+            |l| l.data || (!has_openings && l.table),
+            year_field,
+            |y| format!("{y}년"),
+            "이월 연도",
+        )?
+        .or_else(|| declared.map(|(start, _)| start.year()))
+        .context("초기이월과 원장에서 검토 연도를 읽을 수 없습니다.")?;
+        if let Some((start, _)) = declared {
+            ensure!(start.year() == year, "초기이월 연도({year}년)와 계정별 원장 연도({}년)가 다릅니다.", start.year());
+        }
+        (declared, year)
+    };
     let mut ownership = CompanyCheck::default();
     let mut magnitude = 0;
     let opening_accounts = opening_balance(&openings, &opening_layout, &mut magnitude, &mut ownership, opening_file)?;
     let sections = scan_sections(&ledger, year, &ledger_layout, &mut magnitude, &mut ownership, ledger_file)?;
     let (company_name, _) = ownership.owner.context("데이터 탭에서 회사명을 찾을 수 없습니다.")?;
-    let period = closing_period(declared, year, &sections)?;
+    let period = if let Some(request) = direct {
+        ensure!(compact(&company_name) == compact(&request.company), "선택한 업체와 받은 원장의 회사명이 다릅니다.");
+        let (start, end) = (request.start, request.end);
+        ensure!(start <= end && (end - start).num_days() < 366, "위하고 회계기간을 확인하세요.");
+        let latest = sections.iter().flat_map(|s| &s.transactions).map(|post| post.transaction.date).max();
+        ensure!(latest.is_none_or(|day| day <= end), "기수 종료일 이후 거래가 있습니다.");
+        let basis = request.cutoff.or(latest).unwrap_or(end);
+        ensure!((start..=end).contains(&basis), "마감월이 회계기간을 벗어났습니다.");
+        Period { start, end: Period::through_month_of(basis)?.end.min(end) }
+    } else {
+        closing_period(declared, year, &sections)?
+    };
     let reading = read_ledger(&ledger, sections, &period, opening_accounts)?;
     let mut coverage = Vec::new();
     match declared {
@@ -946,6 +972,33 @@ mod tests {
         sheet.write_row(1, 0, ["코드", "거래처명", "코드", "계정과목", "금액"])?;
         let error = parse([ledger, openings.save_to_buffer()?]).err().unwrap();
         assert_eq!(error.to_string(), "초기이월 연도(2025년)와 계정별 원장 연도(2026년)가 다릅니다.");
+        Ok(())
+    }
+
+    #[test]
+    fn direct_uses_request_even_when_example_and_headers_show_other_dates() -> Result<()> {
+        let mut book = Workbook::new();
+        book.add_worksheet().set_name("안내")?.write_string(0, 0, "1999.01.01 ~ 1999.01.31")?;
+        let sheet = book.add_worksheet();
+        sheet.write_string(0, 0, "2026.01.01 ~ 2026.11.30")?;
+        sheet.write_string(1, 0, "회사명 : 가상상사")?;
+        sheet.write_string(1, 6, "계정과목 : [112] 미수금")?;
+        sheet.write_row(2, 0, ["날짜", "적요", "코드", "거래처", "차변", "대변", "잔액"])?;
+        sheet.write_row(3, 0, ["2027-02-01", "판매", "000001", "가상거래처", "700", "", "700"])?;
+        let mut opening = Workbook::new();
+        let sheet = opening.add_worksheet();
+        sheet.write_row(0, 0, ["회사명 : 가상상사", "년도 : 1998년"])?;
+        sheet.write_row(1, 0, ["코드", "거래처명", "코드", "계정과목", "금액"])?;
+        let request = crate::DirectReview {
+            company: "가상상사".into(),
+            start: "2026-10-01".parse()?,
+            end: "2027-09-30".parse()?,
+            cutoff: None,
+        };
+        let input = parse_named([book.save_to_buffer()?, opening.save_to_buffer()?], ["원장", "이월"], Some(&request))?;
+        assert_eq!(input.period.start, request.start);
+        assert_eq!(input.period.end.to_string(), "2027-02-28");
+        assert_eq!(*input.account_balances.values().next().unwrap(), 700);
         Ok(())
     }
 

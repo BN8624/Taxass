@@ -94,6 +94,7 @@ impl VatTab {
             }
             let r = match e {
                 Event::Site { company, year, tab_id } => self.site(company, year, tab_id),
+                Event::LedgerAccounts(_) => continue,
                 Event::Started => {
                     self.fetch.started = true;
                     self.fetch.status = "받는 중".into();

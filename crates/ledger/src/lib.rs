@@ -26,10 +26,18 @@ pub const TOO_LARGE_HINT: &str =
 
 /// 넣은 두 파일(순서 상관없음)을 대조한다. 파일 종류는 열을 읽어 구분한다.
 pub fn review_files(files: Vec<Vec<u8>>) -> Result<Report> {
-    review_named(files, ["첫 번째 파일", "두 번째 파일"])
+    review_named(files, ["첫 번째 파일", "두 번째 파일"], None)
 }
 
-fn review_named(files: Vec<Vec<u8>>, names: [&str; 2]) -> Result<Report> {
+#[derive(Clone)]
+pub struct DirectReview {
+    pub company: String,
+    pub start: chrono::NaiveDate,
+    pub end: chrono::NaiveDate,
+    pub cutoff: Option<chrono::NaiveDate>,
+}
+
+fn review_named(files: Vec<Vec<u8>>, names: [&str; 2], direct: Option<&DirectReview>) -> Result<Report> {
     ensure!(files.len() <= 2, "엑셀 파일 두 개를 넣으세요.");
     for bytes in &files {
         ensure!(
@@ -39,11 +47,19 @@ fn review_named(files: Vec<Vec<u8>>, names: [&str; 2]) -> Result<Report> {
     }
     let files: [Vec<u8>; 2] =
         files.try_into().map_err(|_| anyhow::anyhow!("거래처별 초기이월과 계정별 원장을 넣으세요."))?;
-    import::parse_named(files, names).map(Report::from)
+    import::parse_named(files, names, direct).map(Report::from)
 }
 
 /// 디스크의 두 파일을 읽어 대조한다. 용량은 읽기 전에 본다.
 pub fn review_paths(paths: &[impl AsRef<Path>]) -> Result<Report> {
+    read_paths(paths, None)
+}
+
+pub fn review_direct_paths(paths: &[impl AsRef<Path>], request: &DirectReview) -> Result<Report> {
+    read_paths(paths, Some(request))
+}
+
+fn read_paths(paths: &[impl AsRef<Path>], direct: Option<&DirectReview>) -> Result<Report> {
     ensure!(paths.len() <= 2, "엑셀 파일 두 개를 넣으세요.");
     ensure!(paths.len() == 2, "거래처별 초기이월과 계정별 원장을 넣으세요.");
     let mut files = Vec::with_capacity(2);
@@ -59,7 +75,7 @@ pub fn review_paths(paths: &[impl AsRef<Path>]) -> Result<Report> {
         names.push(name);
         files.push(bytes);
     }
-    let mut report = review_named(files, [&names[0], &names[1]])?;
+    let mut report = review_named(files, [&names[0], &names[1]], direct)?;
     report.sources = sources;
     Ok(report)
 }

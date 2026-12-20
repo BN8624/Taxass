@@ -30,8 +30,10 @@ async function browser(manual = false, start = scoped) {
       async sendMessage(id, m) {
         if (m.type === "runScoped" && !manual) { runs.push(m); return { started: true }; }
         let reply;
-        receive.emit(m, {}, (r) => { reply = r; });
-        if (m.type === "probe" || m.type === "probeVat") nonce = reply?.nonce;
+        reply = await new Promise((resolve) => {
+          if (receive.emit(m, {}, resolve) !== true) resolve();
+        });
+        if (m.type.startsWith("probe")) nonce = reply?.nonce;
         if (m.type === "runScoped" && reply?.started) runs.push(m);
         return reply;
       },
@@ -821,4 +823,162 @@ test("9월말 법인은 기수 시작 연도 1월 1일부터 기수 끝까지 �
   for (const c of s.calls) assert.deepEqual(["gisu", "ym_insa"].map((k) => c.form.get(k)), ["16", "2024"]);
   const f = s.calls[1].form;
   assert.deepEqual(["from_slip_date", "dm_fndbegin", "dm_fndend"].map((k) => f.get(k)), ["20260101", "20260101", "20270930"]);
+});
+
+const ACCOUNT_LIST = "/smarta/sabm0109/bsflist_01/";
+const ALL_ACCOUNTS = "/smarta/sabk0107/acctit_list/";
+const ACCOUNT_PRINT = "/smarta/sabk0107/print/";
+const OPENING_PRINT = "/smarta/sabm0109/print_01/";
+const ACCOUNTS = [
+  { cd_acctit: "10800", nm_acctit: "외상매출금", mn_amt: 5000, cd_bjoh: "1" },
+  { cd_acctit: "25300", nm_acctit: "미지급금", mn_amt: "3000", cd_bjoh: "2" },
+  { cd_acctit: "11200", nm_acctit: "미수금", mn_amt: 50, cd_bjoh: "1" },
+];
+const PICK = { ...VAT_RUN, type: "runLedger", gisu: 45, codes: ["10800", "25300"] };
+function ledgerServer(b, from, to, change = () => {}) {
+  const entry = (i, date, remark, debit, credit, balance) => ({
+    ...ACCOUNTS[i], da_date_all: date, da_date: date && date.slice(4, 6) + "-" + date.slice(6),
+    nm_remark: remark, mn_bungae_cha: debit, mn_bungae_dae: credit, mn_balance: balance,
+    cd_trade: date ? "000007" : "", nm_trade: date ? "가상&상회" : "",
+  });
+  const data = {
+    [ACCOUNT_LIST]: ACCOUNTS.slice(0, 2),
+    [ALL_ACCOUNTS]: ACCOUNTS.map(({cd_acctit, nm_acctit}) => ({cd_acctit: cd_acctit.slice(0, 3), nm_acctit})),
+    [ACCOUNT_PRINT]: {
+      parameter: { "@@CO_NM": "가상상사", "@@DA_DATE": "1999.01.01 ~ 1999.01.31" },
+      tables: { DataTable: [
+        entry(0, "", "전기이월", 5000, 0, 5000),
+        entry(0, from, "매출", 700, 0, 5700),
+        entry(0, "", "[ 월 계 ]", 700, 0, 5700),
+        entry(0, to, "입금", 0, 200, 5500),
+        entry(0, "", "[누계]", 700, 200, 5500),
+        entry(1, "", "전기이월", 0, 3000, 3000),
+        entry(1, to, "구입", 0, 400, 3400),
+      ] },
+    },
+    [OPENING_PRINT]: {
+      parameter: { "@@NM_COMP": "가상상사", "@@YYYY": from.slice(0, 4), ty_aum: 1 },
+      tables: { aaa: ACCOUNTS.slice(0, 2).map((a) => ({ ...a, cd_refer: "000007", nm_trade: "가상&상회", mn_bsftype: a.mn_amt })) },
+    },
+  };
+  change(data);
+  const s = vatServer(b, ({ u }) => data[u.pathname] ?? 404);
+  b.env.location.hash = b.env.location.hash.replace("2026010120261231", from + to);
+  return s;
+}
+async function ledgerProbe(b, changes = {}) {
+  await b.send({ type: "probeLedger", id: 1, company: "가상상사", gisu: 45, ...changes });
+  for (let i = 0; i < 200 && b.sent.at(-1)?.id !== 1; i++) await new Promise((r) => setTimeout(r, 2));
+  return b.sent.at(-1);
+}
+
+for (const [from, to] of [["20260101", "20261231"], ["20261001", "20270930"]]) {
+  test("거래처원장: 두 계정의 기수 전체를 조회 전용으로 한 번씩 받는다 " + from, async () => {
+    const b = await vatBrowser();
+    const s = ledgerServer(b, from, to);
+    const found = await ledgerProbe(b);
+    assert.equal(found.type, "ledgerAccounts");
+    assert.deepEqual([found.from, found.to, found.company], [from, to, "가상상사"]);
+    assert.deepEqual(Array.from(found.accounts, (a) => a.code), ["10800", "25300", "11200"]);
+    assert.deepEqual(Array.from(found.accounts, (a) => a.amount), [5000, 3000, 0]);
+    assert.equal(found.gisu, 45);
+    assert.equal(s.calls.length, 2);
+    assert.equal((await b.send(PICK)).type, "started");
+    const done = await settled(b);
+    assert.equal(done.type, "done");
+    assert.equal(done.files.length, 2);
+    assert.deepEqual(s.calls.map(c => [c.u.pathname, c.init.method]), [[ACCOUNT_LIST, "GET"], [ALL_ACCOUNTS, "GET"], [ACCOUNT_PRINT, "POST"], [OPENING_PRINT, "POST"]]);
+    for (const { form, init } of s.calls) {
+      assert.equal(form.get("gisu"), "45");
+      assert.equal(form.get("cno"), "7000001");
+      assert.ok(init.headers["wehago-sign"]);
+      if (init.method === "POST") assert.equal(form.get("cd_acctits"), "10800,25300");
+    }
+    const [, , ledger, opening] = s.calls;
+    for (const [k, v] of Object.entries({ start_slip_date: from, end_slip_date: to, from_search_date: from, to_search_date: to,
+      gb_code: "0", gb_semok: "0", gubn_balance: "0", balance_color: "0", require_return: "1", sort: "1",
+      mn_gubun: "0", mn_start: "0", mn_end: "9999999999999999" })) assert.equal(ledger.form.get(k), v, k);
+    assert.equal(ledger.form.get("cd_details"), "");
+    assert.equal(ledger.form.get("gubn_mon"), "1");
+    assert.equal(ledger.form.get("gubn_total"), "1");
+    for (const [k, v] of Object.entries({ sDate: from, eDate: to, p_vat_sDate: from, p_vat_eDate: to, ty_year: "0", gubun: "1" }))
+      assert.equal(opening.form.get(k), v, k);
+    const [a, o] = await Promise.all(s.saved.map(async (name) => Buffer.from(await s.bytes[name].arrayBuffer())));
+    assert.match(sheetXml(a), /계정과목.*108.*매출.*입금.*계정과목.*253.*구입/);
+    assert.match(sheetXml(a), /가상&amp;상회/);
+    assert.doesNotMatch(sheetXml(a), /1999/);
+    assert.match(sheetXml(a), /조회기간 : 2026-\d\d-01 ~ 202[67]-\d\d-\d\d/);
+    assert.match(sheetXml(o), /000007.*10800.*5000.*25300.*3000/);
+    if (from === "20261001") assert.match(sheetXml(a), /2027-09-30/);
+    const suffix = from === "20260101" ? "" : "-9월말";
+    assert.ok(a.equals(readFileSync(join(__dirname, "direct", `가상상사-계정별원장${suffix}.xlsx`))));
+    assert.ok(o.equals(readFileSync(join(__dirname, "direct", "가상상사-초기이월.xlsx"))));
+  });
+}
+
+test("거래처원장: 미확인 계정·중복 선택·기수 변경·다른 작업의 확인으로 인쇄하지 않는다", async () => {
+  for (const codes of [[], ["108"], ["99900"], ["10800", "10800"], PICK.codes]) {
+    const b = await vatBrowser();
+    const s = ledgerServer(b, "20260101", "20261231");
+    await ledgerProbe(b);
+    if (codes === PICK.codes) b.env.location.hash += "&changed=1";
+    assert.equal((await b.send({ ...PICK, codes })).type, "refused");
+    assert.equal(s.calls.length, 2);
+  }
+  const b = await vatBrowser();
+  const s = ledgerServer(b, "20260101", "20261231");
+  await b.send({ type: "probeVat", id: 1 });
+  assert.equal((await b.send(PICK)).type, "refused");
+  await ledgerProbe(b);
+  assert.equal((await b.send(VAT_RUN)).type, "refused");
+  assert.equal(s.calls.length, 2);
+});
+
+test("거래처원장: 누락·다른 업체·잘못된 금액·서버 실패면 파일 쌍을 넘기지 않는다", async () => {
+  for (const change of [
+    d => d[ACCOUNT_PRINT].tables.DataTable.splice(-2),
+    d => d[OPENING_PRINT].tables.aaa = [],
+    d => d[OPENING_PRINT].parameter["@@NM_COMP"] = "다른가상상사",
+    d => d[ACCOUNT_PRINT].tables.DataTable[1].mn_bungae_cha = 1.25,
+    d => d[OPENING_PRINT] = 503,
+  ]) {
+    const b = await vatBrowser();
+    const s = ledgerServer(b, "20260101", "20261231", change);
+    await ledgerProbe(b);
+    await b.send(PICK);
+    const done = await settled(b);
+    assert.ok(done.type === "failed" || (done.type === "done" && done.todo.length));
+    assert.equal(s.saved.length, 0);
+    assert.ok(s.calls.length <= 4);
+  }
+});
+
+test("거래처원장: Taxass에서 정한 업체와 기수가 다르면 목록도 조회하지 않는다", async () => {
+  for (const changed of [{ company: "가상다른업체" }, { gisu: 46 }]) {
+    const b = await vatBrowser();
+    const s = ledgerServer(b, "20260101", "20261231");
+    assert.equal((await ledgerProbe(b, changed)).type, "refused");
+    assert.equal(s.calls.length, 0);
+  }
+  const b = await vatBrowser();
+  const s = ledgerServer(b, "20260101", "20261231");
+  await ledgerProbe(b);
+  assert.equal((await b.send({ ...PICK, gisu: 44 })).type, "refused");
+  assert.equal(s.calls.length, 2);
+});
+
+test("거래처원장: 기중에 생긴 계정만 고르면 거래처별 이월이 비어도 된다", async () => {
+  const b = await vatBrowser();
+  const s = ledgerServer(b, "20261001", "20270930", d => {
+    d[ACCOUNT_LIST] = [];
+    d[ACCOUNT_PRINT].tables.DataTable = [{...d[ACCOUNT_PRINT].tables.DataTable[1], ...ACCOUNTS[2], mn_balance: 700, nm_remark: "[월계]"}];
+    d[OPENING_PRINT].tables.aaa = [];
+  });
+  const found = await ledgerProbe(b);
+  assert.equal(found.accounts.every(a => a.amount === 0), true);
+  await b.send({ ...PICK, codes: ["11200"] });
+  assert.equal((await settled(b)).files.length, 2);
+  assert.equal(s.calls[2].form.get("cd_acctits"), "11200");
+  assert.equal(s.calls[3].form.get("cd_acctits"), "11200");
+  assert.match(sheetXml(Buffer.from(await s.bytes[s.saved[0]].arrayBuffer())), /2026-10-01.*\[월계\].*000007.*700/);
 });

@@ -18,7 +18,7 @@ const MAIN_TITLE = /^메인화면\((\d{4})\)\s*-\s*(.+)$/;
 // 부가세 매입매출장은 화면을 옮기지 않고 서버에서만 받으므로 회계 메인화면('메인화면(24기) - 업체')도 받는다.
 // 이때 연도는 제목이 아니라 내용 스크립트가 주소의 기수 기간에서 읽어 알려 준다.
 const VAT_TITLE = /^메인화면\((?:\d{4}|\d+기)\)\s*-\s*(.+)$/;
-const REQUESTS = ["probe", "runScoped", "probeVat", "runVat"];
+const REQUESTS = ["probe", "runScoped", "probeVat", "runVat", "probeLedger", "runLedger"];
 const KINDS = ["monthly", "exits", "daily", "business", "other", "retirement"];
 
 function browserName() {
@@ -143,12 +143,13 @@ function validScope({ kinds, months }) {
 }
 
 async function prepare(msg, previous) {
-  const vat = msg.type === "probeVat" || msg.type === "runVat";
+  const ledger = msg.type === "probeLedger" || msg.type === "runLedger";
+  const vat = ledger || msg.type === "probeVat" || msg.type === "runVat";
   if (msg.type === "runScoped") {
     if (!sameSite(previous, msg) || previous.vat) throw Error(SITE_CHANGED);
     if (!validScope(msg)) throw Error("받을 자료와 급여 귀속월을 다시 선택해 주세요.");
   }
-  if (msg.type === "runVat" && (!sameSite(previous, msg) || !previous.vat)) throw Error(SITE_CHANGED);
+  if (vat && msg.type.startsWith("run") && (!sameSite(previous, msg) || !previous.vat || previous.ledger !== ledger)) throw Error(SITE_CHANGED);
   const tabs = await chrome.tabs.query({ url: SITE });
   const mains = tabs.filter((t) => (t.title || "").startsWith("메인화면"));
   if (!mains.length) {
@@ -161,17 +162,19 @@ async function prepare(msg, previous) {
   const site = vat ? vatIdentity(tab.id, tab.title) : identity(tab.id, tab.title);
   if (!site || tab.status === "loading") throw Error("위하고 업체와 연도가 표시되면 다시 확인해 주세요.");
   if (pending !== msg) return;
-  if (msg.type === "probe" || msg.type === "probeVat") {
+  if (msg.type.startsWith("probe")) {
     await ensureContent(tab.id);
     if (pending !== msg) return;
-    const answer = await chrome.tabs.sendMessage(tab.id, { type: msg.type });
+    const answer = await chrome.tabs.sendMessage(tab.id, ledger ? msg : { type: msg.type });
     if (pending !== msg) return;
+    if (answer?.error) throw Error(answer.error);
     if (!answer?.nonce || answer.company !== site.company || (!vat && answer.year !== site.year) ||
         !Number.isInteger(answer.year)) {
       throw Error(SITE_CHANGED);
     }
     const found = { ...site, year: answer.year };
-    prepared = { ...found, nonce: answer.nonce, id: msg.id, vat };
+    prepared = { ...found, nonce: answer.nonce, id: msg.id, vat, ledger };
+    if (ledger) return { type: "ledgerAccounts", ...found, gisu: answer.gisu, from: answer.from, to: answer.to, accounts: answer.accounts };
     return { type: "site", ...found };
   }
 
@@ -179,7 +182,7 @@ async function prepare(msg, previous) {
   // 확인 단계에서는 탭 활성화도 하지 않는다. 실제 요청 시에도 창은 앞으로 가져오지 않는다.
   await chrome.tabs.update(tab.id, { active: true });
   if (pending !== msg) return;
-  const current = { ...previous, id: msg.id, months: vat ? [] : msg.months, kinds: vat ? ["vat"] : msg.kinds, files: [], request: null };
+  const current = { ...previous, id: msg.id, months: vat ? [] : msg.months, kinds: vat ? [ledger ? "ledger" : "vat"] : msg.kinds, files: [], request: null };
   job = current;
   const reply = await chrome.tabs.sendMessage(tab.id, { ...msg, nonce: current.nonce });
   if (job !== current) return;
@@ -250,8 +253,12 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     }
     reply({ ok: true });
   } else if (msg.type === "status" || msg.type === "log") {
+    if (job.ledger && msg.type === "log" && msg.bad) job.error = msg.text;
     send({ id: job.id, type: msg.type, text: msg.text, bad: !!msg.bad });
   } else if (msg.type === "finished") {
+    if (job.ledger && (msg.todo?.length || job.files.length !== 2)) {
+      return failJob(job.error || "계정별 원장과 거래처별 초기이월을 모두 받지 못했습니다. 위하고 탭의 기록을 확인하세요.");
+    }
     const { id, files } = job;
     job = null;
     send({ id, type: "done", files, todo: msg.todo || [], empty: msg.empty || [], emptyKinds: msg.emptyKinds || [] });
@@ -278,6 +285,7 @@ function fromWehago(item) {
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   const request = job?.request;
   const original = (item.filename || "").split(/[\\/]/).pop();
+  if (job?.ledger && original !== request?.path.split("/").pop()) return suggest();
   if (!request || request.id !== undefined || Date.now() - request.at > 60000 ||
       !fromWehago(item) || !/\.xlsx$/i.test(original) || (request.suffix && !original.endsWith(request.suffix))) {
     suggest();

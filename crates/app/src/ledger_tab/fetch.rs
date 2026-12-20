@@ -1,0 +1,238 @@
+use super::{LedgerTab, primary, won};
+use crate::payroll_link::{self, Event, LedgerSite};
+use crate::style;
+use chrono::{Datelike, Months, NaiveDate};
+use eframe::egui;
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+pub(super) enum Fetch {
+    Loading(Instant),
+    Choose { site: LedgerSite, codes: BTreeSet<String>, cutoff: Option<NaiveDate> },
+    Receiving { since: Instant, status: String, request: ledger::DirectReview },
+}
+
+fn cutoff_ui(ui: &mut egui::Ui, site: &LedgerSite, cutoff: &mut Option<NaiveDate>) {
+    ui.horizontal(|ui| {
+        ui.label("대조 마감월(기준일)");
+        let auto = "자동 · 마지막 거래월";
+        egui::ComboBox::from_id_salt("ledger-cutoff")
+            .selected_text(cutoff.map_or_else(|| auto.to_owned(), |d| d.to_string()))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(cutoff, None, auto);
+                let mut month = site.from.with_day(1).unwrap();
+                while month <= site.to {
+                    let next = month.checked_add_months(Months::new(1)).unwrap();
+                    let day = next.pred_opt().unwrap().min(site.to);
+                    ui.selectable_value(cutoff, Some(day), day.to_string());
+                    month = next;
+                }
+            });
+    });
+    ui.small("기수 전체를 받고 기준일까지 대조합니다. 거래가 없으면 자동 기준일은 기수 종료일입니다.");
+}
+
+impl LedgerTab {
+    pub fn connect(&mut self) {
+        self.wehago.get_or_insert_with(payroll_link::shared);
+        self.companies = vat::SettingsStore::new(crate::paths::companies_file())
+            .load_all()
+            .map(|all| all.into_keys().collect())
+            .unwrap_or_default();
+    }
+
+    pub fn receiving(&self) -> bool {
+        self.fetch.is_some()
+    }
+
+    fn matches_site(&self, site: &LedgerSite) -> bool {
+        self.company.replace(char::is_whitespace, "") == site.company.replace(char::is_whitespace, "")
+            && self.gisu.trim().parse::<u32>() == Ok(site.gisu)
+    }
+
+    fn probe(&mut self) -> Result<(), String> {
+        let w = self.wehago.as_ref().ok_or("위하고 연결을 확인하세요.")?;
+        w.extension.as_ref().map_err(Clone::clone)?;
+        if let Some(e) = w.link.error().or_else(|| w.register_error.clone()) {
+            return Err(e);
+        }
+        let gisu = self.gisu.trim().parse().map_err(|_| "위하고 기수를 숫자로 입력하세요.")?;
+        w.link.probe_ledger(self.company.trim(), gisu)?;
+        self.fetch = Some(Fetch::Loading(Instant::now()));
+        Ok(())
+    }
+
+    pub(super) fn poll_fetch(&mut self, ctx: &egui::Context) {
+        let (since, limit) = match &self.fetch {
+            Some(Fetch::Loading(since)) => (*since, 75),
+            Some(Fetch::Receiving { since, .. }) => (*since, 160),
+            _ => return,
+        };
+        ctx.request_repaint_after(Duration::from_millis(200));
+        let Some(w) = &self.wehago else { return };
+        for event in w.link.take_events() {
+            match event {
+                Event::LedgerAccounts(site)
+                    if matches!(self.fetch, Some(Fetch::Loading(_))) && self.matches_site(&site) =>
+                {
+                    let codes = site.accounts.iter().filter(|a| a.amount != 0).map(|a| a.code.clone()).collect();
+                    self.fetch = Some(Fetch::Choose { site, codes, cutoff: None });
+                    return;
+                }
+                Event::Refused(e) | Event::Failed(e) => {
+                    self.error = e;
+                    self.fetch = None;
+                    return;
+                }
+                Event::Done { files, todo, .. } => {
+                    if let Some(Fetch::Receiving { request, .. }) = self.fetch.take()
+                        && files.len() == 2
+                        && todo.is_empty()
+                    {
+                        self.take_files(files);
+                        if self.error.is_empty() {
+                            self.direct = Some(request);
+                            self.start(ctx);
+                        }
+                    } else {
+                        self.error = "원장 두 파일을 모두 받지 못했습니다.".into();
+                    }
+                    return;
+                }
+                Event::Status(text) => {
+                    if let Some(Fetch::Receiving { status, .. }) = &mut self.fetch {
+                        *status = text;
+                    }
+                }
+                Event::Started | Event::Log { .. } => {}
+                _ => {
+                    self.fetch = None;
+                    self.error = "선택한 업체·기수와 위하고 응답이 다릅니다.".into();
+                    return;
+                }
+            }
+        }
+        if since.elapsed() > Duration::from_secs(limit) {
+            w.link.cancel();
+            self.fetch = None;
+            self.error = "위하고 응답 시간이 지났습니다. 업체 메인화면에서 다시 시도하세요.".into();
+        }
+    }
+
+    pub(super) fn fetch_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(fetch) = &self.fetch {
+            let status = match fetch {
+                Fetch::Loading(_) => "업체·기수 확인 및 계정 목록 조회 중",
+                Fetch::Receiving { status, .. } => status,
+                Fetch::Choose { .. } => return,
+            };
+            let mut stop = false;
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(status);
+                stop = ui.button("받기 멈춤").clicked();
+            });
+            if stop {
+                if let Some(w) = &self.wehago {
+                    w.link.stop();
+                }
+                self.fetch = None;
+            }
+            return;
+        }
+        ui.label("위하고 업체 메인화면을 열고 대조할 업체와 기수를 지정하세요.");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("업체");
+            if !self.companies.is_empty() {
+                egui::ComboBox::from_id_salt("ledger-company").selected_text("목록").width(70.).show_ui(ui, |ui| {
+                    for name in &self.companies {
+                        if ui.selectable_value(&mut self.company, name.clone(), name).changed() {
+                            self.gisu.clear();
+                        }
+                    }
+                });
+            }
+            ui.add(egui::TextEdit::singleline(&mut self.company).hint_text("업체명").desired_width(160.));
+            ui.label("제");
+            ui.add(egui::TextEdit::singleline(&mut self.gisu).desired_width(46.).hint_text("숫자"));
+            ui.label("기");
+            if ui.add_enabled(self.job.is_none(), primary("위하고에서 받기")).clicked() {
+                self.error.clear();
+                if let Err(e) = self.probe() {
+                    self.error = e;
+                }
+                ui.ctx().request_repaint();
+            }
+        });
+        ui.small("다음 화면에서 계정과 대조 마감월을 선택합니다.");
+    }
+
+    pub(super) fn accounts_ui(&mut self, ctx: &egui::Context) {
+        let Some(Fetch::Choose { site, codes, cutoff }) = &mut self.fetch else { return };
+        let mut cancel = false;
+        let mut run = false;
+        let modal = egui::Modal::new(egui::Id::unique("ledger-accounts")).show(ctx, |ui| {
+            ui.set_width(540.);
+            ui.heading(format!("{} · 제{}기", site.company, site.gisu));
+            ui.label(format!("전체 조회기간  {} ~ {}", site.from, site.to));
+            cutoff_ui(ui, site, cutoff);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.strong("계정과목 · 초기이월 잔액");
+                if ui.button("전체 선택").clicked() {
+                    codes.extend(site.accounts.iter().map(|a| a.code.clone()));
+                }
+                if ui.button("선택 해제").clicked() {
+                    codes.clear();
+                }
+            });
+            egui::ScrollArea::vertical().max_height(260.).show(ui, |ui| {
+                for a in &site.accounts {
+                    let mut selected = codes.contains(&a.code);
+                    ui.horizontal(|ui| {
+                        if ui.checkbox(&mut selected, format!("[{}] {}", a.code, a.name)).changed() {
+                            if selected {
+                                codes.insert(a.code.clone());
+                            } else {
+                                codes.remove(&a.code);
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(format!("{}원", won(a.amount)));
+                        });
+                    });
+                }
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.colored_label(style::ACCENT, format!("{}개 선택", codes.len()));
+                run = ui.add_enabled(!codes.is_empty(), primary("선택한 계정 받기")).clicked();
+                cancel = ui.button("취소").clicked();
+            });
+        });
+        if cancel || modal.should_close() {
+            self.fetch = None;
+        } else if run {
+            let Some(w) = &self.wehago else { return };
+            match w.link.run_ledger(site, codes) {
+                Ok(()) => {
+                    let request = ledger::DirectReview {
+                        company: site.company.clone(),
+                        start: site.from,
+                        end: site.to,
+                        cutoff: *cutoff,
+                    };
+                    self.fetch =
+                        Some(Fetch::Receiving {
+                            since: Instant::now(), status: "위하고 응답 대기 중".into(), request
+                        });
+                    ctx.request_repaint();
+                }
+                Err(e) => {
+                    self.fetch = None;
+                    self.error = e;
+                }
+            }
+        }
+    }
+}

@@ -108,6 +108,9 @@ impl Taxass {
     }
 
     fn go(&mut self, screen: Screen) {
+        if screen == Screen::Tool(Tool::Ledger) && self.screen != screen {
+            self.ledger.connect();
+        }
         if screen == Screen::Tool(Tool::Cpc) && self.screen != screen {
             // 부가세 집계에서 업체를 추가·삭제했을 수 있다.
             self.cpc.refresh_companies();
@@ -159,7 +162,7 @@ impl eframe::App for Taxass {
             Screen::Tool(tool) => tool,
         };
         // 건별산출이 처리 중이면 다른 화면으로 옮기지 못한다.
-        let locked = self.cpc.is_busy();
+        let locked = self.cpc.is_busy() || self.ledger.receiving();
         let mut next = shell::sidebar(ui, tool, locked, &version);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(style::APP_BG).inner_margin(egui::Margin {
