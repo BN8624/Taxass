@@ -831,3 +831,25 @@ fn without_any_payroll_the_year_comes_from_the_downloaded_name() {
     let err = payroll::Ledger::build_with_no_pay(&[unnamed], &all).unwrap_err();
     assert!(err.contains("연도를 알 수 없습니다"), "{err}");
 }
+
+/// 확장이 위하고 서버 자료로 만든 급여대장(`tests/direct`, 바이트는 extension.test.cjs가 고정)이
+/// 위하고에서 내려받은 같은 달 급여대장과 똑같이 집계되는지 본다.
+#[test]
+fn direct_payroll_sheet_from_wehago_server_builds_the_same_ledger() {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/direct/가상상사-202412.xlsx");
+    let direct = payroll::Sheet::read(&file).unwrap();
+    assert_eq!(
+        (direct.kind, direct.payroll_year, direct.month, direct.employer.as_str()),
+        (payroll::MONTHLY, 2024, 12, "가상상사")
+    );
+    let original: Vec<_> = inputs(&fixtures().join("full")).iter().map(|p| payroll::Sheet::read(p).unwrap()).collect();
+    let swapped: Vec<_> = original
+        .iter()
+        .map(|s| if s.kind == payroll::MONTHLY && s.month == 12 { direct.clone() } else { s.clone() })
+        .collect();
+    assert_eq!(swapped.iter().filter(|s| s.path == direct.path).count(), 1);
+    let expected = payroll::workbook_bytes(&payroll::Ledger::build(&original).unwrap()).unwrap();
+    let actual = payroll::workbook_bytes(&payroll::Ledger::build(&swapped).unwrap()).unwrap();
+    let diffs = support::compare(&expected, &actual);
+    assert!(diffs.is_empty(), "서버 자료로 만든 급여대장의 집계가 다름\n{}", diffs.join("\n"));
+}

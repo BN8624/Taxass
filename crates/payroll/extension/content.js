@@ -110,8 +110,15 @@
       .map((e) => flat(e.textContent));
   // 위하고 서버 요청 수. 브라우저의 요청 기록은 250개에서 차므로 기록 대신 관찰자로 센다.
   let apiSeen = 0;
+  // 서버에서 바로 받을 때 업체 키를 읽으려고 최근 요청 주소도 남긴다(브라우저 기록이 차도 새 요청은 여기 남는다).
+  const apiUrls = [];
   new PerformanceObserver((list) => {
-    for (const e of list.getEntries()) if (e.name.includes("api.wehago.com/smarta")) apiSeen++;
+    for (const e of list.getEntries()) {
+      if (!e.name.includes("api.wehago.com/smarta")) continue;
+      apiSeen++;
+      apiUrls.push(e.name);
+      if (apiUrls.length > 50) apiUrls.shift();
+    }
   }).observe({ type: "resource" });
   const apiCount = () => apiSeen;
   // 위하고 서버 요청이 ms 동안 더 끝나지 않을 때까지 기다린다.
@@ -558,9 +565,257 @@
     }
   }
 
+  // ---------- 위하고 서버에서 바로 받기(화면을 누르지 않음) ----------
+  // 위하고 화면이 쓰는 조회 요청을 같은 서명으로 보낸다(2026-12-20 실제 요청과 위하고 스크립트에서 확인).
+  // 키 = Base64(SHA256(wehago_s 쿠키 + 초 단위 시각)), wehago-sign = Base64(HMAC-SHA256(키, 경로+쿼리+시각+거래번호)).
+  // POST는 쿼리가 없어 경로만 서명에 들어간다. 이 길이 막히면 ApiError로 알리고 화면 방식으로 돌아간다.
+  class ApiError extends Error {}
+  const API = "https://api.wehago.com";
+  const PAY = "/smarta/swsa0101/";
+  const utf8 = new TextEncoder();
+  function cookie(name) {
+    const hit = String(document.cookie || "").split("; ").find((c) => c.startsWith(name + "="));
+    if (!hit) return "";
+    try {
+      return decodeURIComponent(hit.slice(name.length + 1));
+    } catch {
+      return hit.slice(name.length + 1);
+    }
+  }
+  const base64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+  // 업체·기수는 시작할 때 이 탭에서 한 번 읽어 고정한다: 업체 메인화면 주소의 cNum·taxNum·taxAccounts와,
+  // 이 탭의 위하고 화면이 같은 업체·기수로 보낸 조회 주소의 ccode·user_id.
+  // 쿠키의 선택 업체(cell_company_no·h_selected_company_code)는 다른 탭에서 업체를 바꾸면 따라 바뀌므로 쓰지 않는다
+  // (2026-12-20 실제로 WEHAGO T 메인 탭 때문에 세무사무소 자신으로 바뀌어 있었다).
+  function companyKeys(year) {
+    const hash = new URLSearchParams(location.hash.split("?")[1] || "");
+    const [cno, tax, gisu] = ["cNum", "taxNum", "taxAccounts"].map((k) => hash.get(k) || "");
+    const past = typeof performance === "undefined" ? [] : performance.getEntriesByType("resource").map((e) => e.name);
+    const seen = [...past, ...apiUrls]
+      .filter((u) => u.startsWith(API + "/smarta/"))
+      .map((u) => new URL(u).searchParams)
+      .filter((p) => p.get("cno") === cno && p.get("cno_taxnum") === tax && p.get("gisu") === gisu && p.get("ym_insa") === String(year))
+      .filter((p) => p.get("ccode") && p.get("user_id"))
+      .at(-1);
+    if (!cno || !tax || !gisu || !seen) throw new ApiError("이 탭의 업체 정보를 읽지 못했습니다");
+    return {
+      cno,
+      ccode: seen.get("ccode"),
+      user_id: seen.get("user_id"),
+      gisu,
+      ym_insa: String(year),
+      cno_taxnum: tax,
+      oldview: "0",
+      locale: "ko",
+      menu_type: "0",
+    };
+  }
+  // 연결 오류·5xx는 서명을 새로 만들어 세 번까지 보낸다(2026-12-20 실제 실행에서 한 번 연결 오류가 났다가 다시 하면 됐다).
+  async function wehago(keys, path, params, post = false) {
+    for (let attempt = 1; ; attempt++) {
+      front();
+      const ws = cookie("wehago_s");
+      const token = cookie("AUTH_A_TOKEN");
+      if (!ws || !token) throw new ApiError("위하고 로그인 정보를 읽지 못했습니다");
+      const ts = String(Math.floor(Date.now() / 1000));
+      const tid = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+      const form = new URLSearchParams({ ...params, timestamp: ts, ...keys, wehago_s: ws }).toString();
+      const url = new URL(API + path);
+      if (!post) url.search = form;
+      const key = base64(await crypto.subtle.digest("SHA-256", utf8.encode(ws + ts)));
+      const hmac = await crypto.subtle.importKey("raw", utf8.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      const sign = base64(await crypto.subtle.sign("HMAC", hmac, utf8.encode(url.pathname + url.search + ts + tid)));
+      let res = null;
+      try {
+        res = await fetch(url, {
+          method: post ? "POST" : "GET",
+          credentials: "include",
+          body: post ? form : undefined,
+          signal: AbortSignal.timeout(30000),
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            Authorization: "Bearer " + token,
+            "client-id": "smarta",
+            "transaction-id": tid,
+            "wehago-sign": sign,
+            timestamp: ts,
+            cno: keys.cno,
+          },
+        });
+      } catch {
+        res = null;
+      }
+      front();
+      if (res && res.status < 500) {
+        if (!res.ok) throw new ApiError(`위하고 서버가 받지 않았습니다(${res.status} ${path})`);
+        try {
+          return await res.json();
+        } catch {
+          throw new ApiError(`위하고 서버 답을 읽지 못했습니다(${path})`);
+        }
+      }
+      if (attempt === 3) {
+        throw new ApiError(res ? `위하고 서버가 받지 않았습니다(${res.status} ${path})` : `위하고 서버에 닿지 못했습니다(${path})`);
+      }
+      await sleep(1000 * attempt);
+    }
+  }
+
+  // 위하고가 Ctrl+G로 만드는 급여대장 엑셀과 같은 칸 배치(2026-12-20 받은 파일과 대조):
+  // 1행 기본 머리글(type 0)·'수당'·'공제'·차인지급액(type 3), 2행 수당(type 1)·공제(type 2) 항목, 사원 행, 맨 아래 '합계'.
+  function payrollGrid(head, rows) {
+    const cols = [...head].sort((a, b) => Number(a.type) - Number(b.type) || Number(a.keys) - Number(b.keys));
+    const kind = (h) => String(h.type);
+    const named = (code) => cols.some((h) => h.code === code);
+    if (!cols.length || kind(cols[0]) !== "0" || !named("001") || !named("997") || !named("999")) {
+      throw new ApiError("급여대장 머리글이 예전과 다릅니다");
+    }
+    const top = cols.map((h, i) =>
+      kind(h) === "0" || kind(h) === "3" ? h.nm_code : i && kind(cols[i - 1]) === kind(h) ? "" : kind(h) === "1" ? "수당" : "공제");
+    const sub = cols.map((h) => (kind(h) === "1" || kind(h) === "2" ? h.nm_code : ""));
+    const money = (v) => {
+      const n = v == null || v === "" ? 0 : Number(v);
+      if (!Number.isInteger(n)) throw new ApiError("급여대장 금액이 원 단위 숫자가 아닙니다");
+      return n;
+    };
+    const body = rows.map((r) => cols.map((h) => (kind(h) === "0" ? String(r[h.code] ?? "") : money(r[h.code]))));
+    const total = cols.map((h, i) => (kind(h) === "0" ? (i ? "" : "합계") : body.reduce((s, r) => s + r[i], 0)));
+    return [top, sub, ...body, total];
+  }
+
+  // 글자는 inlineStr, 금액은 숫자 칸으로 쓴 최소 xlsx(압축 없이 저장). 같은 표면 늘 같은 바이트가 나온다.
+  const CRC = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc32 = (b) => {
+    let c = 0xffffffff;
+    for (const x of b) c = CRC[(c ^ x) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  function zip(files) {
+    const parts = [];
+    const dir = [];
+    let at = 0;
+    const le = (n, size) => Array.from({ length: size }, (_, i) => (n >>> (8 * i)) & 0xff);
+    for (const [name, text] of files) {
+      const n = utf8.encode(name);
+      const data = utf8.encode(text);
+      const crc = crc32(data);
+      const common = [...le(20, 2), ...le(0x0800, 2), ...le(0, 2), ...le(0, 2), ...le(0x21, 2), ...le(crc, 4), ...le(data.length, 4), ...le(data.length, 4), ...le(n.length, 2), ...le(0, 2)];
+      const local = Uint8Array.from([...le(0x04034b50, 4), ...common]);
+      dir.push(Uint8Array.from([...le(0x02014b50, 4), ...le(20, 2), ...common, ...le(0, 2), ...le(0, 2), ...le(0, 2), ...le(0, 4), ...le(at, 4)]), n);
+      parts.push(local, n, data);
+      at += local.length + n.length + data.length;
+    }
+    const size = dir.reduce((s, d) => s + d.length, 0);
+    const end = Uint8Array.from([...le(0x06054b50, 4), ...le(0, 4), ...le(files.length, 2), ...le(files.length, 2), ...le(size, 4), ...le(at, 4), ...le(0, 2)]);
+    const out = new Uint8Array(at + size + end.length);
+    let p = 0;
+    for (const x of [...parts, ...dir, end]) {
+      out.set(x, p);
+      p += x.length;
+    }
+    return out;
+  }
+  const xmlText = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const column = (i) => (i < 26 ? "" : column(Math.floor(i / 26) - 1)) + String.fromCharCode(65 + (i % 26));
+  function xlsx(grid) {
+    const head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+    const main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    const rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const rows = grid.map((cells, r) => `<row r="${r + 1}">` + cells.map((v, c) => {
+      const at = column(c) + (r + 1);
+      if (typeof v === "number") return `<c r="${at}"><v>${v}</v></c>`;
+      return v === "" ? "" : `<c r="${at}" t="inlineStr"><is><t>${xmlText(v)}</t></is></c>`;
+    }).join("") + "</row>").join("");
+    return zip([
+      ["[Content_Types].xml", `${head}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`],
+      ["_rels/.rels", `${head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+      ["xl/workbook.xml", `${head}<workbook xmlns="${main}" xmlns:r="${rel}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+      ["xl/_rels/workbook.xml.rels", `${head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`],
+      ["xl/worksheets/sheet1.xml", `${head}<worksheet xmlns="${main}"><sheetData>${rows}</sheetData></worksheet>`],
+    ]);
+  }
+  // 위하고가 엑셀을 내려받을 때처럼 이 사이트의 blob 주소로 받는다(배경 스크립트가 같은 방식으로 이름·폴더를 정한다).
+  async function saveFile(path, bytes, name, suffix) {
+    const href = URL.createObjectURL(new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+    try {
+      return await download(path, async () => {
+        const a = document.createElement("a");
+        a.href = href;
+        a.download = name;
+        a.click();
+      }, false, 30000, suffix);
+    } finally {
+      URL.revokeObjectURL(href);
+    }
+  }
+
+  // 그 달의 '2. 급여+상여' 지급 건을 서버에서 읽어 위하고와 같은 급여대장 엑셀로 저장한다.
+  // 지급 건이 없으면 자료 없음, 지급일이 여러 개면 화면에서 고르는 기준을 알 수 없어 확인 필요로 둔다.
+  async function monthlyDirect(ctx) {
+    const keys = companyKeys(ctx.year);
+    const got = [];
+    const none = [];
+    const check = [];
+    for (const m of ctx.months) {
+      const mm = String(m).padStart(2, "0");
+      const ym = ctx.year + mm;
+      ctx.status(`월별 급여대장 ${m}월`);
+      const pays = await wehago(keys, PAY + "func/pay_right/", { ym_rvrs: ym, fg_pay: "2" });
+      if (!Array.isArray(pays)) throw new ApiError("지급 건 목록을 읽지 못했습니다");
+      const dates = [...new Set(pays.map((p) => String(p.dt_pay ?? "")))];
+      if (!pays.length) {
+        none.push(m);
+        continue;
+      }
+      if (dates.length !== 1 || !/^\d{8}$/.test(dates[0])) {
+        check.push(m);
+        continue;
+      }
+      const pay = { ym_rvrs: ym, fg_pay: "2", dt_pay: dates[0] };
+      const people = await wehago(keys, PAY + "saempinfo/", { ...pay, recalcFlag: "false", cd_emp_type: "1", mode: "0", sort: "1" }, true);
+      const codes = Array.isArray(people) ? people.map((p) => p.cd_emp).filter(Boolean) : [];
+      if (!codes.length) {
+        check.push(m);
+        continue;
+      }
+      const ask = { ...pay, sort: "1", cd_emps: codes.join(",") };
+      const head = await wehago(keys, PAY + "excel/export_header/", ask, true);
+      const rows = await wehago(keys, PAY + "excel/export/", ask, true);
+      if (!Array.isArray(head) || !Array.isArray(rows)) throw new ApiError("급여대장 자료를 읽지 못했습니다");
+      if (rows.length !== codes.length) {
+        check.push(m);
+        continue;
+      }
+      const want = ym + ".xlsx";
+      const bytes = xlsx(payrollGrid(head, rows));
+      await saveFile(`${ctx.folder}/{name}`, bytes, `${ctx.company}-${want}`, want);
+      got.push(m);
+    }
+    ctx.empty = none;
+    return (
+      `서버에서 ${got.length}개월 받음` +
+      (none.length ? `, 자료 없음 ${none.join("·")}월` : "") +
+      (check.length ? `, 확인 필요 ${check.join("·")}월(지급일이 여러 개이거나 사원 목록이 비어 손으로 받아 주세요)` : "")
+    );
+  }
+  // 서버에서 바로 받다가 막히면(위하고가 요청 방식을 바꾼 경우 등) 이번 달부터가 아니라 처음부터 화면으로 받는다.
+  async function monthly(ctx) {
+    try {
+      return await monthlyDirect(ctx);
+    } catch (e) {
+      if (!(e instanceof ApiError) || stopped) throw e;
+      ctx.log(`서버에서 바로 받지 못해 화면으로 받습니다: ${e.message}`, true);
+      return monthlyScreen(ctx);
+    }
+  }
+
   // 구분 2를 쳐서 바로 조회되지 않아 목록 상자로 고른 횟수(진행 기록에 남겨 방식이 먹히는지 본다)
   let fallbacks = 0;
-  async function monthly(ctx) {
+  async function monthlyScreen(ctx) {
     fallbacks = 0;
     await menu(G_WAGE, "급여자료입력");
     const got = [];
@@ -702,7 +957,7 @@
     stopped = false;
     stopReason = DISCONNECTED;
     mainHref = location.href;
-    const ctx = { year: m[1], company: safe(m[2]), status: ui.status, months, empty: [], deferred: !!ui.prior?.() };
+    const ctx = { year: m[1], company: safe(m[2]), status: ui.status, log: ui.log, months, empty: [], deferred: !!ui.prior?.() };
     ctx.folder = `Taxass 급여자료/${ctx.company} ${ctx.year}`;
     ui.log(`${m[2].trim()} ${ctx.year}년 자료를 받습니다. 끝날 때까지 이 탭을 누르지 마세요.`);
     ui.log(`(크롬 창 ${document.hasFocus() ? "앞" : "뒤"} · 화면 ${document.visibilityState === "visible" ? "보임" : "가려짐"})`);

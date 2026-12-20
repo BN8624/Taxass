@@ -53,12 +53,19 @@ async function browser(manual = false) {
     window: { addEventListener(type, callback) { this[type] = callback; } },
     document: { title: tab.title, hasFocus: () => true, getElementById: () => null },
     location: new URL("https://smarta.wehagot.com/"), crypto, setTimeout, clearTimeout,
+    TextEncoder, URL, URLSearchParams, Blob, AbortSignal, btoa,
     PerformanceObserver: class { observe() {} },
     KeyboardEvent: class { constructor(type, init) { Object.assign(this, init, { type }); } },
   };
   // 닫힌 함수에 시험용 화면만 연결한다.
   vm.runInNewContext(script("content.js").replace(/\}\)\(\);\s*$/, `
     window.download = download;
+    window.direct = {
+      monthly: (ctx) => monthly(ctx),
+      xlsx: (head, rows) => xlsx(payrollGrid(head, rows)),
+      screen: (fn) => { monthlyScreen = fn; },
+      ApiError,
+    };
     window.scenario = () => {
       const fetched = [], entered = [];
       let mm;
@@ -380,4 +387,146 @@ test("Taxass의 멈추기는 받던 일을 그만두게 하고 멈춘 이유를 
   assert.equal(failed.message, "Taxass에서 받기를 멈췄습니다.");
   assert.deepEqual(stopped, ["Taxass에서 받기를 멈췄습니다."]);
   assert.equal(b.offer("가상-202601.xlsx").filename, undefined, "멈춘 뒤 받는 파일은 예약하지 않는다");
+});
+
+// ---------- 위하고 서버에서 바로 받기 ----------
+// 가짜 위하고 서버: 받은 요청을 적어 두고 경로별 답을 돌려준다. 실제 사이트에는 닿지 않는다.
+const HEAD = [
+  ["0", 1, "001", "사원코드"], ["0", 2, "002", "사원명"], ["0", 3, "003", "부서"], ["0", 4, "004", "직급"], ["0", 5, "005", "직종"],
+  ["1", 1, "101", "기본급"], ["1", 2, "102", "상여"], ["1", 3, "204", "식 대"], ["1", 4, "208", "자가운전보조비"], ["1", 5, "997", "지급액계"],
+  ["2", 1, "501", "국민연금"], ["2", 2, "901", "소득세"], ["2", 3, "902", "지방소득세"], ["2", 4, "903", "연말정산소득세"],
+  ["2", 5, "904", "연말정산지방소득세"], ["2", 6, "998", "공제액계"], ["3", 999, "999", "차인지급액"],
+].map(([type, keys, code, nm_code]) => ({ type, keys, code, nm_code }));
+// fixtures/full/가상상사-202412.xlsx와 같은 가짜 사원·금액
+const DECEMBER = [
+  ["101", "가상일", 3200000, 0, 200000, 200000, 3600000, 144000, 85000, 8500, 0, 0, 237500, 3362500],
+  ["104", "가상사", 2800000, 0, 200000, 0, 3000000, 126000, -50000, -5000, 0, 0, 71000, 2929000],
+  ["105", "가상오", 2400000, 0, 100000, 0, 2500000, 108000, 45000, 4500, 0, 0, 157500, 2342500],
+  ["106", "가상육", 2900000, 0, 200000, 0, 3100000, 130500, 70000, 7000, 0, 0, 207500, 2892500],
+  ["107", "가상칠", 2200000, 0, 0, 0, 2200000, 99000, 35000, 3500, 0, 0, 137500, 2062500],
+].map(([code, name, ...money]) => ({
+  "001": code, "002": name, "003": null, "004": null, "005": null,
+  ...Object.fromEntries(HEAD.slice(5).map((h, i) => [h.code, money[i]])),
+}));
+// 쿠키의 선택 업체는 다른 탭 때문에 세무사무소 자신(900)을 가리킨다. 업체 키는 이 탭의 위하고 요청 주소에서만 읽어야 한다.
+const COOKIES = "cell_company_no=900; h_selected_company_code=office; h_portal_id=tester; h_selected_company_no=900; wehago_s=salt-1; AUTH_A_TOKEN=token-1";
+const PAGE_REQUESTS = [
+  "https://api.wehago.com/smarta/common/condition/?cno=7000001&ccode=biz0001&user_id=tester&gisu=45&ym_insa=2026&cno_taxnum=900",
+  "https://api.wehago.com/smarta/common/condition/?cno=7000001&ccode=biz0001&user_id=tester&gisu=&ym_insa=2019&cno_taxnum=900",
+  "https://achilles.wehago.com/achilles/lpevent?cno=900&ccode=office",
+];
+function server(b, answer) {
+  const calls = [];
+  b.env.performance = { getEntriesByType: () => PAGE_REQUESTS.map((name) => ({ name })) };
+  b.env.document.cookie = COOKIES;
+  b.env.location = new URL("https://smarta.wehagot.com/#/smarta/humanresource?wehagoT&cNum=7000001&taxNum=900&taxAccounts=45&taxDate=2026010120261231");
+  b.env.fetch = async (url, init) => {
+    const u = new URL(url);
+    const form = new URLSearchParams(init.method === "POST" ? init.body : u.search);
+    calls.push({ u, init, form, path: u.pathname.replace("/smarta/swsa0101/", "") });
+    const body = answer(calls.at(-1));
+    if (body instanceof Error) throw body;
+    if (typeof body === "number") return { ok: false, status: body };
+    return { ok: true, status: 200, json: async () => body };
+  };
+  const saved = [];
+  b.env.document.createElement = () => ({ click() { saved.push(this.download); b.offer(this.download).complete(); } });
+  return { calls, saved };
+}
+const normal = (dates) => ({ path, form }) => {
+  if (path === "func/pay_right/") return (dates[form.get("ym_rvrs")] ?? ["20261225"]).map((dt_pay) => ({ dt_pay }));
+  if (path === "saempinfo/") return DECEMBER.map((r) => ({ cd_emp: r["001"] }));
+  if (path === "excel/export_header/") return HEAD;
+  if (path === "excel/export/") return DECEMBER;
+};
+const job = (months) => ({ year: "2026", company: "가상상사", months, folder: "Taxass 급여자료/가상상사 2026", status() {}, log() {}, empty: [] });
+// 저장만 하는(압축 없는) xlsx에서 시트 XML을 꺼낸다.
+const sheetXml = (bytes) => { const t = Buffer.from(bytes).toString("utf8"); return t.slice(t.indexOf("<worksheet"), t.indexOf("</worksheet>")); };
+
+test("서버에서 바로 받으면 위하고와 같은 서명으로 탭의 업체만 묻고, 달마다 급여대장 엑셀을 저장한다", async () => {
+  const b = await browser();
+  const { calls, saved } = server(b, normal({ "202602": [], "202603": ["20260325", "20260331"] }));
+  const ctx = job([1, 2, 3]);
+  const text = await b.env.window.direct.monthly(ctx);
+  assert.match(text, /^서버에서 1개월 받음, 자료 없음 2월, 확인 필요 3월/);
+  assert.deepEqual(Array.from(ctx.empty), [2]);
+  assert.deepEqual(saved, ["가상상사-202601.xlsx"]);
+  assert.deepEqual(calls.map((c) => c.path), ["func/pay_right/", "saempinfo/", "excel/export_header/", "excel/export/", "func/pay_right/", "func/pay_right/"]);
+  const { createHash, createHmac } = require("node:crypto");
+  for (const { u, init, form } of calls) {
+    const h = init.headers;
+    const key = createHash("sha256").update("salt-1" + h.timestamp).digest("base64");
+    assert.equal(h["wehago-sign"], createHmac("sha256", key).update(u.pathname + u.search + h.timestamp + h["transaction-id"]).digest("base64"));
+    assert.equal(h.Authorization, "Bearer token-1");
+    assert.equal(h.cno, "7000001");
+    assert.equal(init.credentials, "include");
+    for (const [k, v] of Object.entries({ cno: "7000001", ccode: "biz0001", user_id: "tester", gisu: "45", ym_insa: "2026", cno_taxnum: "900", wehago_s: "salt-1", timestamp: h.timestamp })) {
+      assert.equal(form.get(k), v, k);
+    }
+  }
+  assert.equal(calls[3].form.get("cd_emps"), "101,104,105,106,107");
+  assert.equal(calls[3].form.get("dt_pay"), "20261225");
+  assert.deepEqual(await b.finish(), ["Taxass 급여자료/가상상사 2026/가상상사-202601.xlsx"]);
+});
+
+test("서버 급여대장 엑셀은 1·2행 머리글, 사원 행, 맨 아래 합계로 위하고 파일과 같은 칸에 쓴다", async () => {
+  const b = await browser();
+  const xml = sheetXml(b.env.window.direct.xlsx(HEAD, DECEMBER));
+  const cell = (at) => (xml.match(new RegExp(`<c r="${at}"[^>]*>(?:<v>([^<]*)</v>|<is><t>([^<]*)</t></is>)</c>`)) || []).slice(1).find((v) => v !== undefined);
+  assert.deepEqual(["A1", "B1", "F1", "G1", "K1", "Q1", "F2", "J2", "L2", "P2", "Q2"].map(cell),
+    ["사원코드", "사원명", "수당", undefined, "공제", "차인지급액", "기본급", "지급액계", "소득세", "공제액계", undefined]);
+  assert.deepEqual(["A3", "B3", "C3", "F3", "L4", "Q7"].map(cell), ["101", "가상일", undefined, "3200000", "-50000", "2062500"]);
+  assert.deepEqual(["A8", "B8", "F8", "J8", "L8", "Q8"].map(cell), ["합계", undefined, "13500000", "14400000", "185000", "13589000"]);
+  assert.throws(() => b.env.window.direct.xlsx(HEAD.filter((h) => h.code !== "997"), DECEMBER), /머리글/);
+  assert.throws(() => b.env.window.direct.xlsx(HEAD, [{ ...DECEMBER[0], 101: 10.5 }]), /원 단위/);
+});
+
+test("서버 급여대장 엑셀은 Rust 시험이 읽는 고정 파일과 바이트까지 같다", async () => {
+  const b = await browser();
+  const bytes = b.env.window.direct.xlsx(HEAD, DECEMBER);
+  const fixture = readFileSync(join(__dirname, "direct", "가상상사-202412.xlsx"));
+  assert.ok(Buffer.from(bytes).equals(fixture), "content.js의 엑셀 모양이 바뀌면 이 파일도 다시 만들고 parity 시험을 확인하세요");
+});
+
+test("서버 길이 막히거나 이 탭의 업체 정보가 맞지 않으면 화면으로 받는다", async () => {
+  for (const broken of ["status", "company"]) {
+    const b = await browser();
+    const { saved } = server(b, broken === "status" ? () => 401 : normal({}));
+    if (broken === "company") b.env.performance = { getEntriesByType: () => PAGE_REQUESTS.slice(1).map((name) => ({ name })) };
+    const logs = [];
+    b.env.window.direct.screen(async () => "화면으로 12개월 받음");
+    const ctx = { ...job([1, 2]), log: (t) => logs.push(t) };
+    assert.equal(await b.env.window.direct.monthly(ctx), "화면으로 12개월 받음");
+    assert.match(logs[0], broken === "status" ? /서버에서 바로 받지 못해 화면으로 받습니다: 위하고 서버가 받지 않았습니다\(401/ : /업체 정보를 읽지 못했습니다/);
+    assert.deepEqual(saved, []);
+  }
+});
+
+test("서버에서 받는 중 멈추면 다음 요청을 보내지 않고 화면으로도 넘어가지 않는다", async () => {
+  const b = await browser();
+  let screen = false;
+  b.env.window.direct.screen(async () => { screen = true; return ""; });
+  const { calls } = server(b, (c) => {
+    if (c.path === "saempinfo/") b.env.chrome.runtime.onMessage.emit({ type: "stop", message: "Taxass에서 받기를 멈췄습니다." }, {}, () => {});
+    return normal({})(c);
+  });
+  await assert.rejects(b.env.window.direct.monthly(job([1, 2])), /멈췄습니다/);
+  assert.deepEqual(calls.map((c) => c.path), ["func/pay_right/", "saempinfo/"]);
+  assert.equal(screen, false);
+});
+
+test("서버 연결 오류·5xx는 새 서명으로 다시 보내고, 거절(4xx)은 다시 보내지 않는다", async () => {
+  const b = await browser();
+  let failures = 2;
+  const { calls, saved } = server(b, (c) => (c.path === "saempinfo/" && failures-- > 0 ? (failures ? new TypeError("Failed to fetch") : 503) : normal({})(c)));
+  assert.match(await b.env.window.direct.monthly(job([1])), /^서버에서 1개월 받음$/);
+  assert.deepEqual(saved, ["가상상사-202601.xlsx"]);
+  const tries = calls.filter((c) => c.path === "saempinfo/").map((c) => c.init.headers["transaction-id"]);
+  assert.equal(new Set(tries).size, 3, "다시 보낼 때마다 거래번호·서명을 새로 만든다");
+
+  const again = await browser();
+  const refused = server(again, () => 401);
+  again.env.window.direct.screen(async () => "화면");
+  assert.equal(await again.env.window.direct.monthly({ ...job([1]), log() {} }), "화면");
+  assert.equal(refused.calls.length, 1);
 });
