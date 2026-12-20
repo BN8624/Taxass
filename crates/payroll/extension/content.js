@@ -203,9 +203,9 @@
     if (stopped) throw new Error(stopReason);
     if (!scope) return;
     const title = document.title;
-    const main = MAIN_TITLE.exec(title);
+    const main = (scope.vat ? VAT_TITLE : MAIN_TITLE).exec(title);
     if (title.startsWith("메인화면")) {
-      if (!main || +main[1] !== scope.year || main[2].trim() !== scope.company) halt(CHANGED);
+      if (!main || (!scope.vat && +main[1] !== scope.year) || main[2].trim() !== scope.company) halt(CHANGED);
     } else {
       const info = /^[^(]*?(?:\((\d{4})\))?\s*-\s*(.+)$/.exec(title);
       if (info && ((info[1] && +info[1] !== scope.year) || info[2].trim() !== scope.company)) halt(CHANGED);
@@ -857,6 +857,68 @@
     return [top, ...body, foot];
   }
 
+  // 회계 매입매출장(SABK0116) '전체' 탭을 우클릭 엑셀변환한 파일과 같은 열(2026-12-20 영진상회 2026 대조).
+  // 월계·분기·반기 누계·합계 줄(ty_col이 있는 줄)은 부가세 집계가 어차피 건너뛰므로 쓰지 않는다.
+  // 코드 열은 화면처럼 회사 환경설정 자릿수로 줄인다: 계정과목은 세목 사용(1번)이 0이면 앞 3자리·1이면 앞 5자리,
+  // 부서(1003)·프로젝트(1004)·현장(1005)·거래처(1006)는 뒤 n자리. 설정값이 숫자가 아니면 위하고 기본 자릿수를 쓴다.
+  const LEDGER_HEAD = ["구분", "전표일자", "번호", "거래처", "사업자(주민)번호", "품명", "공급가액", "부가세", "합계", "신고월", "전자세금", "11일\n이내", "매입/매출\n유형", "분개유형", "Code", "계정과목", "Code", "부서명", "Code", "사원명", "Code", "현장명", "Code", "프로젝트명", "Code", "카드사명", "카드번호"];
+  const ELECTRONIC = { 0: " ", 1: "전자입력", 2: "역발행", 3: "전자발행", 4: "발행수정", 5: "전자수취", 6: "수취수정", 9: "전송실패", 11: "국세청성공" };
+  const JOURNAL = { 0: "분개없음", 1: "현금", 2: "외상", 3: "혼합", 4: "카드", 5: "외상1", 6: "외상2", 7: "외상3" };
+  function ledgerGrid(rows, env) {
+    const choice = (code) => words((Array.isArray(env) ? env : []).find((e) => words(e.cd_env) === code)?.choice);
+    const korean = /[ㄱ-ㅎ|ㅏ-ㅣ|가-힝]/;
+    const tail = (code, fallback, v) => {
+      const s = words(v);
+      if (!/^[0-9]+$/.test(s)) return s;
+      const c = choice(code);
+      const n = korean.test(c) ? fallback : Number(c);
+      return n ? s.slice(-n) : s;
+    };
+    const account = (v) => {
+      const s = words(v);
+      if (!/^[0-9]+$/.test(s)) return s;
+      const c = choice("1");
+      return korean.test(c) || c === "1" ? s.slice(0, 5) : c === "0" ? s.slice(0, 3) : s;
+    };
+    const business = (v) => {
+      const s = words(v);
+      if (!/^[0-9]+$/.test(s)) return s;
+      if (s.length >= 13) return s.slice(0, 6) + "-" + s.slice(6, 13);
+      return s.length === 10 ? `${s.slice(0, 3)}-${s.slice(3, 5)}-${s.slice(5)}` : s;
+    };
+    const label = (map, v) => map[words(v)] ?? words(v);
+    const body = rows.filter((r) => r.ty_col == null).map((r) => [
+      label({ 0: " ", 1: "매출", 2: "매입" }, r.ty_mth),
+      yearMonthDay(r.da_date),
+      words(r.no_acct),
+      words(r.nm_trade),
+      business(r.no_bisocial),
+      words(r.nm_good),
+      amount(r.mn_mnam),
+      amount(r.mn_vat),
+      amount(r.mn_sum),
+      words(r.da_singo),
+      label(ELECTRONIC, r.cd_elckind),
+      label({ 0: "여", 1: "부" }, r.jeonjasend15_yn),
+      words(r.nm_mth2),
+      label(JOURNAL, r.ty_bungae),
+      account(r.cd_acctit),
+      words(r.nm_acctit),
+      tail("1003", 4, r.cd_dept),
+      words(r.nm_dept),
+      words(r.cd_emp),
+      words(r.nm_krname),
+      tail("1005", 5, r.cd_field),
+      words(r.nm_field),
+      tail("1004", 5, r.cd_project),
+      words(r.nm_project),
+      tail("1006", 6, r.cd_ctrade),
+      words(r.nm_ctrade),
+      words(r.id_sa),
+    ]);
+    return [LEDGER_HEAD, ...body];
+  }
+
   // 글자는 inlineStr, 금액은 숫자 칸으로 쓴 최소 xlsx(압축 없이 저장). 같은 표면 늘 같은 바이트가 나온다.
   const CRC = Array.from({ length: 256 }, (_, n) => {
     let c = n;
@@ -1222,6 +1284,8 @@
 
   const safe = (s) => s.replace(/[\\/:*?"<>|]/g, "_").trim();
   const MAIN_TITLE = /^메인화면\((\d{4})\)\s*-\s*(.+)$/;
+  // 부가세는 화면을 옮기지 않으므로 회계 메인화면('메인화면(24기) - 업체')에서도 받는다.
+  const VAT_TITLE = /^메인화면\((\d{4}|\d+기)\)\s*-\s*(.+)$/;
   let running = false;
   // 받기를 끝내면 손으로 확인할 자료 이름들을 돌려준다.
   async function run(ui) {
@@ -1290,8 +1354,60 @@
     return { todo, empty: ctx.empty, emptyKinds };
   }
 
+  // ---------- 부가세: 회계 매입매출장 ----------
+  // 업체 메인화면 주소의 taxDate는 기수 시작·끝 8자리씩이다. 인사·회계 메인화면 모두 같은 값을 가진다.
+  function taxRange() {
+    const hash = new URLSearchParams(location.hash.split("?")[1] || "");
+    const m = /^(\d{8})(\d{8})$/.exec(hash.get("taxDate") || "");
+    return m ? { from: m[1], to: m[2], year: m[1].slice(0, 4) } : null;
+  }
+
+  // 매입매출장 '전체' 탭을 조회할 때 화면이 보내는 값과 같다(2026-12-20 기록). 기간만 기수 전체로 넓혔다.
+  async function ledgerDirect(ctx) {
+    const keys = companyKeys(ctx.year);
+    ctx.status("회사 환경설정");
+    const env = list(await wehago(keys, "/smarta/sabc0101/environ/common/", {}), "회사 환경설정");
+    ctx.status("매입매출장");
+    const r = await wehago(keys, "/smarta/sabk0116/tab_search/", {
+      from_slip_date: ctx.from, dm_fndbegin: ctx.from, dm_fndend: ctx.to, trade_gubun: "0", ty_mth: "0", ty_mth2: "0",
+      mth1: "1", detail_mth: "1", cd_notdedct: "0", mn_gubun: "0", cd_trades: "", yn_sum: "1", yn_sum_mon: "1",
+      yn_sum_qt: "1", yn_sum_half: "1", yn_sum_total: "1", ty_ye_sa: "0", ty_jeonjasend: "-1", ty_paper: "-1",
+      orderby: "1", tab: "0",
+    }, true);
+    const grid = ledgerGrid(list(r?.result, "매입매출장"), env);
+    const name = `${ctx.company}-매입매출장-${ctx.year}.xlsx`;
+    await saveFile(`${ctx.folder}/${name}`, xlsx(grid), name, "");
+    return grid.length - 1;
+  }
+
+  async function runVat(ui) {
+    const m = VAT_TITLE.exec(document.title);
+    const range = taxRange();
+    if (!m || !range) throw new Error("위하고 업체 메인화면에서 눌러 주세요.");
+    running = true;
+    stopped = false;
+    stopReason = DISCONNECTED;
+    const ctx = { year: range.year, from: range.from, to: range.to, company: safe(m[2]), status: ui.status, log: ui.log };
+    ctx.folder = `Taxass 부가세자료/${ctx.company} ${ctx.year}`;
+    try {
+      ui.log(`${m[2].trim()} 매입매출장(${yearMonthDay(range.from)} ~ ${yearMonthDay(range.to)})을 위하고 서버에서 받습니다.`);
+      let count;
+      try {
+        count = await ledgerDirect(ctx);
+      } catch (e) {
+        if (stopped) throw new Error(stopReason);
+        throw e;
+      }
+      ui.log(`거래 ${count}건을 받았습니다. 저장 폴더: 다운로드\\${ctx.folder.replace("/", "\\")}`);
+      return { todo: [] };
+    } finally {
+      running = false;
+      ui.status("끝");
+    }
+  }
+
   // ---------- 진행 창(받는 동안 이 탭에 띄운다) ----------
-  function makePanel() {
+  function makePanel(heading = "Taxass 급여 받기") {
     const box = document.createElement("div");
     box.id = "taxass-payroll";
     box.style.cssText =
@@ -1300,7 +1416,7 @@
     const head = document.createElement("div");
     head.style.cssText = "display:flex;align-items:center;margin-bottom:6px";
     const title = document.createElement("span");
-    title.textContent = "Taxass 급여 받기";
+    title.textContent = heading;
     title.style.cssText = "font-weight:bold;color:#2656c5;flex:1";
     const state = document.createElement("span");
     state.style.cssText = "font-size:12px;color:#2656c5;margin-right:6px";
@@ -1337,10 +1453,10 @@
   }
 
   // 받는 동안 진행을 이 탭의 창과 Taxass(배경 스크립트를 거쳐)에 함께 알린다.
-  function start({ prior, kinds, nonce }) {
+  function start({ prior, kinds, nonce }, job = run, heading = undefined) {
     const old = document.getElementById("taxass-payroll");
     if (old) old.remove();
-    const panel = makePanel();
+    const panel = makePanel(heading);
     const inform = (msg) => tell(msg).catch(() => {});
     const ui = {
       status: (t) => {
@@ -1354,7 +1470,7 @@
       prior: () => prior,
       kinds: () => kinds,
     };
-    run(ui).then(
+    job(ui).then(
       (r) => {
         inform({ type: "finished", ...r });
         if (!r.todo.length) panel.done?.();
@@ -1397,6 +1513,29 @@
       const nonce = crypto.randomUUID();
       confirmed = { nonce, href: location.href, title: document.title };
       reply({ nonce, year: Number(m[1]), company: m[2].trim() });
+    } else if (msg.type === "probeVat") {
+      const m = VAT_TITLE.exec(document.title);
+      const range = taxRange();
+      if (running || !m || !m[2].trim() || !range || location.origin !== "https://smarta.wehagot.com") {
+        confirmed = null;
+        return reply({ ok: false });
+      }
+      const nonce = crypto.randomUUID();
+      confirmed = { nonce, href: location.href, title: document.title };
+      reply({ nonce, year: Number(range.year), company: m[2].trim() });
+    } else if (msg.type === "runVat") {
+      const token = confirmed;
+      confirmed = null;
+      const m = VAT_TITLE.exec(document.title);
+      const range = taxRange();
+      if (running) return reply({ started: false, error: "이미 받는 중입니다." });
+      if (!token || token.nonce !== msg.nonce || token.href !== location.href || token.title !== document.title ||
+          !m || !range || Number(range.year) !== msg.year || m[2].trim() !== msg.company) {
+        return reply({ started: false, error: CHANGED });
+      }
+      scope = { ...msg, vat: true };
+      start(scope, runVat, "Taxass 부가세 받기");
+      reply({ started: true });
     } else if (msg.type === "runScoped") {
       const token = confirmed;
       confirmed = null;

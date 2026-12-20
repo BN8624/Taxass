@@ -11,7 +11,10 @@ use vat::core::{block_title, cell_total};
 use vat::{CompanySettings, INDUSTRIES, ProcessingResult, SettingsStore, Transaction};
 
 use crate::ime::hangul_edit;
+use crate::payroll_link::Wehago;
 use crate::style;
+
+mod fetch;
 
 const EXCEL_EXTENSIONS: [&str; 2] = ["xlsx", "xlsm"];
 
@@ -166,6 +169,8 @@ pub struct VatTab {
     status: String,
     form: Option<CompanyForm>,
     review: crate::vat_review::Dialog,
+    wehago: Option<Wehago>,
+    fetch: fetch::Fetch,
 }
 
 impl Default for VatTab {
@@ -179,6 +184,8 @@ impl Default for VatTab {
             status: "업체와 엑셀 파일을 선택하세요.".into(),
             form: None,
             review: Default::default(),
+            wehago: None,
+            fetch: fetch::Fetch::default(),
         };
         tab.refresh_companies();
         // 개발용 빌드에서만: 화면 시험 때 매입매출장을 미리 고른다(배포 빌드에는 없다).
@@ -477,6 +484,8 @@ impl VatTab {
         }
         self.form_ui(&ctx);
         self.review.show(&ctx);
+        self.wehago();
+        self.poll_fetch(&ctx);
 
         ui.add_space(6.0);
         egui::Frame::group(ui.style()).fill(Color32::WHITE).corner_radius(8.0).inner_margin(12.0).show(ui, |ui| {
@@ -535,7 +544,24 @@ impl VatTab {
                     self.choose_file(p);
                 }
                 ui.end_row();
+                ui.label("");
+                ui.label("");
+                ui.horizontal(|ui| {
+                    if self.fetch.since.is_some() {
+                        if ui.button("받기 멈춤").clicked() {
+                            self.stop_fetch();
+                        }
+                    } else if ui
+                        .button("위하고에서 받기")
+                        .on_hover_text("크롬의 위하고 업체 메인화면에서 기수 전체 매입매출장을 받아 처리합니다")
+                        .clicked()
+                    {
+                        self.start_fetch();
+                    }
+                });
+                ui.end_row();
             });
+            self.fetch_ui(ui);
             ui.add_space(6.0);
             let start =
                 egui::Button::new(RichText::new("처리 시작").strong().color(Color32::WHITE)).fill(style::ACCENT);

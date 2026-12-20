@@ -481,7 +481,8 @@ impl PayrollTab {
     }
 
     pub(super) fn poll_fetch(&mut self) {
-        let Some(w) = &self.wehago else {
+        // 받기를 시키지 않았으면 소식을 꺼내지 않는다. 부가세 화면이 같은 연결로 받는 중일 수 있다.
+        let Some(w) = self.wehago.as_ref().filter(|_| self.fetch.since.is_some()) else {
             return;
         };
         for e in w.link.take_events() {

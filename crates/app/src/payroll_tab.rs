@@ -1,14 +1,13 @@
 //! 급여·소득 집계. 원천 파일과 최종 결과 엑셀 미리보기만 둔다.
 //! 업무용 DB와 확장 프로그램 사이의 작업 단위는 (업체 코드, 연도, 버전, 기간)이다.
 use crate::employer_names::EmployerNames;
-use crate::payroll_link::{self, Event, Link};
+use crate::payroll_link::{self, Event, Wehago};
 use crate::{paths, style};
 use eframe::egui::{self, Color32, RichText};
 use payroll::filing::{Batch, Book, Change, Entry, Office, Period, Status, Store, Version};
 use payroll::output::{Preview, save_review};
 use payroll::{Ledger, MONTHLY, Sheet, TYPES};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod receive;
@@ -45,12 +44,6 @@ enum View {
     Sources,
     Summary,
     Db,
-}
-
-struct Wehago {
-    link: Arc<Link>,
-    extension: Result<PathBuf, String>,
-    register_error: Option<String>,
 }
 
 #[derive(Default)]
@@ -845,16 +838,7 @@ impl PayrollTab {
 
     /// 처음 한 번: 크롬이 Taxass를 급여 연결 도우미로 찾게 등록하고, 확장 프로그램 파일을 풀고, 파이프를 연다.
     fn wehago(&mut self) -> &Wehago {
-        self.wehago.get_or_insert_with(|| {
-            let dir = paths::extension_dir();
-            // 파일을 먼저 푼 뒤에만 버전을 맞추게 한다. 다시 불러온 확장이 예전 파일을 읽지 않도록.
-            let extension = payroll::extension::write_extension(&dir).map(|()| dir).map_err(|e| e.to_string());
-            let link = payroll_link::start();
-            if extension.is_ok() {
-                link.expect_version(payroll::extension::version());
-            }
-            Wehago { link, extension, register_error: payroll_link::register().err().map(|e| format!("{e:#}")) }
-        })
+        self.wehago.get_or_insert_with(payroll_link::shared)
     }
 
     fn extension_ui(&mut self, ui: &mut egui::Ui) {

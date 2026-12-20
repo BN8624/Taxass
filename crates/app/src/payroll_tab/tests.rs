@@ -1,5 +1,7 @@
 use super::*;
+use crate::payroll_link::Link;
 use std::path::Path;
+use std::sync::Arc;
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/fixtures/full").join(name)

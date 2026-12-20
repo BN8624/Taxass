@@ -31,7 +31,7 @@ async function browser(manual = false, start = scoped) {
         if (m.type === "runScoped" && !manual) { runs.push(m); return { started: true }; }
         let reply;
         receive.emit(m, {}, (r) => { reply = r; });
-        if (m.type === "probe") nonce = reply?.nonce;
+        if (m.type === "probe" || m.type === "probeVat") nonce = reply?.nonce;
         if (m.type === "runScoped" && reply?.started) runs.push(m);
         return reply;
       },
@@ -64,6 +64,7 @@ async function browser(manual = false, start = scoped) {
   // 닫힌 함수에 시험용 화면만 연결한다.
   vm.runInNewContext(script("content.js").replace(/\}\)\(\);\s*$/, `
     window.download = download;
+    window.vat = { ledger: (rows, env) => ledgerGrid(rows, env), quiet: () => { makePanel = () => ({ log() {}, status() {}, done() {} }); } };
     window.direct = {
       monthly: (ctx) => monthly(ctx),
       xlsx: (head, rows) => xlsx(payrollGrid(head, rows)),
@@ -713,4 +714,96 @@ test("카드매출 요청을 처리하는 동안에는 확장을 다시 불러�
   card.busy = false;
   await new Promise((r) => setTimeout(r, 5200));
   assert.equal(b.reloads.length, 1);
+});
+
+// ---------- 부가세 매입매출장 ----------
+// 가짜 회사의 회계 매입매출장 서버 답. 합계 줄(ty_col)은 엑셀에 쓰지 않는다.
+const LEDGER_ROWS = [
+  { ty_mth: 1, da_date: "20260105", no_acct: 50001, cd_trade: "00101", nm_trade: "가상상회", no_bisocial: "1234567890", nm_good: "물품 ", mn_mnam: 100000, mn_vat: 10000, mn_sum: 110000, da_singo: null, cd_elckind: "1", jeonjasend15_yn: "0", nm_mth2: "11.과세", ty_bungae: 3, cd_acctit: "40100", nm_acctit: "상품매출", cd_dept: null, nm_dept: null, cd_emp: null, nm_krname: null, cd_field: null, nm_field: null, cd_project: null, nm_project: null, cd_ctrade: null, nm_ctrade: null, id_sa: null, ty_col: null },
+  { ty_mth: 2, da_date: "20260110", no_acct: 50002, nm_trade: "가상주유소", no_bisocial: "9001011234567", nm_good: "주유", mn_mnam: 50000, mn_vat: 5000, mn_sum: 55000, cd_elckind: null, nm_mth2: "57.카과", ty_bungae: 4, cd_acctit: "82200", nm_acctit: "차량유지비", cd_dept: "001001", nm_dept: "관리부", cd_ctrade: "0000099600", nm_ctrade: "가상카드", id_sa: "123456789", ty_col: null },
+  { ty_mth: 2, da_date: "20260150", nm_trade: "[ 월 계 ]", nm_good: "2건", mn_mnam: 50000, mn_vat: 5000, mn_sum: 55000, ty_col: 1 },
+  { ty_mth: 2, da_date: "20260111", no_acct: 50003, nm_trade: "가상식당", no_bisocial: "          ", nm_good: "식대", mn_mnam: 0, mn_vat: 0, mn_sum: 0, cd_elckind: "2", jeonjasend15_yn: "1", nm_mth2: "51.과세", ty_bungae: 1, cd_acctit: "81100", nm_acctit: "복리후생비", ty_col: null },
+];
+const LEDGER_ENV = [{ choice: "0", cd_env: 1 }, { choice: "4", cd_env: 1003 }, { choice: "6", cd_env: 1006 }, { choice: "1", cd_env: 7 }];
+function vatServer(b, answer = ({ u }) => (u.pathname === "/smarta/sabc0101/environ/common/" ? LEDGER_ENV : u.pathname === "/smarta/sabk0116/tab_search/" ? { result: LEDGER_ROWS, jijum: [], cd_nm_list: {} } : 404)) {
+  const s = server(b, answer);
+  b.env.location = new URL("https://smarta.wehagot.com/#/smarta/account?wehagoT&cNum=7000001&taxNum=900&taxAccounts=45&taxDate=2026010120261231");
+  s.bytes = {};
+  b.env.document.createElement = () => ({
+    click() { s.saved.push(this.download); s.bytes[this.download] = this.blob; b.offer(this.download).complete(); },
+    set href(v) { this.blob = v; },
+  });
+  b.env.URL = Object.assign(class extends URL {}, { createObjectURL: (blob) => blob, revokeObjectURL() {} });
+  b.env.window.vat.quiet();
+  return s;
+}
+const VAT_RUN = { type: "runVat", id: 2, company: "가상상사", year: 2026, tabId: 7 };
+async function vatBrowser() {
+  const b = await browser(true);
+  b.tabs[0].title = b.env.document.title = "메인화면(45기) - 가상상사";
+  return b;
+}
+async function settled(b) {
+  for (let i = 0; i < 200 && !["done", "failed"].includes(b.sent.at(-1)?.type); i++) await new Promise((r) => setTimeout(r, 2));
+  return b.sent.at(-1);
+}
+
+test("부가세: 회계 메인화면에서 기수 전체 매입매출장을 서버에서 받아 엑셀 하나로 저장한다", async () => {
+  const b = await vatBrowser();
+  const s = vatServer(b);
+  const site = await b.send({ type: "probeVat", id: 1 });
+  assert.deepEqual({ ...site }, { id: 1, type: "site", company: "가상상사", year: 2026, tabId: 7 }, "연도는 제목의 기수가 아니라 주소의 기수 기간에서 읽는다");
+  assert.equal(b.activated.length, 0);
+  assert.equal((await b.send(VAT_RUN)).type, "started");
+  const done = await settled(b);
+  assert.equal(done.type, "done");
+  assert.deepEqual(Array.from(done.files), ["Taxass 부가세자료/가상상사 2026/가상상사-매입매출장-2026.xlsx"]);
+  assert.deepEqual(Array.from(done.todo), []);
+  assert.deepEqual(s.calls.map((c) => [c.u.pathname, c.init.method]), [["/smarta/sabc0101/environ/common/", "GET"], ["/smarta/sabk0116/tab_search/", "POST"]]);
+  const f = s.calls[1].form;
+  assert.deepEqual(["from_slip_date", "dm_fndbegin", "dm_fndend", "gisu", "ym_insa", "cno"].map((k) => f.get(k)), ["20260101", "20260101", "20261231", "45", "2026", "7000001"]);
+  const bytes = Buffer.from(await s.bytes["가상상사-매입매출장-2026.xlsx"].arrayBuffer());
+  assert.ok(bytes.equals(readFileSync(join(__dirname, "direct", "가상상사-매입매출장-2026.xlsx"))), "엑셀 모양이 바뀌면 고정 파일을 다시 만들고 vat 시험을 확인하세요");
+});
+
+test("부가세 매입매출장 엑셀은 위하고 엑셀변환과 같은 열·표시값으로 쓰고 합계 줄은 뺀다", async () => {
+  const b = await vatBrowser();
+  const grid = b.env.window.vat.ledger(LEDGER_ROWS, LEDGER_ENV);
+  assert.equal(grid.length, 4);
+  assert.equal(grid[0].length, 27);
+  assert.deepEqual(Array.from(grid[0]).slice(10, 16), ["전자세금", "11일\n이내", "매입/매출\n유형", "분개유형", "Code", "계정과목"]);
+  assert.deepEqual(Array.from(grid[1]).slice(0, 16), ["매출", "2026-01-05", "50001", "가상상회", "123-45-67890", "물품 ", 100000, 10000, 110000, "", "전자입력", "여", "11.과세", "혼합", "401", "상품매출"]);
+  assert.deepEqual(Array.from(grid[2]).slice(13, 27), ["카드", "822", "차량유지비", "1001", "관리부", "", "", "", "", "", "", "099600", "가상카드", "123456789"]);
+  assert.equal(grid[2][4], "900101-1234567");
+  assert.deepEqual(Array.from(grid[3]).slice(4, 14), ["          ", "식대", 0, 0, 0, "", "역발행", "부", "51.과세", "현금"]);
+  const five = b.env.window.vat.ledger(LEDGER_ROWS.slice(0, 1), [{ choice: "1", cd_env: 1 }, { choice: "자동", cd_env: 1006 }]);
+  assert.equal(five[1][14], "40100", "세목을 쓰는 회사는 계정코드 다섯 자리");
+  const kept = b.env.window.vat.ledger([{ ...LEDGER_ROWS[1], cd_ctrade: "0000099600" }], [{ choice: "자동", cd_env: 1006 }]);
+  assert.equal(kept[1][24], "099600", "자릿수 설정이 숫자가 아니면 위하고 기본 여섯 자리");
+});
+
+test("부가세 받기는 부가세 확인 뒤에만, 급여 받기는 급여 확인 뒤에만 시작한다", async () => {
+  const b = await vatBrowser();
+  vatServer(b);
+  assert.equal((await b.send(VAT_RUN)).type, "refused", "확인 없이 받지 않는다");
+  assert.equal((await b.send({ type: "probe", id: 1 })).type, "refused", "급여는 연도가 보이는 인사 메인화면에서만");
+  await b.send({ type: "probeVat", id: 3 });
+  assert.equal((await b.send({ ...scoped, id: 4 })).type, "refused", "부가세 확인으로 급여를 받지 않는다");
+  await b.send({ type: "probeVat", id: 5 });
+  b.tabs[0].title = b.env.document.title = "메인화면(45기) - 다른회사";
+  assert.equal((await b.send({ ...VAT_RUN, id: 6 })).type, "refused", "업체가 바뀌면 받지 않는다");
+  const p = await browser(true);
+  await p.send({ type: "probe", id: 1 });
+  assert.equal((await p.send(VAT_RUN)).type, "refused", "급여 확인으로 부가세를 받지 않는다");
+});
+
+test("부가세 매입매출장을 받다 서버가 막히면 파일 없이 끝나고 Taxass에 알린다", async () => {
+  const b = await vatBrowser();
+  vatServer(b, () => 403);
+  await b.send({ type: "probeVat", id: 1 });
+  assert.equal((await b.send(VAT_RUN)).type, "started");
+  const done = await settled(b);
+  assert.equal(done.type, "done");
+  assert.deepEqual(Array.from(done.files), []);
+  assert.deepEqual(Array.from(done.todo), ["전체"]);
 });

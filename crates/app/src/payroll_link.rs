@@ -216,6 +216,30 @@ pub fn start() -> Arc<Link> {
     .clone()
 }
 
+/// 급여·부가세 화면이 같이 쓰는 확장 연결. 처음 부른 화면이 확장 파일을 풀고 파이프를 연다.
+#[derive(Clone)]
+pub struct Wehago {
+    pub link: Arc<Link>,
+    pub extension: Result<PathBuf, String>,
+    pub register_error: Option<String>,
+}
+
+pub fn shared() -> Wehago {
+    static SHARED: OnceLock<Wehago> = OnceLock::new();
+    SHARED
+        .get_or_init(|| {
+            let dir = crate::paths::extension_dir();
+            // 파일을 먼저 푼 뒤에만 버전을 맞추게 한다. 다시 불러온 확장이 예전 파일을 읽지 않도록.
+            let extension = payroll::extension::write_extension(&dir).map(|()| dir).map_err(|e| e.to_string());
+            let link = start();
+            if extension.is_ok() {
+                link.expect_version(payroll::extension::version());
+            }
+            Wehago { link, extension, register_error: register().err().map(|e| format!("{e:#}")) }
+        })
+        .clone()
+}
+
 impl Link {
     #[cfg(test)]
     pub fn with_events(events: Vec<Event>) -> Self {
@@ -290,6 +314,20 @@ impl Link {
             json!({"type":"runScoped", "company":company, "year":year, "tabId":tab_id,
                 "prior":prior, "kinds":kinds, "months":months}),
         )
+    }
+
+    /// 부가세: 업체 메인화면(인사 '메인화면(2026)'·회계 '메인화면(24기)' 모두)을 확인한다. 답은 Site 또는 Refused.
+    /// year는 메인화면 주소의 기수 시작 연도다.
+    pub fn probe_vat(&self) -> Result<(), String> {
+        self.request(Request::Probe, json!({"type": "probeVat"}))
+    }
+
+    /// 부가세: 확인한 업체의 기수 전체 매입매출장을 받는다. 답은 Started 뒤 Done(파일 하나) 또는 Failed.
+    pub fn run_vat(&self, company: String, year: i32, tab_id: i64) -> Result<(), String> {
+        if company.trim().is_empty() || !(1000..=9999).contains(&year) || tab_id < 0 {
+            return Err("위하고 업체·연도와 탭을 다시 확인해 주세요.".into());
+        }
+        self.request(Request::Run, json!({"type":"runVat", "company":company, "year":year, "tabId":tab_id}))
     }
 
     fn request(&self, request: Request, mut msg: Value) -> Result<(), String> {
@@ -507,6 +545,23 @@ mod tests {
         // 예전 확장(부분 없음)은 ID로 가린다.
         assert_eq!(pipe_for(old_card, br#"{"type":"hello","browser":"Chrome"}"#), card);
         assert_eq!(pipe_for(EXTENSION_ID, br#"{"type":"hello","browser":"Chrome"}"#), pay);
+    }
+
+    #[test]
+    fn vat_asks_for_the_ledger_with_its_own_requests() {
+        let (link, mut rx) = Link::connected();
+        let next = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>| {
+            serde_json::from_str::<Value>(&rx.try_recv().unwrap()).unwrap()
+        };
+        link.probe_vat().unwrap();
+        assert_eq!(next(&mut rx), json!({"type": "probeVat", "id": 1}));
+        link.push_for_test(Event::Site { company: "가상상사".into(), year: 2026, tab_id: 7 });
+        assert!(link.run_vat(" ".into(), 2026, 7).is_err());
+        assert!(link.run_vat("가상상사".into(), 26, 7).is_err());
+        assert!(rx.try_recv().is_err(), "잘못된 값으로는 보내지 않는다");
+        link.run_vat("가상상사".into(), 2026, 7).unwrap();
+        assert_eq!(next(&mut rx), json!({"type": "runVat", "id": 2, "company": "가상상사", "year": 2026, "tabId": 7}));
+        assert!(link.probe().is_err(), "부가세를 받는 동안 급여 요청은 받지 않는다");
     }
 
     #[test]

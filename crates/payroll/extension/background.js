@@ -15,6 +15,10 @@ let prepared = null;
 let pending = null;
 const SITE_CHANGED = "위하고 업체·연도 또는 탭이 바뀌었습니다. 메인화면에서 다시 확인해 주세요.";
 const MAIN_TITLE = /^메인화면\((\d{4})\)\s*-\s*(.+)$/;
+// 부가세 매입매출장은 화면을 옮기지 않고 서버에서만 받으므로 회계 메인화면('메인화면(24기) - 업체')도 받는다.
+// 이때 연도는 제목이 아니라 내용 스크립트가 주소의 기수 기간에서 읽어 알려 준다.
+const VAT_TITLE = /^메인화면\((?:\d{4}|\d+기)\)\s*-\s*(.+)$/;
+const REQUESTS = ["probe", "runScoped", "probeVat", "runVat"];
 const KINDS = ["monthly", "exits", "daily", "business", "other", "retirement"];
 
 function browserName() {
@@ -47,7 +51,7 @@ function connect() {
     }
     if (msg.type === "reload") return reloadWhenIdle();
     if (job || pending) return send({ id: msg.id, type: "refused", message: "이미 위하고 요청을 처리 중입니다." });
-    if (!["probe", "runScoped"].includes(msg.type)) {
+    if (!REQUESTS.includes(msg.type)) {
       return send({ id: msg.id, type: "refused", message: "Taxass를 업데이트한 뒤 위하고 업체를 다시 확인해 주세요." });
     }
     pending = msg;
@@ -121,6 +125,17 @@ function identity(tabId, title) {
   if (match && match[2].trim()) return { tabId, company: match[2].trim(), year: Number(match[1]) };
 }
 
+function vatIdentity(tabId, title) {
+  const match = VAT_TITLE.exec(title);
+  if (match && match[1].trim()) return { tabId, company: match[1].trim(), year: null };
+}
+
+// 확인한 업체(급여는 제목의 연도까지, 부가세는 업체만)가 이 탭 제목과 여전히 같은지.
+function stillSite(site, tabId, title) {
+  const now = site.vat ? vatIdentity(tabId, title) : identity(tabId, title);
+  return !!now && now.tabId === site.tabId && now.company === site.company && (site.vat || now.year === site.year);
+}
+
 function validScope({ kinds, months }) {
   return Array.isArray(kinds) && kinds.every((k) => KINDS.includes(k)) && new Set(kinds).size === kinds.length &&
     Array.isArray(months) && months.every((m) => Number.isInteger(m) && m >= 1 && m <= 12) &&
@@ -128,10 +143,12 @@ function validScope({ kinds, months }) {
 }
 
 async function prepare(msg, previous) {
+  const vat = msg.type === "probeVat" || msg.type === "runVat";
   if (msg.type === "runScoped") {
-    if (!sameSite(previous, msg)) throw Error(SITE_CHANGED);
+    if (!sameSite(previous, msg) || previous.vat) throw Error(SITE_CHANGED);
     if (!validScope(msg)) throw Error("받을 자료와 급여 귀속월을 다시 선택해 주세요.");
   }
+  if (msg.type === "runVat" && (!sameSite(previous, msg) || !previous.vat)) throw Error(SITE_CHANGED);
   const tabs = await chrome.tabs.query({ url: SITE });
   const mains = tabs.filter((t) => (t.title || "").startsWith("메인화면"));
   if (!mains.length) {
@@ -141,24 +158,28 @@ async function prepare(msg, previous) {
   }
   if (mains.length > 1) throw Error("위하고 메인화면이 여러 개입니다. 받을 업체의 메인화면 하나만 남겨 주세요.");
   const tab = mains[0];
-  const site = identity(tab.id, tab.title);
+  const site = vat ? vatIdentity(tab.id, tab.title) : identity(tab.id, tab.title);
   if (!site || tab.status === "loading") throw Error("위하고 업체와 연도가 표시되면 다시 확인해 주세요.");
   if (pending !== msg) return;
-  if (msg.type === "probe") {
+  if (msg.type === "probe" || msg.type === "probeVat") {
     await ensureContent(tab.id);
     if (pending !== msg) return;
-    const answer = await chrome.tabs.sendMessage(tab.id, { type: "probe" });
+    const answer = await chrome.tabs.sendMessage(tab.id, { type: msg.type });
     if (pending !== msg) return;
-    if (!answer?.nonce || answer.company !== site.company || answer.year !== site.year) throw Error(SITE_CHANGED);
-    prepared = { ...site, nonce: answer.nonce, id: msg.id };
-    return { type: "site", ...site };
+    if (!answer?.nonce || answer.company !== site.company || (!vat && answer.year !== site.year) ||
+        !Number.isInteger(answer.year)) {
+      throw Error(SITE_CHANGED);
+    }
+    const found = { ...site, year: answer.year };
+    prepared = { ...found, nonce: answer.nonce, id: msg.id, vat };
+    return { type: "site", ...found };
   }
 
-  if (!sameSite(site, msg)) throw Error(SITE_CHANGED);
+  if (vat ? !stillSite(previous, tab.id, tab.title) : !sameSite(site, msg)) throw Error(SITE_CHANGED);
   // 확인 단계에서는 탭 활성화도 하지 않는다. 실제 요청 시에도 창은 앞으로 가져오지 않는다.
   await chrome.tabs.update(tab.id, { active: true });
   if (pending !== msg) return;
-  const current = { ...previous, id: msg.id, months: msg.months, kinds: msg.kinds, files: [], request: null };
+  const current = { ...previous, id: msg.id, months: vat ? [] : msg.months, kinds: vat ? ["vat"] : msg.kinds, files: [], request: null };
   job = current;
   const reply = await chrome.tabs.sendMessage(tab.id, { ...msg, nonce: current.nonce });
   if (job !== current) return;
@@ -187,11 +208,11 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   const reload = change.status === "loading";
-  if (prepared?.tabId === tabId && (reload || (change.title && !sameSite(prepared, identity(tabId, change.title))))) {
+  if (prepared?.tabId === tabId && (reload || (change.title && !stillSite(prepared, tabId, change.title)))) {
     prepared = null;
   }
   if (job?.tabId !== tabId) return;
-  if (change.title?.startsWith("메인화면") && !sameSite(job, identity(tabId, change.title))) {
+  if (change.title?.startsWith("메인화면") && !stillSite(job, tabId, change.title)) {
     failJob(SITE_CHANGED);
   } else if (change.status === "complete") {
     // 같은 문서 안에서 메뉴를 바꿔도 탭 상태가 바뀔 수 있다. 실제 문서가 바뀌었는지 확인한다.
