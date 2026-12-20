@@ -65,12 +65,16 @@ async function browser(manual = false, start = scoped) {
     document: { title: tab.title, hasFocus: () => true, getElementById: () => null },
     location: new URL("https://smarta.wehagot.com/"), crypto, setTimeout, clearTimeout,
     TextEncoder, URL, URLSearchParams, Blob, AbortSignal, btoa,
-    PerformanceObserver: class { observe() {} },
+    PerformanceObserver: class { constructor(fn) { this.emit = fn; } observe() { env.resource = (entry) => this.emit({ getEntries: () => [entry] }); } },
     KeyboardEvent: class { constructor(type, init) { Object.assign(this, init, { type }); } },
   };
   // 닫힌 함수에 시험용 화면만 연결한다.
   vm.runInNewContext(script("content.js").replace(/\}\)\(\);\s*$/, `
     window.download = download;
+    window.arriveAtPayroll = () => {
+      menu = goMain = async () => {};
+      makePanel = () => ({ status() {}, log() {}, done() {} });
+    };
     window.vat = { ledger: (rows, env) => ledgerGrid(rows, env), quiet: () => { makePanel = () => ({ log() {}, status() {}, done() {} }); } };
     window.direct = {
       monthly: (ctx) => monthly(ctx),
@@ -103,10 +107,11 @@ async function browser(manual = false, start = scoped) {
     window.grid = (canvas) => {
       quiet = async () => {};
       isEmpty = (grid) => grid.empty;
-      return filledGrid(() => canvas, async () => {});
+      return filledGrid(() => canvas, async () => true);
     };
-    window.month = async (states) => {
-      typeIn = settle = dismiss = async () => {};
+    window.month = async (states, onQuery = () => {}) => {
+      typeIn = async () => onQuery();
+      settle = dismiss = async () => {};
       choose = async () => states.shift();
       const value = { offsetParent: 1, textContent: "2026.01", getBoundingClientRect: () => ({left:0,top:0}) };
       document.querySelectorAll = () => [value, {...value,textContent:""}];
@@ -271,11 +276,18 @@ test("다른 달의 급여대장을 이번 달 경로에 저장하거나 완료 
   assert.deepEqual(await b.finish(), ["pay/가상상사-202601.xlsx"]);
 });
 
-test("월 구분 목록은 세 번 모두 비었을 때만 자료 없음이다", async () => {
+test("월 구분 목록: 세 번 빈 목록과 그 달 지급 조회의 정상 응답이 둘 다 있어야 자료 없음", async () => {
   const b = await browser();
-  assert.equal(await b.month(["empty", "empty", "empty"]), "none");
-  assert.equal(await b.month(["nomatch", "nomatch", "empty"]), "check");
-  assert.equal(await b.month(["empty", "empty", "nomatch"]), "check");
+  let now = 100;
+  b.env.Date = class extends Date { static now() { return now; } };
+  b.env.performance = { now: () => now };
+  b.env.setTimeout = (fn,ms) => { now += ms; return setImmediate(fn); };
+  const queried = (ym) => () => b.env.resource({ name: "https://api.wehago.com/smarta/swsa0101/func/pay_right/?ym_rvrs=" + ym, startTime: now, responseStatus: 200 });
+  assert.equal(await b.month(["empty", "empty", "empty"]), "check");
+  assert.equal(await b.month(["empty", "empty", "empty"], queried("202512")), "check");
+  assert.equal(await b.month(["empty", "empty", "empty"], queried("202601")), "none");
+  assert.equal(await b.month(["nomatch", "nomatch", "empty"], queried("202601")), "check");
+  assert.equal(await b.month(["empty", "empty", "nomatch"], queried("202601")), "check");
 });
 
 test("예/아니오 확인 창이 떠 있으면 키를 보내지 않고 멈추며 그 창의 글을 알린다", async () => {
@@ -488,6 +500,68 @@ test("서버에서 바로 받으면 위하고와 같은 서명으로 탭의 업�
   assert.deepEqual(await b.finish(), ["Taxass 급여자료/가상상사 2026/가상상사-202601.xlsx"]);
 });
 
+test("서버 급여: 필수 합계 누락·사원 교체·중복·공란은 파일 대신 확인 필요, 0원·순서 변경은 허용", async () => {
+  const rowsWith = (fn) => DECEMBER.map((r,i) => fn({...r}, i));
+  const variants = [
+    [() => rowsWith((r,i) => { if (!i) delete r["997"]; return r; }), false],
+    [() => rowsWith((r,i) => !i ? {...r, "997": null} : r), false],
+    [() => rowsWith((r,i) => !i ? {...r, "001":"902"} : r), false],
+    [() => rowsWith((r,i) => !i ? {...r, "001":"104"} : r), false],
+    [() => rowsWith((r,i) => !i ? {...r, "001":""} : r), false],
+    [() => [...DECEMBER].reverse(), true],
+    [() => rowsWith((r,i) => !i ? {...r,...Object.fromEntries(HEAD.slice(5).map(h=>[h.code, 0]))} : r), true],
+  ];
+  for (const [rows, valid] of variants) {
+    const b = await browser();
+    const s = server(b, c => c.path === "excel/export/" ? rows() : normal({})(c));
+    const text = await b.env.window.direct.monthly(job([12]));
+    assert.equal(s.saved.length, valid ? 1 : 0);
+    assert.equal(text.includes("확인 필요 12월"), !valid);
+  }
+});
+
+test("2월의 명시적 빈 응답 뒤 3월만 서버가 실패하면 이미 받은 1월과 빈 2월은 재조회하지 않는다", async () => {
+  const b = await browser();
+  const ctx = job([1,2,3,4]);
+  const s = server(b, c => c.form.get("ym_rvrs") === "202603" ? 400 : normal({"202602":[]})(c));
+  let retried;
+  b.env.window.direct.screen(async c => { retried = [...c.months]; c.empty = [4]; return "확인 필요 3월"; });
+  const summary = await b.env.window.direct.monthly(ctx);
+  assert.deepEqual(s.saved, ["가상상사-202601.xlsx"]);
+  assert.deepEqual(retried, [3,4]);
+  assert.deepEqual([...ctx.empty], [2,4]);
+  assert.match(summary,/확인 필요 3월/);
+});
+
+test("화면의 빈 퇴직소득 표: 이번 조회의 해당 응답 없이 자료 없음으로 확정하지 않는다", async () => {
+  for (const kind of ["none", "other", "http-error", "unknown-status", "previous", "wrong-period", "ok"]) {
+    const b = await browser(true);
+    b.env.window.arriveAtPayroll();
+    let now = 100, clicks = 0;
+    const box = (textContent,left,top,width,height) => ({textContent,children:[],offsetParent:1,getBoundingClientRect:()=>({left,top,right:left+width,bottom:top+height,width,height})});
+    const empty = box("데이터가 없습니다.",10,120,100,20), grid = box("",0,95,400,300);
+    const conds = [box("2026.01",0,5,65,20),box("2026.12",90,5,65,20)];
+    const btn = {...box("조회",0,20,40,20), click() {
+      clicks++;
+      if (kind !== "none") b.env.resource({
+        name: "https://api.wehago.com/smarta/" + (kind === "other" ? "common/condition/" : "swre0103/retire/") + (kind === "wrong-period" ? "?dt_payfrom=202501" : ""),
+        responseStatus: kind === "http-error" ? 500 : kind === "unknown-status" ? 0 : 200, startTime: kind === "previous" ? 1 : now,
+      });
+    }};
+    b.env.performance = {now:()=>now,getEntriesByType:()=>[]};
+    b.env.document.querySelectorAll = q => q==="button"?[btn]:q==="*"?[empty,btn]:q==="canvas"?[grid]:q===".LS_saoinput .fakeinput"?conds:[];
+    b.env.Date = class extends Date { static now(){return now;} };
+    b.env.setTimeout = (fn,ms)=>{now+=ms;return setImmediate(fn);};
+    b.env.clearTimeout = clearImmediate;
+    await b.send({type:"probe",id:1});
+    await b.send({...scoped,kinds:["retirement"],months:[]});
+    const done = await settled(b);
+    assert.ok(clicks >= 2);
+    assert.deepEqual([...done.emptyKinds], kind === "ok" ? ["retirement"] : [], kind);
+    assert.deepEqual([...done.todo], kind === "ok" ? [] : ["퇴직소득"], kind);
+  }
+});
+
 test("서버 급여대장 엑셀은 1·2행 머리글, 사원 행, 맨 아래 합계로 위하고 파일과 같은 칸에 쓴다", async () => {
   const b = await browser();
   const xml = sheetXml(b.env.window.direct.xlsx(HEAD, DECEMBER));
@@ -655,7 +729,7 @@ test("일괄입력을 쓰지 않는 업체의 일용직은 일용근로소득지
   assert.ok(bytes.equals(readFileSync(join(__dirname, "direct", "가상상사-일용직-2024.xlsx"))), "두 표는 같은 엑셀 모양으로 쓴다");
 });
 
-test("2021년 이전 일용직은 일괄입력 자료가 없으면 지급명세 쪽을 묻지 않고 화면으로 받는다", async () => {
+test("2021년 일용직은 일괄입력 자료가 없으면 지급명세 쪽을 묻지 않고 화면으로 받는다", async () => {
   const b = await browser(false, { ...scoped, year: 2021, kinds: ["daily"] });
   const s = yearlyServer(b, () => ({ grp3: [] }));
   b.env.performance = { getEntriesByType: () => PAGE_REQUESTS.map((name) => ({ name: name.replace("ym_insa=2026", "ym_insa=2021") })) };

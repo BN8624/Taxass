@@ -111,16 +111,29 @@
   // 위하고 서버 요청 수. 브라우저의 요청 기록은 250개에서 차므로 기록 대신 관찰자로 센다.
   let apiSeen = 0;
   // 서버에서 바로 받을 때 업체 키를 읽으려고 최근 요청 주소도 남긴다(브라우저 기록이 차도 새 요청은 여기 남는다).
-  const apiUrls = [];
+  const recentRequests = [];
   new PerformanceObserver((list) => {
     for (const e of list.getEntries()) {
       if (!e.name.includes("api.wehago.com/smarta")) continue;
       apiSeen++;
-      apiUrls.push(e.name);
-      if (apiUrls.length > 50) apiUrls.shift();
+      recentRequests.push(e);
+      if (recentRequests.length > 50) recentRequests.shift();
     }
   }).observe({ type: "resource" });
   const apiCount = () => apiSeen;
+  // 다른 화면의 조회, 클릭 전에 시작한 요청, 4xx/5xx와 상태 비공개(0)는 빈 표의 근거가 아니다.
+  // 조건이 URL에 있는 GET은 그 값도 대조한다. POST의 기간은 화면 조건으로 확인한다.
+  const requestClock = () => globalThis.performance?.now?.() ?? Infinity;
+  function successfulQuery(start, path, params = {}, requiredParam = null) {
+    const entry = recentRequests.findLast((e) => {
+      if (!(e.startTime >= start)) return false;
+      const u = new URL(e.name);
+      return u.origin === "https://api.wehago.com" && u.pathname === path &&
+        (!requiredParam || u.searchParams.has(requiredParam)) &&
+        Object.entries(params).every(([k, v]) => !u.searchParams.has(k) || u.searchParams.get(k) === v);
+    });
+    return !!entry && entry.responseStatus >= 200 && entry.responseStatus < 300;
+  }
   // 위하고 서버 요청이 ms 동안 더 끝나지 않을 때까지 기다린다.
   // 요청은 끝나야 세어지므로 이것만으로 다 불러왔다고 보지 않고, 화면 값으로 한 번 더 확인한다.
   async function quiet(ms = 700, limit = 30000) {
@@ -190,13 +203,15 @@
   async function clearNoData() {
     while (await dialogOk("조회할 데이터가 존재하지 않습니다", 100));
   }
-  async function query() {
+  async function query(path, params) {
     front();
     const b = button("조회");
     if (!b) throw new Error("조회 단추를 찾지 못했습니다.");
     const n = apiCount();
+    const start = requestClock();
     b.click();
     await settle(n);
+    return !!path && successfulQuery(start, path, params);
   }
   // 메뉴를 이동하는 동안에도 제목에 표시된 업체·기수가 달라지면 더 진행하지 않는다.
   function front() {
@@ -441,23 +456,36 @@
     }
     if (fields()[i] !== want) throw new Error(`정산년월 끝을 ${want}로 넣지 못했습니다(${fields()[i] || "빈칸"}).`);
   }
-  async function queryOrFail() {
-    await query();
+  async function queryOrFail(path, params) {
+    const replied = await query(path, params);
     if (await dismiss()) throw new Error("조회 조건이 빠졌다고 나옵니다.");
+    return replied;
   }
   // 자료가 든 표를 찾는다. 비어 보이면 더 기다려 보고, 다시 조회해 본 뒤에야 비었다고 본다.
   async function filledGrid(find, again = queryOrFail, blank = isEmpty) {
+    let replied = false;
     for (let t = 0; t < 3; t++) {
       if (t === 1) await quiet(2000);
       if (t === 2) {
-        await again();
+        replied = await again();
         await quiet(2000);
       }
       const g = find();
       if (!g && t === 2) throw new Error("다시 조회해도 결과 표를 찾지 못했습니다.");
       if (g && !blank(g) && !fault("grid")) return g;
     }
+    if (!replied) throw new Error("이번 조회의 정상 응답을 확인하지 못해 빈 표를 자료 없음으로 처리하지 않았습니다.");
     return null;
+  }
+  function annualGrid(ctx, find, path, index, end = ctx.year + "12") {
+    const from = ctx.year + "01";
+    return filledGrid(find, async () => {
+      const params = {ym_insa: String(ctx.year), dt_from: from, dt_to: end, dm_fndbegin: from, dm_fndend: end,
+        dt_payfrom: from, dt_payto: end};
+      const answered = await queryOrFail(path, params);
+      const f = fields();
+      return answered && f[index]?.replace(".", "") === from && f[index + 1]?.replace(".", "") === end;
+    });
   }
   const NONE = "자료 없음(다시 조회해도 없음)";
 
@@ -477,15 +505,22 @@
       return (f[0] || "").endsWith("." + mm) && (f[1] || "").startsWith("2.") && !/^\d{4}\.\d{2}\.\d{2}/.test(f[2] || "") && !!g && isEmpty(g);
     };
     // 덜 불러온 것과 구별하려고 요청이 잠잠해진 뒤 한 번 더 본다.
+    let lookupStart;
+    const monthReplied = () => {
+      const ym = fields()[0]?.replace(".", "");
+      return /^\d{6}$/.test(ym) && ym.endsWith(mm) && (!scope || ym.slice(0, 4) === String(scope.year)) &&
+        successfulQuery(lookupStart, "/smarta/swsa0101/func/pay_right/", { ym_rvrs: ym }, "ym_rvrs");
+    };
     const stillBlank = async () => {
       if (!blank()) return false;
       await quiet(1500);
-      return !copyPrompt() && blank();
+      return !copyPrompt() && blank() && monthReplied();
     };
     let emptyCount = 0;
     for (let t = 0; t < 3; t++) {
       try {
         if (await refuseCopy(0)) return "none";
+        lookupStart = requestClock();
         const r = await typeMonth(mm, ready);
         if (r) return r;
       } catch (e) {
@@ -548,7 +583,7 @@
         const c = await choose(controls()[1], (x) => x.startsWith("2."));
         if (await refuseCopy(0)) return "none";
         if (c !== "ok") {
-          if (c === "empty") emptyCount++;
+          if (c === "empty" && monthReplied()) emptyCount++;
           return null;
         }
         await queryOrFail();
@@ -594,7 +629,7 @@
     const hash = new URLSearchParams(location.hash.split("?")[1] || "");
     const [cno, tax, gisu] = ["cNum", "taxNum", "taxAccounts"].map((k) => hash.get(k) || "");
     const past = typeof performance === "undefined" ? [] : performance.getEntriesByType("resource").map((e) => e.name);
-    const seen = [...past, ...apiUrls]
+    const seen = [...past, ...recentRequests.map((e) => e.name)]
       .filter((u) => u.startsWith(API + "/smarta/"))
       .map((u) => new URL(u).searchParams)
       .filter((p) => p.get("cno") === cno && p.get("cno_taxnum") === tax && p.get("gisu") === gisu && (year === null ? !!p.get("ym_insa") : p.get("ym_insa") === String(year)))
@@ -994,12 +1029,11 @@
 
   // 그 달의 '2. 급여+상여' 지급 건을 서버에서 읽어 위하고와 같은 급여대장 엑셀로 저장한다.
   // 지급 건이 없으면 자료 없음, 지급일이 여러 개면 화면에서 고르는 기준을 알 수 없어 확인 필요로 둔다.
-  async function monthlyDirect(ctx) {
+  async function monthlyDirect(ctx, progress) {
     const keys = companyKeys(ctx.year);
-    const got = [];
-    const none = [];
-    const check = [];
+    const { got, none, check } = progress;
     for (const m of ctx.months) {
+      if (got.includes(m) || none.includes(m) || check.includes(m)) continue;
       const mm = String(m).padStart(2, "0");
       const ym = ctx.year + mm;
       ctx.status(`월별 급여대장 ${m}월`);
@@ -1016,8 +1050,10 @@
       }
       const pay = { ym_rvrs: ym, fg_pay: "2", dt_pay: dates[0] };
       const people = await wehago(keys, PAY + "saempinfo/", { ...pay, recalcFlag: "false", cd_emp_type: "1", mode: "0", sort: "1" }, true);
-      const codes = Array.isArray(people) ? people.map((p) => p.cd_emp).filter(Boolean) : [];
-      if (!codes.length) {
+      const code = (v) => typeof v === "string" || Number.isSafeInteger(v) ? String(v).trim() : "";
+      const codes = Array.isArray(people) ? people.map((p) => code(p?.cd_emp)) : [];
+      const wanted = new Set(codes);
+      if (!codes.length || wanted.has("") || wanted.size !== codes.length) {
         check.push(m);
         continue;
       }
@@ -1025,7 +1061,11 @@
       const head = await wehago(keys, PAY + "excel/export_header/", ask, true);
       const rows = await wehago(keys, PAY + "excel/export/", ask, true);
       if (!Array.isArray(head) || !Array.isArray(rows)) throw new ApiError("급여대장 자료를 읽지 못했습니다");
-      if (rows.length !== codes.length) {
+      const returned = new Set(rows.map((r) => code(r?.["001"])));
+      const totals = ["997", "999", ...(head.some((h) => h.code === "998") ? ["998"] : [])];
+      const hasTotal = (v) => (typeof v === "number" || (typeof v === "string" && v.trim() !== "")) && Number.isSafeInteger(Number(v));
+      if (rows.length !== wanted.size || returned.size !== wanted.size || codes.some((c) => !returned.has(c)) ||
+          rows.some((r) => totals.some((key) => !hasTotal(r?.[key])))) {
         check.push(m);
         continue;
       }
@@ -1034,21 +1074,29 @@
       await saveFile(`${ctx.folder}/{name}`, bytes, `${ctx.company}-${want}`, want);
       got.push(m);
     }
-    ctx.empty = none;
+    return monthlyDirectResult(progress);
+  }
+  function monthlyDirectResult({got, none, check}) {
     return (
       `서버에서 ${got.length}개월 받음` +
       (none.length ? `, 자료 없음 ${none.join("·")}월` : "") +
-      (check.length ? `, 확인 필요 ${check.join("·")}월(지급일이 여러 개이거나 사원 목록이 비어 손으로 받아 주세요)` : "")
+      (check.length ? `, 확인 필요 ${check.join("·")}월(지급일·사원 명단·필수 합계를 확인해 주세요)` : "")
     );
   }
-  // 서버에서 바로 받다가 막히면(위하고가 요청 방식을 바꾼 경우 등) 이번 달부터가 아니라 처음부터 화면으로 받는다.
+  // 확인한 파일·빈 달은 유지하고, 서버가 막힌 달 이후만 화면으로 받는다.
   async function monthly(ctx) {
+    const progress = ctx.monthlyProgress ??= { got: [], none: ctx.empty, check: [] };
     try {
-      return await monthlyDirect(ctx);
+      return await monthlyDirect(ctx, progress);
     } catch (e) {
       if (!(e instanceof ApiError) || stopped) throw e;
       ctx.log(`서버에서 바로 받지 못해 화면으로 받습니다: ${e.message}`, true);
-      return monthlyScreen(ctx);
+      const months = ctx.months.filter((m) => !progress.got.includes(m) && !progress.none.includes(m) && !progress.check.includes(m));
+      const pending = { ...ctx, months, empty: [] };
+      const prior = months.length !== ctx.months.length ? monthlyDirectResult(progress) + "; " : "";
+      const text = await monthlyScreen(pending);
+      ctx.empty = [...new Set([...progress.none, ...pending.empty])];
+      return prior + text;
     }
   }
 
@@ -1071,8 +1119,8 @@
 
   // 일용직 지급명세서(제출집계표). 인사환경설정이 '일괄'인 업체는 일용직급여일괄입력(SWSA0113)에, 아닌 업체는
   // 일용근로소득지급명세(SWSA0108)의 '2. 조회'에 자료가 있다. 두 표는 열이 같다(2026-12-20 덕양 2024·영진상회 2026 대조).
-  // 설정값을 읽는 대신 일괄 쪽을 먼저 묻고 비었으면 지급명세 쪽을 묻는다. 2021년 이전 지급명세 화면은 조회 값(str_1)이
-  // 달라 서버로 묻지 않는다. 둘 다 비었으면 null을 돌려 화면으로 받게 한다.
+  // 설정값을 읽는 대신 일괄 쪽을 먼저 묻고 비었으면 지급명세 쪽을 묻는다. 2021년까지는 지급명세 화면의 조회 값(str_1)이
+  // 확인되지 않아 서버로 묻지 않는다. 일괄 쪽 결과가 비고 지급명세 자료를 확인하지 못하면 화면으로 받는다.
   async function dailyDirect(ctx) {
     const keys = companyKeys(ctx.year);
     ctx.status("일용직");
@@ -1227,7 +1275,8 @@
     }
     await fullYear(1);
     await queryOrFail();
-    const g = await filledGrid(() => gridBelow("2.소득자 인적사항"));
+    const g = await annualGrid(ctx, () => gridBelow("2.소득자 인적사항"),
+      hint === "일용직 급여일괄입력" ? "/smarta/swsa0113/payment/" : "/smarta/swsa0108/submission/", 1);
     if (!g) return `${NONE}(${hint})`;
     await exportGrid(g, 60, `${ctx.folder}/${ctx.company}-일용직-${ctx.year}.xlsx`);
     return `받음(${hint})`;
@@ -1244,7 +1293,7 @@
       await nextJanuary(1, Number(ctx.year) + 1);
       await queryOrFail();
     }
-    const g = await filledGrid(() => gridBelow(null));
+    const g = await annualGrid(ctx, () => gridBelow(null), "/smarta/swym0102/", 0, ctx.deferred ? Number(ctx.year) + 1 + "01" : ctx.year + "12");
     if (!g) return NONE;
     // 머리글이 세 줄(약 80px)이라 그 아래 첫 사람 줄을 우클릭한다.
     await exportGrid(g, 100, `${ctx.folder}/${ctx.company}-중도퇴사자-${ctx.year}.xlsx`);
@@ -1257,7 +1306,7 @@
     await typeIn(controls()[4], "");
     await dismiss();
     await queryOrFail();
-    const g = await filledGrid(() => gridBelow(null));
+    const g = await annualGrid(ctx, () => gridBelow(null), kind === "사업소득" ? "/smarta/swbu0103/tab1/" : "/smarta/swet0107/other/tab01", 1);
     if (!g) return NONE;
     await exportGrid(g, 40, `${ctx.folder}/${ctx.company}-${kind}-${ctx.year}.xlsx`);
     return "받음";
@@ -1267,7 +1316,7 @@
     await menu(G_RETIRE, "퇴직금정산조회");
     await fullYear(0, true);
     await queryOrFail();
-    const g = await filledGrid(() => gridBelow(null));
+    const g = await annualGrid(ctx, () => gridBelow(null), "/smarta/swre0103/retire/", 0);
     if (!g) return NONE;
     await exportGrid(g, 40, `${ctx.folder}/${ctx.company}-퇴직소득-${ctx.year}.xlsx`);
     return "받음";
