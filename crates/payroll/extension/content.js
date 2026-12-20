@@ -683,6 +683,180 @@
     return [top, sub, ...body, total];
   }
 
+  // 나머지 자료는 위하고 표를 우클릭 '엑셀변환'한 파일과 같은 칸으로 쓴다. 열·머리글·합계 규칙은 위하고 화면 스크립트의
+  // 표 정의(SWSA0113 Tab1_bottom_grid, SWYM0102 Grid0, SWBU0103 Grid1, SWET0107 Grid1, SWRE0103 Grid)에서 옮겼고
+  // 2026-12-20 실제 업체에서 화면으로 받은 파일과 칸마다 대조했다. 글자 칸은 글자, 금액 칸은 숫자,
+  // 합계 줄은 쉼표 넣은 글자(0이면 빈칸)이고 쉼표 없는 숫자 글자는 위하고처럼 숫자 칸이 된다.
+  const amount = (v) => {
+    const n = v == null || v === "" ? 0 : Number(v);
+    if (!Number.isFinite(n)) throw new ApiError("금액이 숫자가 아닙니다");
+    return n;
+  };
+  const words = (v) => (v == null ? "" : String(v));
+  const footText = (v) => (amount(v) === 0 ? "" : amount(v).toLocaleString("en-US"));
+  const footCell = (t) => (/^-?\d+$/.test(t) ? Number(t) : t);
+  const yearMonth = (v) => (words(v).length >= 6 ? words(v).slice(0, 4) + "-" + words(v).slice(4, 6) : words(v));
+  const yearMonthDay = (v) => (words(v).length === 8 ? `${words(v).slice(0, 4)}-${words(v).slice(4, 6)}-${words(v).slice(6)}` : words(v));
+  const starred = (v) => (words(v).length === 13 ? words(v).slice(0, 6) + "-*******" : words(v));
+  const nation = (v) => ({ 0: "내", 1: "외" })[words(v)] ?? words(v);
+  const pad2 = (v) => (words(v).length === 1 ? "0" + words(v) : words(v));
+  const INCOME_FOOT = ["연간소득계", "소액징수계", "소액제외계"];
+
+  function dailyGrid(rows) {
+    const top = ["No", "17.성명", "18.외국인여부", "19.주민등록번호", "20.지급월", "귀속", "", "", "24.총지급액(과세소득)", "25.비과세소득", "원천징수세액", "", "마감"];
+    const sub = ["", "", "", "", "", "21.근무월", "22.근무일수", "23.최종근무일", "", "", "26.소득세", "27.지방소득세", ""];
+    const body = rows.map((r, i) => [
+      i + 1,
+      words(r.nm_emp),
+      words(r.fg_forg) === "1" ? "O" : " ",
+      words(r.no_social).length === 13 ? words(r.no_social).slice(0, 6) + "-" + words(r.no_social).slice(6) : words(r.no_social),
+      words(r.ym_pay).length === 6 ? words(r.ym_pay).slice(4) : words(r.ym_pay),
+      pad2(r.ym_rvrs),
+      words(r.ym_rvrsdd),
+      pad2(r.last_duty_day),
+      amount(r.am_duty),
+      amount(r.am_taxfree),
+      amount(r.am_incomtax),
+      amount(r.am_resitax),
+      ({ 0: "X", 1: "O", 2: "O" })[words(r.yn_close)] ?? words(r.yn_close),
+    ]);
+    return [top, sub, ...body];
+  }
+
+  // 한 사람이 세 줄이다: 열마다 [1줄, 2줄, 3줄] 값. 빈 이름은 위하고 표의 빈 자리다.
+  const EXIT_COLUMNS = [
+    [["now_am_pay", "급여총액(현)"], ["now_am_allow", "상여+인정상여"], ["now_am_stockbuy", "주식매수+우리사주+임원퇴직+직무발명(현)"]],
+    [["payment_am_pay", "급여총액(종전+납세)"], ["payment_am_allow", "상여+인정상여(종전+납세)"], ["payment_am_stockbuy", "주식매수+우리사주+임원퇴직+직무발명(종전+납세)"]],
+    [["now_tax_forglabor", "국외근로(현)"], ["now_am_prdtlabor", "생산직야간근로(현)"], ["payment_tax_exemption", "제출비과세(종전+납세)"]],
+    [["payment_tax_forglabor", "국외근로(종전+납세)"], ["payment_am_prdtlabor", "생산직야간근로(종전+납세)"], ["payment_tax_nhfreeetc", "미제출비과세(종전+납세)"]],
+    [["now_am_baby", "출산보육수당(현)"], ["now_am_foreign", "외국인근로자(현)"], ["", ""]],
+    [["payment_am_baby", "출산보육수당(종전+납세)"], ["payment_am_foreign", "외국인근로자(종전+납세)"], ["", ""]],
+    [["now_tax_exemption", "제출비과세(현)"], ["now_tax_nhfreeetc", "미제출비과세(현)"], ["", ""]],
+    [["am_totpay", "총급여"], ["am_unempdedt", "근로소득공제"], ["am_unemp", "근로소득금액"]],
+    [["am_mydedt", "본인공제"], ["am_wifededt", "배우자공제"], ["am_famdedt", "부양가족"]],
+    [["am_oldfamdedt", "경로우대"], ["am_disaster", "장애인"], ["am_womandedt", "부녀자"]],
+    [["", ""], ["am_childsdedt", "자녀세액공제"], ["mn_9_1_1", "장기집합투자증권저축"]],
+    [["mn_1_1_1", "한부모"], ["public_deduction", "공적연금보험공제"], ["am_nationpen", "국민연금"]],
+    [["mn_10_1_1", "연금계좌"], ["premium", "보험료"], ["mn_15_1_1", "의료비"]],
+    [["mn_16_1_1", "교육비"], ["mn_housing", "주택차입원리금"], ["am_lgbarrpay", "주택차입이자"]],
+    [["mn_26_1_1", "월세액"], ["mn_32_1_1", "기부금(이월금)"], ["sum_specdedt", "특별소득공제 계"]],
+    [["am_spstanddedt", "표준세액공제"], ["am_calcincome", "차감소득금액"], ["am_inpendedt", "개인연금"]],
+    [["am_uniondedt", "투자조합"], ["am_enprdedt", "소기업등 공제부금"], ["mn_14_1_1", "보장성보험"]],
+    [["housing_saving", "주택마련저축"], ["", ""], ["am_carddedt", "신용카드"]],
+    [["am_ouruniondedt", "우리사주조합 출연금"], ["am_etcdedt", "그밖의 소득공제계"], ["mn_2_1_1", "소득공제 종합한도 초과"]],
+    [["am_standent", "종합소득 과세표준"], ["am_calctax", "산출세액"], ["am_incomtax", "세액감면"]],
+    [["am_unempincom", "근로소득 세액공제"], ["am_uniontax", "납세조합"], ["am_housebor", "주택차입"]],
+    [["mn_5", "기부금"], ["am_forgtax", "외국납부"], ["sum_tax", "세액공제"]],
+    [["am_adopt", "출산 입양"], ["", ""], ["", ""]],
+    [["am_deciincom", "결정소득세"], ["am_deciresi", "결정지방소득세"], ["am_decispec", "결정농특세"]],
+    [["am_bfoincom", "종전소득세"], ["am_bforesi", "종전지방소득세"], ["am_bfospec", "종전농특세"]],
+    [["am_curincom", "주현소득세"], ["am_curresi", "주현지방소득세"], ["am_curspec", "주현농특세"]],
+    [["mn_22_1_1", "납부특례소득세"], ["mn_23_1_1", "납부특례지방소득세"], ["mn_24_1_1", "납부특례농특세"]],
+    [["am_minusincom", "차감소득세"], ["am_minusresi", "차감지방소득세"], ["am_minusspec", "차감농특세"]],
+  ];
+  function exitsGrid(rows) {
+    const head = [0, 1, 2].map((k) => [k ? "" : "No", ["사원코드", "사원명", "정산년월"][k], ...EXIT_COLUMNS.map((c) => c[k][1])]);
+    const first = [(r) => words(r.cd_emp), (r) => words(r.nm_krname), (r) => yearMonth(r.ym_settle)];
+    const body = rows.flatMap((r, i) => [0, 1, 2].map((k) => [k ? "" : i + 1, first[k](r), ...EXIT_COLUMNS.map((c) => (c[k][0] ? amount(r[c[k][0]]) : ""))]));
+    // 사원코드가 빈 줄은 한 사람의 합계 줄이라 합계·인원에서 뺀다(위하고 표의 합계 줄 규칙, 2026-12-20 9줄 중 5명).
+    const counted = rows.filter((r) => words(r.cd_emp) !== "");
+    const foot = [0, 1, 2].map((k) => [
+      k ? "" : " ",
+      ["총  계", "", `${counted.length}명`][k],
+      ...EXIT_COLUMNS.map((c) => (c[k][0] ? footCell(footText(counted.reduce((s, r) => s + amount(r[c[k][0]]), 0))) : "")),
+    ]);
+    return [...head, ...body, ...foot];
+  }
+
+  // 사업소득조회 첫 탭(2021년 이후 표). 소액·연말 칸과 세율 비우기는 위하고 조회 후처리와 같다.
+  function businessGrid(up, down) {
+    const top = ["소득자명", "주민(외국인)등록번호", "", "소득구분", "귀속년월", "지급년월일", "지급액", "세율(%)", "학자금상환액", "소득세", "지방소득세", "예술인경비", "고용보험료", "특고인경비", "고용보험료", "산재보험료", "차인지급액", "소액", "연말"];
+    const money = ["am_iclpay", "am_income", "am_inhabit", "mn_1_2_1", "mn_2_2_1", "mn_1_2_2", "mn_2_2_2", "mn_3_2_2", "custom_am_total"];
+    const body = up.map((r) => {
+      const soyek = words(r.custom_yn_soyek);
+      const year = words(r.yn_year);
+      let marks = ["", ""];
+      if (soyek === "0" && (year === "" || year === "0")) marks = ["O", "O"];
+      else if ((soyek === "0" || soyek === "") && year === "1") marks = ["O", ""];
+      else if (soyek === "1" && (year === "" || year === "0")) marks = ["", "O"];
+      const sub = r.row_color !== undefined;
+      return [
+        words(r.nm_krname),
+        nation(r.yn_for),
+        starred(r.no_social),
+        words(r.nm_ctrld),
+        yearMonth(r.ym_rvrs),
+        yearMonthDay(r.dt_pay),
+        amount(r.am_pay),
+        sub ? "" : words(r.rt_pay),
+        ...money.map((k) => amount(r[k])),
+        ...(sub ? ["", ""] : marks),
+      ];
+    });
+    // 산재보험료만 위하고가 합계를 따로 주지 않아 표의 합(첫 합계 줄)을 쓴다.
+    const injury = footText(up.reduce((s, r) => s + amount(r.mn_3_2_2), 0));
+    const foot = INCOME_FOOT.map((label, k) => {
+      const d = down[k] || {};
+      const sum = (f) => footCell(footText(d[f]));
+      return ["", "", label, d.nm_ctrld == null || d.nm_ctrld === 0 ? "" : words(d.nm_ctrld), "", "", sum("am_pay"), "", sum("am_iclpay"), sum("am_income"), sum("am_inhabit"), sum("mn_1_2_1"), sum("mn_2_2_1"), sum("mn_1_2_2"), sum("mn_2_2_2"), k ? "" : footCell(injury), sum("custom_am_total"), "", ""];
+    });
+    return [top, ...body, ...foot];
+  }
+
+  // 기타소득조회 첫 탭(2021년 이후 표). 비과세소득(77 소득)·예술인(62·75)·특고인(62) 열은 그 소득이 있을 때만 보인다.
+  function otherGrid(data, footer) {
+    const has = (...codes) => data.some((r) => codes.includes(words(r.cd_income)));
+    const cols = [
+      ["am_pay", "지급금액", "p_sum_pay"],
+      ["am_cost", "필요경비", "p_sum_cost"],
+      ...(has("77") ? [["mn_5", "비과세소득", "p_sum_mn_5"]] : []),
+      ["am_soduk", "소득금액", "p_sum_soduk"],
+      ["rt_tax", "세율(%)", ""],
+      ["am_income", "소득/법인세", "p_sum_income"],
+      ["am_inhabit", "지방소득세", "p_sum_inhabit"],
+      ["am_farm", "농특세", "p_sum_farm"],
+      ...(has("62", "75") ? [["mn_7", "예술인경비", "p_sum_mn_7"], ["mn_8", "고용보험료", "p_sum_mn_8"]] : []),
+      ...(has("62") ? [["mn_9", "특고인경비", "p_sum_mn_9"], ["mn_10", "고용보험료", "p_sum_mn_10"], ["mn_11", "산재보험료", ""]] : []),
+      ["am_chain", "차인지급액", "p_sum_chain"],
+    ];
+    const top = ["소득자명", "주민(사업자)등록번호", "", "소득구분", "귀속년월", "지급년월일", ...cols.map((c) => c[1]), "소액"];
+    const body = data.map((r) => [
+      words(r.nm_krname),
+      nation(r.yn_for),
+      starred(r.no_social),
+      words(r.income_string),
+      yearMonth(r.ym_rvrs),
+      yearMonthDay(r.pay_string),
+      ...cols.map((c) => amount(r[c[0]])),
+      amount(r.am_income) === 0 && words(r.ord_scate) !== "1" ? "1" : "",
+    ]);
+    const foot = INCOME_FOOT.map((label, k) => {
+      const f = footer[k] || {};
+      return ["", "", label, words(f.p_str_gubun), "", "", ...cols.map((c) => (c[2] ? footCell(footText(f[c[2]])) : "")), ""];
+    });
+    return [top, ...body, ...foot];
+  }
+
+  // 퇴직금정산조회. 부서·현장·프로젝트 열은 위하고가 grp3=true를 줄 때만 보인다.
+  function retirementGrid(rows, footer, places) {
+    const extra = places === true ? [["nm_dept", "부서"], ["nm_field", "현장"], ["nm_project", "프로젝트"]] : [];
+    const money = [["sum_repay", "퇴직금지급총액"], ["am_repay1", "퇴직금"], ["sum_income", "소득세"], ["sum_regi", "지방소득세"], ["sum_rededt", "공제총액"], ["sum_minus", "차인지급액"]];
+    const top = ["구분", "", "Code", ...extra.map((c) => c[1]), "사원명", "산정기간", "귀속년월", "지급년월", ...money.map((c) => c[1])];
+    const body = rows.map((r) => [
+      ({ 0: "근로", 1: "일용", 2: "종교" })[words(r.ty_gb)] ?? words(r.ty_gb),
+      words(r.fg_reti),
+      words(r.cd_emp),
+      ...extra.map((c) => words(r[c[0]])),
+      words(r.nm_krname),
+      words(r.dt_recalc),
+      yearMonth(r.ym_rvrs),
+      yearMonth(r.ym_pay),
+      ...money.map((c) => amount(r[c[0]])),
+    ]);
+    const foot = ["", words(footer), "", ...extra.map(() => ""), "", "", "", "", ...money.map((c) => footCell(footText(rows.reduce((s, r) => s + amount(r[c[0]]), 0))))];
+    return [top, ...body, foot];
+  }
+
   // 글자는 inlineStr, 금액은 숫자 칸으로 쓴 최소 xlsx(압축 없이 저장). 같은 표면 늘 같은 바이트가 나온다.
   const CRC = Array.from({ length: 256 }, (_, n) => {
     let c = n;
@@ -813,6 +987,109 @@
     }
   }
 
+  // 연간 자료 하나를 서버에서 받아 저장한다. 비었으면 NONE을 돌려주고 파일은 만들지 않는다.
+  async function saveYearly(ctx, kind, grid) {
+    const name = `${ctx.company}-${kind}-${ctx.year}.xlsx`;
+    // 끝맺음 검사(suffix)는 월별 급여대장 전용이라 배경 스크립트가 연월 파일로만 받아 준다. 연간 자료는 비워 둔다.
+    await saveFile(`${ctx.folder}/${name}`, xlsx(grid), name, "");
+    return "서버에서 받음";
+  }
+  const list = (v, what) => {
+    if (!Array.isArray(v)) throw new ApiError(`${what}을(를) 읽지 못했습니다`);
+    return v;
+  };
+  // 화면에서 1~12월로 조회하는 것과 같은 요청(2026-12-20 화면이 보낸 요청을 기록해 맞췄다).
+  const yearRange = (ctx) => ({ dt_from: ctx.year + "01", dt_to: ctx.year + "12" });
+  const recentForm = (ctx, kind) => {
+    if (Number(ctx.year) < 2021) throw new ApiError(`${ctx.year}년 ${kind} 표는 열 구성이 달라 화면으로 받습니다`);
+  };
+
+  // 일용직급여일괄입력의 지급명세서(제출집계표) 자료. 일괄 입력을 쓰지 않는 업체는 여기에 자료가 없으므로
+  // 비었으면 null을 돌려 화면(일용근로소득지급명세)으로 받게 한다.
+  async function dailyDirect(ctx) {
+    const keys = companyKeys(ctx.year);
+    ctx.status("일용직");
+    const r = await wehago(keys, "/smarta/swsa0113/payment/", {
+      ty_order: "1", emp_sort: "1", dm_fndbegin: ctx.year + "01", dm_fndend: ctx.year + "12",
+      option_workday: "2", form: "SWSA0113", str_1: "4", str_2: Number(ctx.year) + 1 + "0131",
+    });
+    const rows = list(r?.grp3, "일용직 지급명세");
+    if (!rows.length) return null;
+    return saveYearly(ctx, "일용직", dailyGrid(rows));
+  }
+
+  // 연말정산현황 첫 탭. 익월지급이면 화면처럼 끝을 다음 해 1월로 넓힌다.
+  async function exitsDirect(ctx) {
+    const keys = companyKeys(ctx.year);
+    ctx.status("중도퇴사자");
+    const to = ctx.deferred ? Number(ctx.year) + 1 + "01" : ctx.year + "12";
+    const rows = list(await wehago(keys, "/smarta/swym0102/", { ty_gubn: "0", dt_from: ctx.year + "01", dt_to: to }), "중도퇴사자 목록");
+    if (!rows.length) return NONE;
+    return saveYearly(ctx, "중도퇴사자", exitsGrid(rows));
+  }
+
+  async function businessDirect(ctx) {
+    recentForm(ctx, "사업소득");
+    const keys = companyKeys(ctx.year);
+    ctx.status("사업소득");
+    const r = await wehago(keys, "/smarta/swbu0103/tab1/", {
+      cd_buemp: "", ...yearRange(ctx), ty_gubun: "1", ty_yunmal: "0", yn_yun: "n", yn_so: "n", yn_notso: "n", ty_order: "1",
+    }, true);
+    const up = list(r?.tab1_up, "사업소득 목록");
+    if (!up.length) return NONE;
+    return saveYearly(ctx, "사업소득", businessGrid(up, list(r.tab1_down, "사업소득 합계")));
+  }
+
+  async function otherDirect(ctx) {
+    recentForm(ctx, "기타소득");
+    const keys = companyKeys(ctx.year);
+    ctx.status("기타소득");
+    const r = await wehago(keys, "/smarta/swet0107/other/tab01", {
+      ty_gijun: "1", ...yearRange(ctx), yn_resident: "0", cd_etemps: "all", jipgye01: "0", jipgye02: "0", jipgye03: "0", ty_order: "1",
+    }, true);
+    const data = list(r?.data, "기타소득 목록");
+    if (!data.length) return NONE;
+    return saveYearly(ctx, "기타소득", otherGrid(data, list(r.footer, "기타소득 합계")));
+  }
+
+  async function retirementDirect(ctx) {
+    const keys = companyKeys(ctx.year);
+    ctx.status("퇴직소득");
+    const r = await wehago(keys, "/smarta/swre0103/retire/", {
+      dt_payfrom: ctx.year + "01", dt_payto: ctx.year + "12", fg_reti: "1", ty_gb: "3", isDetail: "false",
+    }, true);
+    const rows = list(r?.grp1, "퇴직소득 목록");
+    if (!rows.length) return NONE;
+    return saveYearly(ctx, "퇴직소득", retirementGrid(rows, list(r.grp2, "퇴직소득 합계")[0]?.footer, r.grp3));
+  }
+
+  // 서버 길이 막히면(위하고가 요청 방식을 바꾼 경우 등) 그 자료만 화면으로 받는다.
+  async function viaServer(ctx, label, direct, screen) {
+    try {
+      return (await direct(ctx)) ?? (await screen(ctx));
+    } catch (e) {
+      if (!(e instanceof ApiError) || stopped) throw e;
+      ctx.log(`${label}: 서버에서 바로 받지 못해 화면으로 받습니다: ${e.message}`, true);
+      return screen(ctx);
+    }
+  }
+  function daily(ctx) {
+    return viaServer(ctx, "일용직", dailyDirect, dailyScreen);
+  }
+  // 중도퇴사자는 급여가 있을 때만 필요하다(사용자). 12개월 모두 급여가 없으면 받지 않는다.
+  function exits(ctx) {
+    return ctx.empty.length === 12 ? "급여가 없어 받지 않음" : viaServer(ctx, "중도퇴사자", exitsDirect, exitsScreen);
+  }
+  function business(ctx) {
+    return viaServer(ctx, "사업소득", businessDirect, (c) => incomeList(c, "사업소득조회", "사업소득"));
+  }
+  function other(ctx) {
+    return viaServer(ctx, "기타소득", otherDirect, (c) => incomeList(c, "기타소득조회", "기타소득"));
+  }
+  function retirement(ctx) {
+    return viaServer(ctx, "퇴직소득", retirementDirect, retirementScreen);
+  }
+
   // 구분 2를 쳐서 바로 조회되지 않아 목록 상자로 고른 횟수(진행 기록에 남겨 방식이 먹히는지 본다)
   let fallbacks = 0;
   async function monthlyScreen(ctx) {
@@ -859,7 +1136,7 @@
     );
   }
 
-  async function daily(ctx) {
+  async function dailyScreen(ctx) {
     await menu(G_WAGE, "일용근로소득지급명세");
     let hint = "일용근로소득지급명세";
     if (await waitFor(() => has("'2. 일괄'"), 3000)) {
@@ -888,9 +1165,7 @@
     return `받음(${hint})`;
   }
 
-  async function exits(ctx) {
-    // 중도퇴사자는 급여가 있을 때만 필요하다(사용자). 12개월 모두 급여가 없으면 열지 않는다.
-    if (ctx.empty.length === 12) return "급여가 없어 받지 않음";
+  async function exitsScreen(ctx) {
     // 사용자 방식: 연말정산현황(첫 탭 '중도퇴직자 연말정산현황') → 정산년월 칸에서 엔터, 엔터(1~12월이 채워지고
     // 저절로 조회된다) → 표 우클릭 엑셀변환. 한 사람이 세 줄(사원코드/사원명/정산년월)이고 정산년월이 퇴사월이다.
     await menu(G_WAGE, "연말정산현황");
@@ -920,7 +1195,7 @@
     return "받음";
   }
 
-  async function retirement(ctx) {
+  async function retirementScreen(ctx) {
     await menu(G_RETIRE, "퇴직금정산조회");
     await fullYear(0, true);
     await queryOrFail();
@@ -935,8 +1210,8 @@
     ["월별 급여대장", monthly, "monthly"],
     ["일용직", daily, "daily"],
     ["중도퇴사자", exits, "exits"],
-    ["사업소득", (c) => incomeList(c, "사업소득조회", "사업소득"), "business"],
-    ["기타소득", (c) => incomeList(c, "기타소득조회", "기타소득"), "other"],
+    ["사업소득", business, "business"],
+    ["기타소득", other, "other"],
     ["퇴직소득", retirement, "retirement"],
   ];
   const chosenSteps = (kinds, months) =>

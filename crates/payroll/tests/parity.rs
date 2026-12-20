@@ -853,3 +853,55 @@ fn direct_payroll_sheet_from_wehago_server_builds_the_same_ledger() {
     let diffs = support::compare(&expected, &actual);
     assert!(diffs.is_empty(), "서버 자료로 만든 급여대장의 집계가 다름\n{}", diffs.join("\n"));
 }
+
+fn direct(name: &str) -> payroll::Sheet {
+    payroll::Sheet::read(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/direct").join(name)).unwrap()
+}
+
+#[test]
+fn direct_yearly_sheets_from_wehago_server_build_the_same_ledger() {
+    // extension.test.cjs가 가짜 서버 답으로 만든 일용직·사업소득·기타소득 파일을 화면에서 받은 파일 대신 넣는다.
+    let swaps: Vec<_> = ["일용직", "사업소득", "기타소득"].map(|k| direct(&format!("가상상사-{k}-2024.xlsx"))).into();
+    assert_eq!(swaps.iter().map(|s| s.kind).collect::<Vec<_>>(), [payroll::DAILY, payroll::BUSINESS, payroll::OTHER]);
+    let original: Vec<_> = inputs(&fixtures().join("full")).iter().map(|p| payroll::Sheet::read(p).unwrap()).collect();
+    let swapped: Vec<_> = original
+        .iter()
+        .map(|s| swaps.iter().find(|d| d.kind == s.kind).cloned().unwrap_or_else(|| s.clone()))
+        .collect();
+    assert_eq!(
+        swapped
+            .iter()
+            .filter(|s| s.path.starts_with(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/direct")))
+            .count(),
+        3
+    );
+    let expected = payroll::workbook_bytes(&payroll::Ledger::build(&original).unwrap()).unwrap();
+    let actual = payroll::workbook_bytes(&payroll::Ledger::build(&swapped).unwrap()).unwrap();
+    let diffs = support::compare(&expected, &actual);
+    assert!(diffs.is_empty(), "서버 자료로 만든 급여대장의 집계가 다름\n{}", diffs.join("\n"));
+}
+
+#[test]
+fn direct_exit_and_retirement_sheets_match_the_lists() {
+    // 서버 중도퇴사자(사원코드가 빈 합계 줄 포함)·퇴직소득 파일이 exit_list_with_month_and_half_totals_and_retirement_pay의
+    // 목록과 같은 사람·퇴사월·퇴직금으로 읽힌다.
+    let exits = direct("가상상사-중도퇴사자-2024.xlsx");
+    let retirement = direct("가상상사-퇴직소득-2024.xlsx");
+    assert_eq!((exits.kind, retirement.kind), (payroll::EXITS, payroll::RETIREMENT));
+    let l = full_with(vec![exits, retirement]);
+    let got: Vec<_> = l.exits.iter().map(|x| (x.code.as_str(), x.name.as_str(), x.month, x.retirement)).collect();
+    assert_eq!(
+        got,
+        [
+            ("102", "가상이", Some(5), Some([1000000, 10000, 1000])),
+            ("103", "가상삼", Some(8), None),
+            ("104", "가상사", Some(12), Some([2000000, 20000, 2000])),
+            ("101", "가상일", Some(12), Some([500000, 0, 0])),
+            ("999", "없는사람", None, None),
+        ]
+    );
+    assert_eq!(l.retirement_unmatched.len(), 1);
+    let notes = l.review_notes([22, 23]).join("\n");
+    assert!(notes.contains("101 가상일 · 중도퇴사자 목록에 있지만 급여대장으로는 퇴사로 보지 않아"), "{notes}");
+    assert!(notes.contains("888 모르는사람 · 퇴직소득 자료에 있지만 중도퇴사자 목록에 없어"), "{notes}");
+}
