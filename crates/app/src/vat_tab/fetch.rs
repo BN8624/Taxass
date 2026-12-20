@@ -235,7 +235,8 @@ mod tests {
         let settings = CompanySettings::basic("가상 A", "기본").unwrap();
         store.save(&settings).unwrap();
         store.save(&CompanySettings::basic("가상 B", "기본").unwrap()).unwrap();
-        VatTab {
+        let (link, mut rx) = crate::payroll_link::Link::connected();
+        let mut tab = VatTab {
             companies: store.load_all().unwrap(),
             store,
             company: settings.name.clone(),
@@ -244,14 +245,16 @@ mod tests {
             status: String::new(),
             form: None,
             review: Default::default(),
-            wehago: None,
-            fetch: Fetch {
-                company_at_start: Some(settings),
-                since: Some(Instant::now()),
-                started: true,
-                ..Default::default()
-            },
-        }
+            wehago: Some(Wehago {
+                link: std::sync::Arc::new(link),
+                extension: Ok(PathBuf::new()),
+                register_error: None,
+            }),
+            fetch: Fetch::default(),
+        };
+        tab.start_fetch();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&rx.try_recv().unwrap()).unwrap()["type"], "probeVat");
+        tab
     }
 
     #[test]

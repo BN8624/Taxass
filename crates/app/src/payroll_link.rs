@@ -413,7 +413,7 @@ impl Link {
         )
     }
 
-    /// 부가세: 업체 메인화면(인사 '메인화면(2026)'·회계 '메인화면(24기)' 모두)을 확인한다. 답은 Site 또는 Refused.
+    /// 부가세: 제목에 기수가 표시된 회계 메인화면을 확인한다. 답은 Site 또는 Refused.
     /// year는 메인화면 주소의 기수 시작 연도다.
     pub fn probe_vat(&self) -> Result<(), String> {
         self.request(Request::Probe, json!({"type": "probeVat"}))
