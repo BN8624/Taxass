@@ -587,6 +587,8 @@
   // 이 탭의 위하고 화면이 같은 업체·기수로 보낸 조회 주소의 ccode·user_id.
   // 쿠키의 선택 업체(cell_company_no·h_selected_company_code)는 다른 탭에서 업체를 바꾸면 따라 바뀌므로 쓰지 않는다
   // (2026-12-20 실제로 WEHAGO T 메인 탭 때문에 세무사무소 자신으로 바뀌어 있었다).
+  // year가 null이면(부가세) 인사 연도(ym_insa)를 가리지 않고 이 탭이 마지막으로 보낸 값을 그대로 쓴다.
+  // 회계 화면의 ym_insa는 인사 쪽에서 마지막에 고른 연도라 기수와 다를 수 있다(2026-12-20 덕양 16기에 2024).
   function companyKeys(year) {
     const hash = new URLSearchParams(location.hash.split("?")[1] || "");
     const [cno, tax, gisu] = ["cNum", "taxNum", "taxAccounts"].map((k) => hash.get(k) || "");
@@ -594,7 +596,7 @@
     const seen = [...past, ...apiUrls]
       .filter((u) => u.startsWith(API + "/smarta/"))
       .map((u) => new URL(u).searchParams)
-      .filter((p) => p.get("cno") === cno && p.get("cno_taxnum") === tax && p.get("gisu") === gisu && p.get("ym_insa") === String(year))
+      .filter((p) => p.get("cno") === cno && p.get("cno_taxnum") === tax && p.get("gisu") === gisu && (year === null ? !!p.get("ym_insa") : p.get("ym_insa") === String(year)))
       .filter((p) => p.get("ccode") && p.get("user_id"))
       .at(-1);
     if (!cno || !tax || !gisu || !seen) throw new ApiError("이 탭의 업체 정보를 읽지 못했습니다");
@@ -603,7 +605,7 @@
       ccode: seen.get("ccode"),
       user_id: seen.get("user_id"),
       gisu,
-      ym_insa: String(year),
+      ym_insa: year === null ? seen.get("ym_insa") : String(year),
       cno_taxnum: tax,
       oldview: "0",
       locale: "ko",
@@ -1356,15 +1358,18 @@
 
   // ---------- 부가세: 회계 매입매출장 ----------
   // 업체 메인화면 주소의 taxDate는 기수 시작·끝 8자리씩이다. 인사·회계 메인화면 모두 같은 값을 가진다.
+  // 부가세 과세기간은 달력 반기라 기수 시작 연도의 1월 1일부터 기수 끝까지 받는다. 9월말 법인 16기(2026-10~2027-09)면
+  // 2026-01~2027-09. 매입매출장 서버는 기수(gisu)가 아니라 from_slip_date부터 묻기 때문에 한 번에 앞 기수까지 온다
+  // (2026-12-20 덕양: 한 번에 받은 것과 15기·16기를 따로 받아 이은 것이 순서까지 같았다).
   function taxRange() {
     const hash = new URLSearchParams(location.hash.split("?")[1] || "");
     const m = /^(\d{8})(\d{8})$/.exec(hash.get("taxDate") || "");
-    return m ? { from: m[1], to: m[2], year: m[1].slice(0, 4) } : null;
+    return m ? { from: m[1].slice(0, 4) + "0101", to: m[2], year: m[1].slice(0, 4) } : null;
   }
 
   // 매입매출장 '전체' 탭을 조회할 때 화면이 보내는 값과 같다(2026-12-20 기록). 기간만 기수 전체로 넓혔다.
   async function ledgerDirect(ctx) {
-    const keys = companyKeys(ctx.year);
+    const keys = companyKeys(null);
     ctx.status("회사 환경설정");
     const env = list(await wehago(keys, "/smarta/sabc0101/environ/common/", {}), "회사 환경설정");
     ctx.status("매입매출장");

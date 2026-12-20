@@ -807,3 +807,18 @@ test("부가세 매입매출장을 받다 서버가 막히면 파일 없이 끝�
   assert.deepEqual(Array.from(done.files), []);
   assert.deepEqual(Array.from(done.todo), ["전체"]);
 });
+
+test("9월말 법인은 기수 시작 연도 1월 1일부터 기수 끝까지 받고, 인사 연도가 달라도 이 탭의 업체 정보를 쓴다", async () => {
+  const b = await browser(true);
+  b.tabs[0].title = b.env.document.title = "메인화면(16기) - 가상상사";
+  const s = vatServer(b);
+  b.env.location = new URL("https://smarta.wehagot.com/#/smarta/account?wehagoT&cNum=7000001&taxNum=900&taxAccounts=16&taxDate=2026100120270930");
+  b.env.performance = { getEntriesByType: () => [{ name: "https://api.wehago.com/smarta/common/condition/?cno=7000001&ccode=biz0001&user_id=tester&gisu=16&ym_insa=2024&cno_taxnum=900" }] };
+  assert.equal((await b.send({ type: "probeVat", id: 1 })).year, 2026);
+  assert.equal((await b.send(VAT_RUN)).type, "started");
+  const done = await settled(b);
+  assert.deepEqual(Array.from(done.files), ["Taxass 부가세자료/가상상사 2026/가상상사-매입매출장-2026.xlsx"]);
+  for (const c of s.calls) assert.deepEqual(["gisu", "ym_insa"].map((k) => c.form.get(k)), ["16", "2024"]);
+  const f = s.calls[1].form;
+  assert.deepEqual(["from_slip_date", "dm_fndbegin", "dm_fndend"].map((k) => f.get(k)), ["20260101", "20260101", "20270930"]);
+});
