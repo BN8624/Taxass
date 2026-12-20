@@ -85,6 +85,30 @@ async function browser(manual = false) {
       document.querySelectorAll = () => [value, {...value,textContent:""}];
       return loadMonth("01");
     };
+    // 위하고 화면 전체를 감싼 상자: 숨긴 메뉴 글('근로소득 이동, 복사, 삭제')과 숨긴 안내창 질문('…실행하시겠습니까?')이
+    // textContent로는 한 글로 이어진다(2026-12-20 중앙의원 4월). 숨긴 복사 질문이 든 경우도 함께 본다.
+    window.cover = async (hiddenCopy) => {
+      const hidden = (text) => ({ offsetParent: null, textContent: text, innerText: text, children: [] });
+      const menu = hidden("근로소득 이동, 복사, 삭제");
+      const notice = hidden("급여자료를 저장 후 [지급일자]를 실행하시겠습니까?");
+      const copy = hidden(hiddenCopy ? "▪ 전월데이터를 복사하시겠습니까?" : "");
+      const grid = { offsetParent: 1, textContent: "급여자료입력 2026.04 2. 급여+상여", innerText: "급여자료입력 2026.04 2. 급여+상여", children: [] };
+      const page = {
+        offsetParent: 1,
+        textContent: menu.textContent + "x".repeat(1170) + grid.textContent + notice.textContent + copy.textContent,
+        innerText: grid.innerText,
+        children: [menu, { offsetParent: 1, textContent: grid.textContent + notice.textContent + copy.textContent, innerText: grid.innerText, children: [grid, notice, copy] }],
+        parentElement: null,
+        querySelectorAll: () => [],
+      };
+      document.querySelectorAll = (q) => (q === "*" ? [page, ...page.children, grid, notice, copy] : []);
+      const found = !!copyPrompt();
+      try {
+        return { found, result: await refuseCopy(0), stopped };
+      } catch (e) {
+        return { found, error: e.message, stopped };
+      }
+    };
     window.refuse = async (labels) => {
       const clicked = [];
       const box = { offsetParent: 1, parentElement: null };
@@ -93,6 +117,8 @@ async function browser(manual = false) {
       const msg = { offsetParent: 1, textContent: "▪ 전월데이터를 복사하시겠습니까?", children: [], parentElement: box };
       const buttons = labels.map((t) => ({ offsetParent: 1, textContent: t, children: [], click() { clicked.push(t); if (t === "아니오") { msg.offsetParent = null; note.offsetParent = null; } } }));
       Object.assign(box, { textContent: note.textContent + msg.textContent + labels.join(""), children: [note, msg, ...buttons], querySelectorAll: (q) => (q === "button" ? buttons : []) });
+      // 브라우저의 innerText처럼 숨은 자식의 글은 빼고 돌려준다.
+      Object.defineProperty(box, "innerText", { get: () => box.children.filter((c) => c.offsetParent).map((c) => c.textContent).join("") });
       document.querySelectorAll = (q) => (q === "*" ? [box, note, msg, ...buttons] : []);
       try {
         return { result: await refuseCopy(50), clicked, stopped };
@@ -124,6 +150,7 @@ async function browser(manual = false) {
     get: (name, trigger, suffix) => env.window.download(name, trigger, false, 80, suffix),
     month: env.window.month,
     refuse: env.window.refuse,
+    cover: env.window.cover,
     grid: env.window.grid,
     offer,
     async finish() {
@@ -205,6 +232,16 @@ test("월 구분 목록은 세 번 모두 비었을 때만 자료 없음이다",
   assert.equal(await b.month(["empty", "empty", "empty"]), "none");
   assert.equal(await b.month(["nomatch", "nomatch", "empty"]), "check");
   assert.equal(await b.month(["empty", "empty", "nomatch"]), "check");
+});
+
+test("화면 전체 상자의 숨은 글이 이어져도 복사 창으로 보지 않는다", async () => {
+  for (const hiddenCopy of [false, true]) {
+    const b = await browser();
+    const r = await b.cover(hiddenCopy);
+    assert.equal(r.found, false, `숨은 복사 질문 ${hiddenCopy}`);
+    assert.equal(r.result, false);
+    assert.equal(r.stopped, false);
+  }
 });
 
 test("복사할지 묻는 창은 예를 누르지 않고 닫으며, 닫을 단추가 없으면 멈춘다", async () => {

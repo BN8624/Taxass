@@ -52,10 +52,15 @@
   const COPY_OPEN = "자료 복사를 묻는 창이 떠 있어 키를 보내지 않았습니다.";
   // 실제 창(2026-12-16 사용자 화면): 제목 '급여자료입력', 질문 '▪ 전월데이터를 복사하시겠습니까?',
   // 단추 '복사후 재계산'·'아니오'·'예(enter)'. 창 안에 '복사'가 든 글이 여러 줄이라 질문 줄을 찾는다.
-  const COPY_QUESTION = /복사.*(하시겠|할까|\?)/;
+  // 질문은 붙은 글귀로만 맞추고, 숨긴 요소의 글은 빼고 본다: 화면 전체를 감싼 상자의 textContent에서는 숨긴 메뉴
+  // '근로소득 이동, 복사, 삭제'와 숨긴 안내창 '…실행하시겠습니까?'가 이어져 그 상자가 창으로 잡혔다(2026-12-20).
+  // innerText는 화면 배치를 계산하므로 textContent로 먼저 거른 요소에만 쓴다. 시험의 가짜 요소에는 innerText가 없을 수 있다.
+  const COPY_QUESTION = /복사\s*하시겠|복사\s*할까/;
+  const shown = (e) => e.innerText ?? e.textContent;
+  const asks = (e) => COPY_QUESTION.test(e.textContent) && COPY_QUESTION.test(shown(e));
   function copyPrompt() {
     return [...document.querySelectorAll("*")].find(
-      (e) => vis(e) && COPY_QUESTION.test(e.textContent) && ![...e.children].some((c) => COPY_QUESTION.test(c.textContent)),
+      (e) => vis(e) && asks(e) && ![...e.children].some((c) => vis(c) && asks(c)),
     );
   }
   // 키 하나가 그 창의 '예'를 눌러 위하고에 자료가 생기지 않도록, 그 창이 떠 있으면 어떤 키도 보내지 않는다.
