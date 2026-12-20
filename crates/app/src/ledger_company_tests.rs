@@ -173,6 +173,7 @@ fn direct_receipt_chooses_nonzero_accounts_and_runs_the_existing_review() -> Res
         todo: vec![],
         empty: vec![],
         empty_kinds: vec![],
+        notes: vec!["가짜 시산표 경고".into()],
     });
     frame(&mut tab, &ctx, vec![]);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -185,6 +186,7 @@ fn direct_receipt_chooses_nonzero_accounts_and_runs_the_existing_review() -> Res
     assert_eq!(report.period.start, site.from);
     assert_eq!(report.period.end.to_string(), "2026-11-30");
     assert_eq!(report.balances.values().copied().collect::<Vec<_>>(), [5700, 3000]);
+    assert_eq!(report.coverage.first().map(String::as_str), Some("가짜 시산표 경고"), "시산표 대조 결과는 안내 맨 앞");
     tab.change_files();
     click(&mut tab, "위하고에서 받기");
     link.push_for_test(Reply::LedgerAccounts(LedgerSite { gisu: 46, ..site }));

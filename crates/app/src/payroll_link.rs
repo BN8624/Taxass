@@ -143,6 +143,8 @@ pub enum Event {
         todo: Vec<String>,
         empty: Vec<u32>,
         empty_kinds: Vec<String>,
+        /// 거래처원장 받기에서 위하고 합계잔액시산표와 맞춰 본 결과 문장. 결과 화면 안내에 붙인다.
+        notes: Vec<String>,
     },
     /// 받는 중에 멈췄다(탭이 닫힘 등).
     Failed(String),
@@ -194,6 +196,7 @@ fn parse(v: &Value) -> Option<Result<Event, Hello>> {
             files: list("files").into_iter().map(PathBuf::from).collect(),
             todo: list("todo"),
             empty_kinds: list("emptyKinds"),
+            notes: list("notes"),
             empty: v["empty"]
                 .as_array()
                 .map(|a| {
@@ -600,12 +603,15 @@ mod tests {
             Some(Ok(Event::Log { text: "일용직: 받음".into(), bad: false }))
         );
         assert_eq!(
-            parse(r#"{"type":"done","files":["C:\\d\\가짜-202401.xlsx"],"todo":["퇴직소득"],"empty":[3,13,4]}"#),
+            parse(
+                r#"{"type":"done","files":["C:\\d\\가짜-202401.xlsx"],"todo":["퇴직소득"],"empty":[3,13,4],"notes":["맞음"]}"#
+            ),
             Some(Ok(Event::Done {
                 files: vec![PathBuf::from(r"C:\d\가짜-202401.xlsx")],
                 todo: vec!["퇴직소득".into()],
                 empty_kinds: vec![],
-                empty: vec![3, 4]
+                empty: vec![3, 4],
+                notes: vec!["맞음".into()]
             }))
         );
         assert!(matches!(
@@ -843,7 +849,13 @@ mod tests {
             link.take_events(),
             vec![
                 Event::Started,
-                Event::Done { files: vec![], todo: vec![], empty: vec![], empty_kinds: vec!["exits".into()] },
+                Event::Done {
+                    files: vec![],
+                    todo: vec![],
+                    empty: vec![],
+                    empty_kinds: vec!["exits".into()],
+                    notes: vec![]
+                },
             ]
         );
         assert_eq!(link.browser(), None, "브라우저가 떠나면 연결 없음으로 돌아간다");

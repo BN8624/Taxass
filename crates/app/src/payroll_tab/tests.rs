@@ -46,6 +46,7 @@ fn receive(
         todo: todo.iter().map(|k| k.to_string()).collect(),
         empty: empty.to_vec(),
         empty_kinds: absent.iter().map(|k| k.to_string()).collect(),
+        notes: vec![],
     };
     poll(t, vec![Event::Started, done]);
 }
@@ -120,6 +121,7 @@ fn partial_download_applies_what_arrived_and_retries_only_the_rest() {
         todo: vec![],
         empty: vec![],
         empty_kinds: vec!["exits".into(), "retirement".into()],
+        notes: vec![],
     };
     t.wehago.as_ref().unwrap().link.push_for_test(done);
     t.poll_fetch();
@@ -294,7 +296,16 @@ fn late_result_is_ignored_after_book_change() {
         ..Default::default()
     };
     t.open_book(employee("002"), 2024).unwrap();
-    poll(&mut t, vec![Event::Done { files: vec![], todo: vec![], empty: vec![], empty_kinds: vec!["daily".into()] }]);
+    poll(
+        &mut t,
+        vec![Event::Done {
+            files: vec![],
+            todo: vec![],
+            empty: vec![],
+            empty_kinds: vec!["daily".into()],
+            notes: vec![],
+        }],
+    );
     assert!(!t.selected().unwrap().ledger().has_daily);
     assert!(t.error.contains("장부"));
 }
@@ -432,7 +443,13 @@ fn stopping_a_fetch_cancels_it_and_ignores_files_that_arrive_late() {
     assert!(t.fetch.since.is_none());
     assert_eq!(msgs(&mut sent), [serde_json::json!({"type":"cancel", "id":run["id"], "reason":"user"})]);
     assert!(t.fetch.log.last().unwrap().0.contains("멈췄습니다"));
-    link.push_for_test(Event::Done { files: vec![sal(1)], todo: vec![], empty: vec![], empty_kinds: vec![] });
+    link.push_for_test(Event::Done {
+        files: vec![sal(1)],
+        todo: vec![],
+        empty: vec![],
+        empty_kinds: vec![],
+        notes: vec![],
+    });
     t.poll_fetch();
     assert_eq!(t.selected().unwrap().status()[0][1], Status::Missing, "멈춘 뒤 온 파일은 넣지 않는다");
     t.stop_fetch();

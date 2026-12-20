@@ -506,7 +506,7 @@ impl PayrollTab {
                     self.fetch.log.push((text, bad));
                     Ok(())
                 }
-                Event::Done { files, todo, empty, empty_kinds } => {
+                Event::Done { files, todo, empty, empty_kinds, .. } => {
                     self.fetch.since = None;
                     self.finish(&files, &todo, &empty, &empty_kinds)
                 }

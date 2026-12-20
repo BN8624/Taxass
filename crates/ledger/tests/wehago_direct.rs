@@ -90,3 +90,26 @@ fn print_export_and_direct_pair_give_identical_reviews() -> anyhow::Result<()> {
     assert_eq!(ledger::print_page(&printed, &keys)?, ledger::print_page(&direct, &keys)?);
     Ok(())
 }
+
+#[test]
+fn partial_vendor_openings_leave_the_gap_as_one_line_without_a_vendor() -> anyhow::Result<()> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct");
+    let ledger = std::fs::read(dir.join("가상상사-계정별원장.xlsx"))?;
+    let mut opening = Workbook::new();
+    let s = opening.add_worksheet();
+    s.write_row(0, 0, ["회사명 : 가상상사", "년도 : 2026"])?;
+    s.write_row(1, 0, ["코드", "거래처명", "코드", "계정과목", "금액"])?;
+    s.write_row(2, 0, ["000007", "가상&상회", "10800", "외상매출금", "5000"])?;
+    s.write_row(3, 0, ["000007", "가상&상회", "25300", "미지급금", "2000"])?;
+    let report = ledger::review_files(vec![ledger, opening.save_to_buffer()?])?;
+    let [gap] = report.unassigned.as_slice() else { panic!("{:?}", report.unassigned.len()) };
+    assert_eq!(gap.name, "거래처 없음");
+    assert_eq!((gap.transaction.debit, gap.transaction.credit), (0, 1000));
+    assert_eq!(gap.transaction.date, report.period.start);
+    assert!(report.coverage.iter().any(|c| c.contains("미지급금(1000원)")), "{:?}", report.coverage);
+    assert_eq!(report.balances.values().copied().collect::<Vec<_>>(), [5500, 3400]);
+    let credit = report.rows.iter().find(|r| !r.vendor.account.debit_normal()).unwrap();
+    assert_eq!((credit.vendor.opening, credit.balance), (2000, 2400));
+    report.check_output()?;
+    Ok(())
+}

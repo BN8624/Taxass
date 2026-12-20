@@ -139,7 +139,8 @@ pub struct LedgerTab {
     companies: Vec<String>,
     company: String,
     gisu: String,
-    direct: Option<ledger::DirectReview>,
+    /// 위하고에서 받은 두 파일의 요청과, 도우미가 합계잔액시산표와 맞춰 본 결과 문장(결과 안내 맨 앞에 붙인다).
+    direct: Option<(ledger::DirectReview, Vec<String>)>,
     files: Vec<PathBuf>,
     error: String,
     /// 저장·인쇄 결과 안내(잠깐 보인다)
@@ -259,7 +260,10 @@ impl LedgerTab {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = match direct {
-                Some(request) => ledger::review_direct_paths(&files, &request),
+                Some((request, notes)) => ledger::review_direct_paths(&files, &request).map(|mut report| {
+                    report.coverage.splice(0..0, notes);
+                    report
+                }),
                 None => ledger::review_paths(&files),
             }
             .map_err(|e| format!("{e:#}"));

@@ -544,7 +544,7 @@ fn scan_sections(
             let day = date(date_cell, year).with_context(|| format!("{}: 거래일을 읽을 수 없습니다.", at()))?;
             ensure!(
                 section.transactions.last().is_none_or(|previous| previous.transaction.date <= day),
-                "{}: 원장 날짜가 역순입니다.",
+                "{}: 원장 날짜가 역순입니다. 회계연도가 1월에 시작하지 않는 업체(예: 9월말 법인)는 '위하고에서 받기'로 대조하세요.",
                 at()
             );
             let debit = money(cols.debit)?;
@@ -660,7 +660,10 @@ struct LedgerReading {
     latest: Option<NaiveDate>,
     ignored_after: usize,
     missing_accounts: Vec<String>,
+    opening_gaps: Vec<String>,
 }
+
+pub(crate) const OPENING_GAP_MEMO: &str = "거래처별 초기이월 차액";
 
 fn read_ledger(
     book: &RawBook,
@@ -674,17 +677,31 @@ fn read_ledger(
     let mut unassigned = Vec::new();
     let mut latest = None::<NaiveDate>;
     let mut ignored_after = 0;
+    let mut opening_gaps = Vec::new();
 
     for (section, label) in sections.into_iter().zip(labels) {
         let opening = openings.remove(label.key());
         let carry = section.opening();
-        ensure!(
-            opening.as_ref().map_or(0, |record| record.total) == carry,
-            "{}: {}의 초기이월 합계와 원장 전기이월이 다릅니다.",
-            location(book, section.start),
-            label.key()
-        );
         let account = label.account(balance_side(&section, book)?);
+        // 위하고 거래처별 초기이월이 일부만 입력된 계정은 전기이월과 차액이 난다. 막지 않고 차액을 거래처 없는 한 줄로 두어
+        // 코드 없음 목록에 보이고 결과에 안내한다(2026-12-21 사용자 결정).
+        let gap = carry - opening.as_ref().map_or(0, |record| record.total);
+        if gap != 0 {
+            let (debit, credit) = account.opening_columns(gap);
+            unassigned.push(Unassigned {
+                account: account.clone(),
+                transaction: Transaction {
+                    date: period.start,
+                    memo: OPENING_GAP_MEMO.into(),
+                    debit,
+                    credit,
+                    source: section.start,
+                },
+                name: "거래처 없음".into(),
+                balance: carry,
+            });
+            opening_gaps.push(format!("{}({}원)", account.name(), gap));
+        }
         let mut vendors = BTreeMap::new();
         if let Some(opening) = opening {
             for (code, entry) in opening.vendors {
@@ -702,7 +719,7 @@ fn read_ledger(
             }
         }
         let mut balance = carry;
-        let mut unassigned_total = 0;
+        let mut unassigned_total = gap;
         for post in section.transactions {
             let tx = post.transaction;
             ensure!(tx.date >= period.start, "{}: 검토 연도 이전 거래가 있습니다.", location(book, tx.source));
@@ -751,7 +768,15 @@ fn read_ledger(
         .filter(|account| account.vendors.values().any(|v| v.amount != 0))
         .map(|account| if account.label.name.is_empty() { account.label.code } else { account.label.name })
         .collect();
-    Ok(LedgerReading { vendors: all_vendors, unassigned, balances, latest, ignored_after, missing_accounts })
+    Ok(LedgerReading {
+        vendors: all_vendors,
+        unassigned,
+        balances,
+        latest,
+        ignored_after,
+        missing_accounts,
+        opening_gaps,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -879,6 +904,12 @@ pub(crate) fn parse_named(
     }
     if reading.ignored_after > 0 {
         coverage.push(format!("기준일 이후 거래 {}건은 기말 잔액에서 제외했습니다.", reading.ignored_after));
+    }
+    if !reading.opening_gaps.is_empty() {
+        coverage.push(format!(
+            "거래처별 초기이월 합계가 원장 전기이월과 달라 차액을 '거래처 없음'으로 두었습니다. {}",
+            reading.opening_gaps.join(", ")
+        ));
     }
     if !reading.missing_accounts.is_empty() {
         coverage.push(format!(

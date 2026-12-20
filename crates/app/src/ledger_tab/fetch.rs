@@ -101,14 +101,14 @@ impl LedgerTab {
                     self.fetch = None;
                     return;
                 }
-                Event::Done { files, todo, .. } => {
+                Event::Done { files, todo, notes, .. } => {
                     if let Some(Fetch::Receiving { request, .. }) = self.fetch.take()
                         && files.len() == 2
                         && todo.is_empty()
                     {
                         self.take_files(files);
                         if self.error.is_empty() {
-                            self.direct = Some(request);
+                            self.direct = Some((request, notes));
                             self.start(ctx);
                         }
                     } else {

@@ -1450,7 +1450,8 @@
 
   // bsflist_01(GET, ty_year=0 필수, 빈 인자면 500)은 잔액 있는 재무상태표 계정을 준다. mn_amt=잔액(=원장 전기이월),
   // tot=거래처별 이월 합계(=초기이월 인쇄 합계), cd_bjoh 0 외(12 받을어음, 13 지급어음, 15 차입금)는 초기이월 인쇄 gubun 1에
-  // 줄이 없다(2026-12-21 덕양 실측). Rust는 계정마다 초기이월 합계와 전기이월이 같아야 하므로 tot=잔액인 일반 계정만 고르게 한다.
+  // 줄이 없다(2026-12-21 덕양 실측). tot가 잔액과 다른 계정은 Rust가 차액을 '거래처 없음' 한 줄로 둔다(사용자 결정).
+  // 어음·차입금 계정만 고르지 못하게 한다.
   // 거래처별 이월을 하나도 넣지 않은 계정은 tot가 null로 온다.
   // acctit_list에만 있는 계정은 그 기간 원장 자료가 있고 이월이 없는 계정이다.
   function ledgerAccount(r, opening) {
@@ -1461,8 +1462,9 @@
     const side = words(r.cd_bjoh).trim() || "0";
     const amount = r.tot === null ? 0 : ledgerWon(r.tot);
     const balance = ledgerWon(r.mn_amt);
+    // 위하고 계정별원장(sabk0107)은 현금(10100) 거래를 싣지 않는다: acctit_list에도 없고, 받으면 시산표와 늘 달랐다(2026-12-21 덕양).
     const note = side !== "0" ? "어음·차입금 계정은 직접 받기에서 뺍니다." :
-      amount !== balance ? "거래처별 이월 합계가 잔액과 달라 대조할 수 없습니다." : "";
+      code === "10100" ? "현금은 위하고 계정별원장에 거래가 나오지 않아 받지 않습니다." : "";
     return { code, name, amount, balance, selectable: !note, note };
   }
 
@@ -1501,6 +1503,31 @@
     token.accounts = accounts;
     const sorted = [...accounts.values()].sort((a, b) => a.code.localeCompare(b.code));
     return { nonce: token.nonce, company: m[2].trim(), gisu, year: Number(range.year), from: range.from, to: range.to, accounts: sorted };
+  }
+
+  // 원장 응답에는 건수·합계가 없어 빠진 줄을 원장만으로 알 수 없다. 합계잔액시산표(SACL0104, GET sacl0104/account/ div=1의
+  // gubun 3 줄: cd_acctit, llp 차변잔액, rrp 대변잔액)의 계정별 기말 잔액을 원장 전기이월+증감과 맞춰 본다.
+  // 덕양 15기 82개 계정 모두 일치(2026-12-21 실측). 사용자 결정으로 다르면 막지 않고 결과 화면에 경고만 한다.
+  function ledgerTrial(ledger, trial, codes) {
+    const rows = list(trial?.main_rows, "합계잔액시산표").filter((r) => Number(r.gubun) === 3);
+    const net = new Map(codes.map((c) => [c, { carry: 0, change: 0, name: c }]));
+    for (const r of list(ledger?.tables?.DataTable, "계정별 원장")) {
+      const a = net.get(accountCode(r));
+      if (!a) continue;
+      a.name = words(r.nm_acctit).trim() || a.name;
+      const caption = flat(words(r.nm_remark));
+      if (!words(r.da_date).trim() && !words(r.cd_trade).trim() && caption === "전기이월") a.carry = ledgerWon(r.mn_balance);
+      else if (words(r.da_date_all).trim()) a.change += ledgerWon(r.mn_bungae_cha || 0) - ledgerWon(r.mn_bungae_dae || 0);
+    }
+    const bad = [];
+    for (const [code, a] of net) {
+      const r = rows.find((x) => accountCode(x) === code);
+      const left = r ? ledgerWon(r.llp || 0) - ledgerWon(r.rrp || 0) : 0;
+      if (left !== a.carry + a.change && -left !== a.carry - a.change) bad.push(a.name);
+    }
+    return bad.length
+      ? [`위하고 합계잔액시산표의 기말 잔액과 받은 원장이 다른 계정이 있습니다. 원장 일부가 빠졌을 수 있으니 위하고에서 확인하세요: ${bad.join(", ")}`]
+      : [`위하고 합계잔액시산표와 받은 원장의 기말 잔액이 ${codes.length}개 계정 모두 같습니다.`];
   }
 
   function ledgerBooks(ledger, opening, codes, { range, accounts }, company) {
@@ -1578,6 +1605,17 @@
       const opening = await wehago(keys, "/smarta/sabm0109/print_01/", {
         sDate: from, eDate: to, p_vat_sDate: from, p_vat_eDate: to, ty_year: 0, gubun: 1, cd_acctits,
       }, true);
+      ui.status("합계잔액시산표 조회 중");
+      let notes;
+      try {
+        const trial = await wehago(keys, "/smarta/sacl0104/account/", {
+          div: 1, ac_start_date: from, search_date: to, yn_private: 1, yn_netamount: 1,
+        });
+        notes = ledgerTrial(ledger, trial, scope.codes);
+      } catch (e) {
+        if (e.message === CHANGED) throw e;
+        notes = [`위하고 합계잔액시산표를 받지 못해 원장이 빠짐없는지 대조하지 못했습니다. (${e.message})`];
+      }
       front();
       const books = ledgerBooks(ledger, opening, scope.codes, scope.ledger, scope.company);
       const company = safe(scope.company);
@@ -1588,7 +1626,8 @@
         await saveFile(`${folder}/${name}`, books[i], name, "");
       }
       ui.log(`${scope.codes.length}개 계정의 두 파일을 다운로드/${folder}에 저장했습니다.`);
-      return { todo: [] };
+      for (const note of notes) ui.log(note, !note.includes("모두 같습니다"));
+      return { todo: [], notes };
     } finally {
       running = false;
       ui.status("끝");
