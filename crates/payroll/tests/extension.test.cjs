@@ -829,12 +829,18 @@ const ACCOUNT_LIST = "/smarta/sabm0109/bsflist_01/";
 const ALL_ACCOUNTS = "/smarta/sabk0107/acctit_list/";
 const ACCOUNT_PRINT = "/smarta/sabk0107/print/";
 const OPENING_PRINT = "/smarta/sabm0109/print_01/";
+// bsflist_01·acctit_list 모양은 2026-12-21 실제 응답과 같다(bsflist는 배열, acctit_list는 {data}).
 const ACCOUNTS = [
-  { cd_acctit: "10800", nm_acctit: "외상매출금", mn_amt: 5000, cd_bjoh: "1" },
-  { cd_acctit: "25300", nm_acctit: "미지급금", mn_amt: "3000", cd_bjoh: "2" },
-  { cd_acctit: "11200", nm_acctit: "미수금", mn_amt: 50, cd_bjoh: "1" },
+  { cd_acctit: "10800", nm_acctit: "외상매출금", mn_amt: 5000, tot: 5000, cd_bjoh: 0 },
+  { cd_acctit: "25300", nm_acctit: "미지급금", mn_amt: "3000", tot: "3000", cd_bjoh: "0" },
+  { cd_acctit: "11200", nm_acctit: "미수금", mn_amt: 50, tot: 50, cd_bjoh: 0 },
+];
+const UNFIT = [
+  { cd_acctit: "29300", nm_acctit: "장기차입금", mn_amt: 9000, tot: 9000, cd_bjoh: 15 },
+  { cd_acctit: "20200", nm_acctit: "건물", mn_amt: 8000, tot: null, cd_bjoh: 0 },
 ];
 const PICK = { ...VAT_RUN, type: "runLedger", gisu: 45, codes: ["10800", "25300"] };
+const dot = (d) => `${d.slice(0, 4)}.${d.slice(4, 6)}.${d.slice(6)}`;
 function ledgerServer(b, from, to, change = () => {}) {
   const entry = (i, date, remark, debit, credit, balance) => ({
     ...ACCOUNTS[i], da_date_all: date, da_date: date && date.slice(4, 6) + "-" + date.slice(6),
@@ -842,10 +848,10 @@ function ledgerServer(b, from, to, change = () => {}) {
     cd_trade: date ? "000007" : "", nm_trade: date ? "가상&상회" : "",
   });
   const data = {
-    [ACCOUNT_LIST]: ACCOUNTS.slice(0, 2),
-    [ALL_ACCOUNTS]: ACCOUNTS.map(({cd_acctit, nm_acctit}) => ({cd_acctit: cd_acctit.slice(0, 3), nm_acctit})),
+    [ACCOUNT_LIST]: [...ACCOUNTS.slice(0, 2), ...UNFIT],
+    [ALL_ACCOUNTS]: { data: [...ACCOUNTS, ...UNFIT].map(({cd_acctit, nm_acctit}, i) => ({cnt: i + 1, nm_acctit, ty_crdr: 1, cd_acctit: i === 2 ? cd_acctit.slice(0, 3) : cd_acctit})) },
     [ACCOUNT_PRINT]: {
-      parameter: { "@@CO_NM": "가상상사", "@@DA_DATE": "1999.01.01 ~ 1999.01.31" },
+      parameter: { "@@CO_NM": "회사명:가상상사", "@@DA_DATE": `${dot(from)} ~ ${dot(to)}` },
       tables: { DataTable: [
         entry(0, "", "전기이월", 5000, 0, 5000),
         entry(0, from, "매출", 700, 0, 5700),
@@ -857,7 +863,7 @@ function ledgerServer(b, from, to, change = () => {}) {
       ] },
     },
     [OPENING_PRINT]: {
-      parameter: { "@@NM_COMP": "가상상사", "@@YYYY": from.slice(0, 4), ty_aum: 1 },
+      parameter: { "@@NM_COMP": "가상상사", "@@YYYY": `년도 : ${from.slice(0, 4)}년`, ty_aum: 1 },
       tables: { aaa: ACCOUNTS.slice(0, 2).map((a) => ({ ...a, cd_refer: "000007", nm_trade: "가상&상회", mn_bsftype: a.mn_amt })) },
     },
   };
@@ -879,25 +885,31 @@ for (const [from, to] of [["20260101", "20261231"], ["20261001", "20270930"]]) {
     const found = await ledgerProbe(b);
     assert.equal(found.type, "ledgerAccounts");
     assert.deepEqual([found.from, found.to, found.company], [from, to, "가상상사"]);
-    assert.deepEqual(Array.from(found.accounts, (a) => a.code), ["10800", "25300", "11200"]);
-    assert.deepEqual(Array.from(found.accounts, (a) => a.amount), [5000, 3000, 0]);
+    assert.deepEqual(Array.from(found.accounts, (a) => a.code), ["10800", "11200", "20200", "25300", "29300"]);
+    assert.deepEqual(Array.from(found.accounts, (a) => a.amount), [5000, 0, 0, 3000, 9000]);
+    assert.deepEqual(Array.from(found.accounts, (a) => a.selectable), [true, true, false, true, false]);
+    assert.match(found.accounts[2].note, /거래처별 이월 합계가 잔액과/);
+    assert.match(found.accounts[4].note, /어음·차입금/);
     assert.equal(found.gisu, 45);
     assert.equal(s.calls.length, 2);
     assert.equal((await b.send(PICK)).type, "started");
     const done = await settled(b);
     assert.equal(done.type, "done");
     assert.equal(done.files.length, 2);
-    assert.deepEqual(s.calls.map(c => [c.u.pathname, c.init.method]), [[ACCOUNT_LIST, "GET"], [ALL_ACCOUNTS, "GET"], [ACCOUNT_PRINT, "POST"], [OPENING_PRINT, "POST"]]);
+    assert.deepEqual(s.calls.map(c => [c.u.pathname, c.init.method]), [[ACCOUNT_LIST, "GET"], [ALL_ACCOUNTS, "POST"], [ACCOUNT_PRINT, "POST"], [OPENING_PRINT, "POST"]]);
     for (const { form, init } of s.calls) {
       assert.equal(form.get("gisu"), "45");
       assert.equal(form.get("cno"), "7000001");
       assert.ok(init.headers["wehago-sign"]);
-      if (init.method === "POST") assert.equal(form.get("cd_acctits"), "10800,25300");
     }
-    const [, , ledger, opening] = s.calls;
-    for (const [k, v] of Object.entries({ start_slip_date: from, end_slip_date: to, from_search_date: from, to_search_date: to,
+    const [list, all, ledger, opening] = s.calls;
+    assert.equal(list.form.get("ty_year"), "0");
+    assert.equal(all.form.get("cd_acctits"), "");
+    assert.equal(ledger.form.get("cd_acctits"), "10800,25300");
+    assert.equal(opening.form.get("cd_acctits"), "10800,25300");
+    for (const call of [all, ledger]) for (const [k, v] of Object.entries({ start_slip_date: from, end_slip_date: to, from_search_date: from, to_search_date: to,
       gb_code: "0", gb_semok: "0", gubn_balance: "0", balance_color: "0", require_return: "1", sort: "1",
-      mn_gubun: "0", mn_start: "0", mn_end: "9999999999999999" })) assert.equal(ledger.form.get(k), v, k);
+      mn_gubun: "0", mn_start: "0", mn_end: "9999999999999999" })) assert.equal(call.form.get(k), v, k);
     assert.equal(ledger.form.get("cd_details"), "");
     assert.equal(ledger.form.get("gubn_mon"), "1");
     assert.equal(ledger.form.get("gubn_total"), "1");
@@ -917,7 +929,7 @@ for (const [from, to] of [["20260101", "20261231"], ["20261001", "20270930"]]) {
 }
 
 test("거래처원장: 미확인 계정·중복 선택·기수 변경·다른 작업의 확인으로 인쇄하지 않는다", async () => {
-  for (const codes of [[], ["108"], ["99900"], ["10800", "10800"], PICK.codes]) {
+  for (const codes of [[], ["108"], ["99900"], ["10800", "10800"], ["29300"], ["10800", "20200"], PICK.codes]) {
     const b = await vatBrowser();
     const s = ledgerServer(b, "20260101", "20261231");
     await ledgerProbe(b);
@@ -939,8 +951,11 @@ test("거래처원장: 누락·다른 업체·잘못된 금액·서버 실패면
     d => d[ACCOUNT_PRINT].tables.DataTable.splice(-2),
     d => d[OPENING_PRINT].tables.aaa = [],
     d => d[OPENING_PRINT].parameter["@@NM_COMP"] = "다른가상상사",
+    d => d[ACCOUNT_PRINT].parameter["@@CO_NM"] = "회사명:다른가상상사",
+    d => d[OPENING_PRINT].parameter["@@YYYY"] = "년도 : 1999년",
     d => d[ACCOUNT_PRINT].tables.DataTable[1].mn_bungae_cha = 1.25,
     d => d[OPENING_PRINT] = 503,
+    d => d[ACCOUNT_PRINT].parameter["@@DA_DATE"] = "2026.01.01 ~ 2026.10.31",
   ]) {
     const b = await vatBrowser();
     const s = ledgerServer(b, "20260101", "20261231", change);
@@ -949,7 +964,9 @@ test("거래처원장: 누락·다른 업체·잘못된 금액·서버 실패면
     const done = await settled(b);
     assert.ok(done.type === "failed" || (done.type === "done" && done.todo.length));
     assert.equal(s.saved.length, 0);
-    assert.ok(s.calls.length <= 4);
+    const retried = s.calls.filter((c) => c.u.pathname === OPENING_PRINT).length;
+    assert.ok(retried === 1 || retried === 3, "인쇄 조회 실패는 세 번까지 다시 묻는다");
+    assert.equal(s.calls.length, 3 + retried);
   }
 });
 
@@ -981,4 +998,16 @@ test("거래처원장: 기중에 생긴 계정만 고르면 거래처별 이월�
   assert.equal(s.calls[2].form.get("cd_acctits"), "11200");
   assert.equal(s.calls[3].form.get("cd_acctits"), "11200");
   assert.match(sheetXml(Buffer.from(await s.bytes[s.saved[0]].arrayBuffer())), /2026-10-01.*\[월계\].*000007.*700/);
+});
+
+test("거래처원장·부가세: 주소의 기수와 제목의 기수가 다르면 조회하지 않고 다시 열라고 한다", async () => {
+  for (const type of ["probeLedger", "probeVat"]) {
+    const b = await vatBrowser();
+    const s = ledgerServer(b, "20261001", "20270930");
+    b.env.location.hash = b.env.location.hash.replace("taxAccounts=45", "taxAccounts=46");
+    const answer = type === "probeVat" ? await b.send({ type, id: 1 }) : await ledgerProbe(b);
+    assert.equal(answer.type, "refused");
+    assert.match(answer.message, /주소의 기수와 화면 기수/);
+    assert.equal(s.calls.length, 0);
+  }
 });

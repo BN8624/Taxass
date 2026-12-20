@@ -135,18 +135,30 @@ fn direct_receipt_chooses_nonzero_accounts_and_runs_the_existing_review() -> Res
         from: "2026-10-01".parse()?,
         to: "2027-09-30".parse()?,
         accounts: vec![
-            LedgerAccount { code: "10800".into(), name: "외상매출금".into(), amount: 5000 },
-            LedgerAccount { code: "25300".into(), name: "미지급금".into(), amount: 3000 },
-            LedgerAccount { code: "11200".into(), name: "미수금".into(), amount: 0 },
+            LedgerAccount::fit("10800", "외상매출금", 5000),
+            LedgerAccount::fit("25300", "미지급금", 3000),
+            LedgerAccount::fit("11200", "미수금", 0),
+            LedgerAccount {
+                selectable: false,
+                note: "어음·차입금 계정은 직접 받기에서 뺍니다.".into(),
+                ..LedgerAccount::fit("29300", "장기차입금", 9000)
+            },
         ],
     };
     link.push_for_test(Reply::LedgerAccounts(site.clone()));
     frame(&mut tab, &ctx, vec![]);
     let labels = frame(&mut tab, &ctx, vec![]);
     assert!(labels.iter().any(|(s, _)| s == "2개 선택"), "{labels:?}");
+    let at = |name: &str| labels.iter().position(|(s, _)| s == name).unwrap();
+    assert!(at("[25300] 미지급금") < at("그 밖의 계정 · 필요하면 체크하세요"), "{labels:?}");
+    assert!(at("그 밖의 계정 · 필요하면 체크하세요") < at("[11200] 미수금"));
     assert!(labels.iter().any(|(s, _)| s.contains("대조 마감월")));
     click(&mut tab, "전체 선택");
     assert!(frame(&mut tab, &ctx, vec![]).iter().any(|(s, _)| s == "3개 선택"));
+    click(&mut tab, "[29300] 장기차입금");
+    let labels = frame(&mut tab, &ctx, vec![]);
+    assert!(labels.iter().any(|(s, _)| s == "3개 선택"), "고를 수 없는 계정은 눌러도 선택되지 않는다");
+    assert!(labels.iter().any(|(s, _)| s.contains("어음·차입금")));
     click(&mut tab, "[11200] 미수금");
     click(&mut tab, "자동 · 마지막 거래월");
     click(&mut tab, "2026-11-30");

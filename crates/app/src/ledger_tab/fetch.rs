@@ -12,6 +12,23 @@ pub(super) enum Fetch {
     Receiving { since: Instant, status: String, request: ledger::DirectReview },
 }
 
+/// 사용자가 늘 대조하는 계정. 고르는 창 맨 위에 두고 기본으로 체크한다(2026-12-21 사용자 요청). 나머지는 아래에 체크 없이 둔다.
+const MAIN_ACCOUNTS: [&str; 4] = ["외상매출금", "공사미수금", "외상매입금", "미지급금"];
+
+fn main_rank(name: &str) -> Option<usize> {
+    let name: String = name.split_whitespace().collect();
+    MAIN_ACCOUNTS.iter().position(|m| *m == name)
+}
+
+fn arrange(mut site: LedgerSite) -> (LedgerSite, BTreeSet<String>) {
+    site.accounts.sort_by(|a, b| {
+        (main_rank(&a.name).unwrap_or(usize::MAX), &a.code).cmp(&(main_rank(&b.name).unwrap_or(usize::MAX), &b.code))
+    });
+    let codes =
+        site.accounts.iter().filter(|a| a.selectable && main_rank(&a.name).is_some()).map(|a| a.code.clone()).collect();
+    (site, codes)
+}
+
 fn cutoff_ui(ui: &mut egui::Ui, site: &LedgerSite, cutoff: &mut Option<NaiveDate>) {
     ui.horizontal(|ui| {
         ui.label("대조 마감월(기준일)");
@@ -75,7 +92,7 @@ impl LedgerTab {
                 Event::LedgerAccounts(site)
                     if matches!(self.fetch, Some(Fetch::Loading(_))) && self.matches_site(&site) =>
                 {
-                    let codes = site.accounts.iter().filter(|a| a.amount != 0).map(|a| a.code.clone()).collect();
+                    let (site, codes) = arrange(site);
                     self.fetch = Some(Fetch::Choose { site, codes, cutoff: None });
                     return;
                 }
@@ -178,19 +195,29 @@ impl LedgerTab {
             cutoff_ui(ui, site, cutoff);
             ui.separator();
             ui.horizontal(|ui| {
-                ui.strong("계정과목 · 초기이월 잔액");
+                ui.strong("계정과목 · 거래처별 초기이월");
                 if ui.button("전체 선택").clicked() {
-                    codes.extend(site.accounts.iter().map(|a| a.code.clone()));
+                    codes.extend(site.accounts.iter().filter(|a| a.selectable).map(|a| a.code.clone()));
                 }
                 if ui.button("선택 해제").clicked() {
                     codes.clear();
                 }
             });
             egui::ScrollArea::vertical().max_height(260.).show(ui, |ui| {
+                let mut others = false;
                 for a in &site.accounts {
+                    if !others && main_rank(&a.name).is_none() {
+                        others = true;
+                        ui.separator();
+                        ui.small("그 밖의 계정 · 필요하면 체크하세요");
+                    }
                     let mut selected = codes.contains(&a.code);
                     ui.horizontal(|ui| {
-                        if ui.checkbox(&mut selected, format!("[{}] {}", a.code, a.name)).changed() {
+                        let check = ui.add_enabled(
+                            a.selectable,
+                            egui::Checkbox::new(&mut selected, format!("[{}] {}", a.code, a.name)),
+                        );
+                        if check.changed() {
                             if selected {
                                 codes.insert(a.code.clone());
                             } else {
@@ -198,7 +225,11 @@ impl LedgerTab {
                             }
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(format!("{}원", won(a.amount)));
+                            if a.selectable {
+                                ui.label(format!("{}원", won(a.amount)));
+                            } else {
+                                ui.label(egui::RichText::new(&a.note).color(style::MUTED));
+                            }
                         });
                     });
                 }

@@ -25,6 +25,10 @@ fn direct_print_pair_keeps_fiscal_dates_accounts_and_closing_balances() -> anyho
         assert_eq!(debit.vendor.transactions[1].date.to_string(), to);
         assert_eq!(credit.vendor.name, "가상&상회");
         report.check_output()?;
+        let again = ledger::review_paths(&paths)?;
+        assert_eq!(again.period.label(), report.period.label(), "같은 파일을 엑셀로 넣어도 같은 기간");
+        assert_eq!(again.balances, report.balances);
+        assert_eq!(again.coverage, report.coverage);
         let early = DirectReview { cutoff: Some("2026-11-30".parse()?), ..request.clone() };
         let nov = ledger::review_direct_paths(&paths, &early)?;
         assert_eq!(nov.period.end.to_string(), "2026-11-30");

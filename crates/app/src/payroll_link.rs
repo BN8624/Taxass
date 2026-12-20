@@ -48,7 +48,18 @@ pub fn register() -> anyhow::Result<PathBuf> {
 pub struct LedgerAccount {
     pub code: String,
     pub name: String,
+    /// 거래처별 초기이월 합계(위하고 bsflist_01 tot). 이월이 없는 계정은 0.
     pub amount: i64,
+    /// 거래처별 이월 합계가 원장 전기이월과 같은 일반 계정만 고를 수 있다. 아니면 note에 이유가 있다.
+    pub selectable: bool,
+    pub note: String,
+}
+
+#[cfg(test)]
+impl LedgerAccount {
+    pub fn fit(code: &str, name: &str, amount: i64) -> Self {
+        Self { code: code.into(), name: name.into(), amount, selectable: true, note: String::new() }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -85,7 +96,19 @@ fn ledger_site(v: &Value) -> Option<LedgerSite> {
         if code.len() != 5 || !code.bytes().all(|n| n.is_ascii_digit()) || !seen.insert(code) || name.is_empty() {
             return None;
         }
-        accounts.push(LedgerAccount { code: code.into(), name: name.into(), amount: row["amount"].as_i64()? });
+        let selectable = row["selectable"].as_bool()?;
+        let note = row["note"].as_str()?.trim();
+        if selectable == note.is_empty() {
+            accounts.push(LedgerAccount {
+                code: code.into(),
+                name: name.into(),
+                amount: row["amount"].as_i64()?,
+                selectable,
+                note: note.into(),
+            });
+        } else {
+            return None;
+        }
     }
     (!accounts.is_empty()).then_some(LedgerSite { company, gisu, tab_id, from, to, accounts })
 }
@@ -160,9 +183,10 @@ fn parse(v: &Value) -> Option<Result<Event, Hello>> {
             .map(Event::LedgerAccounts)
             .unwrap_or_else(|| Event::Refused("위하고 기수와 초기이월 계정 목록을 확인하지 못했습니다.".into())),
         "started" => Event::Started,
-        "refused" if text("message").starts_with("알 수 없는 요청:") => Event::Refused(
-            "Taxass 도우미 0.6.0 이상이 필요합니다. chrome://extensions에서 도우미를 새로고침해 주세요.".into(),
-        ),
+        "refused" if text("message").starts_with("알 수 없는 요청:") => Event::Refused(format!(
+            "Taxass 도우미 {} 이상이 필요합니다. chrome://extensions에서 도우미를 새로고침해 주세요.",
+            payroll::extension::version()
+        )),
         "refused" => Event::Refused(text("message")),
         "status" => Event::Status(text("text")),
         "log" => Event::Log { text: text("text"), bad: v["bad"].as_bool().unwrap_or(false) },
@@ -403,7 +427,7 @@ impl Link {
     }
 
     pub fn run_ledger(&self, site: &LedgerSite, codes: &BTreeSet<String>) -> Result<(), String> {
-        if codes.is_empty() || !codes.iter().all(|code| site.accounts.iter().any(|a| a.code == *code)) {
+        if codes.is_empty() || !codes.iter().all(|code| site.accounts.iter().any(|a| a.code == *code && a.selectable)) {
             return Err("목록에서 대조할 계정을 선택하세요.".into());
         }
         self.request(Request::Run, json!({
@@ -633,7 +657,7 @@ mod tests {
     fn ledger_accounts_require_a_valid_term_and_unique_codes() {
         let mut msg = json!({"type":"ledgerAccounts", "company":"가상상사", "gisu":45, "tabId":7,
             "year":2026, "from":"20261001", "to":"20270930",
-            "accounts":[{"code":"10800","name":"외상매출금","amount":-5000}]});
+            "accounts":[{"code":"10800","name":"외상매출금","amount":-5000,"selectable":true,"note":""}]});
         let Some(Ok(Event::LedgerAccounts(site))) = super::parse(&msg) else { panic!() };
         assert_eq!(site.accounts[0].amount, -5000);
         assert_eq!(site.to.year(), 2027);
@@ -644,6 +668,15 @@ mod tests {
             invalid[key] = value;
             assert!(matches!(super::parse(&invalid), Some(Ok(Event::Refused(_)))));
         }
+        let mut unfit = msg.clone();
+        unfit["accounts"][0]["selectable"] = json!(false);
+        assert!(matches!(super::parse(&unfit), Some(Ok(Event::Refused(_)))), "고를 수 없는 계정은 이유가 있어야 한다");
+        unfit["accounts"][0]["note"] = json!("어음·차입금 계정은 직접 받기에서 뺍니다.");
+        let Some(Ok(Event::LedgerAccounts(site))) = super::parse(&unfit) else { panic!() };
+        assert!(!site.accounts[0].selectable);
+        let (link, _rx) = Link::connected();
+        let codes = BTreeSet::from(["10800".to_string()]);
+        assert!(link.run_ledger(&site, &codes).is_err());
         let duplicate = msg["accounts"][0].clone();
         msg["accounts"].as_array_mut().unwrap().push(duplicate);
         assert!(matches!(super::parse(&msg), Some(Ok(Event::Refused(_)))));

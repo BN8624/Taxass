@@ -1362,10 +1362,14 @@
   // 부가세 과세기간은 달력 반기라 기수 시작 연도의 1월 1일부터 기수 끝까지 받는다. 9월말 법인 16기(2026-10~2027-09)면
   // 2026-01~2027-09. 매입매출장 서버는 기수(gisu)가 아니라 from_slip_date부터 묻기 때문에 한 번에 앞 기수까지 온다
   // (2026-12-20 덕양: 한 번에 받은 것과 15기·16기를 따로 받아 이은 것이 순서까지 같았다).
-  function fiscalRange() {
+  // 주소의 taxDate·taxAccounts는 탭을 연 때의 기수다. 다른 탭에서 기수를 바꾸면 제목·서버 기수만 바뀌고 주소는 그대로라
+  // (2026-12-21 덕양: 주소 16기, 제목 15기) 제목이 'n기'면 주소 기수와 같을 때만 기간으로 쓴다.
+  function fiscalRange(title = document.title) {
     const hash = new URLSearchParams(location.hash.split("?")[1] || "");
     const m = /^(\d{8})(\d{8})$/.exec(hash.get("taxDate") || "");
-    return m ? { from: m[1], to: m[2], year: m[1].slice(0, 4) } : null;
+    const shown = /^메인화면\((\d+)기\)/.exec(title);
+    if (!m || (shown && shown[1] !== hash.get("taxAccounts"))) return null;
+    return { from: m[1], to: m[2], year: m[1].slice(0, 4) };
   }
   function taxRange() {
     const range = fiscalRange();
@@ -1436,10 +1440,37 @@
     return date;
   }
 
+  // 계정별 원장 화면이 원장 인쇄와 계정 목록에 같이 보내는 검색조건(2026-12-21 실측). 계정 목록은 GET이면 405다.
+  const ledgerSearch = (from, to) => ({
+    start_slip_date: from, end_slip_date: to, from_search_date: from, to_search_date: to,
+    cd_details: "", gb_code: 0, gb_semok: 0, gubn_mon: 1, gubn_total: 1,
+    gubn_balance: 0, balance_color: 0, require_return: 1, sort: 1,
+    mn_gubun: 0, mn_start: 0, mn_end: "9999999999999999",
+  });
+
+  // bsflist_01(GET, ty_year=0 필수, 빈 인자면 500)은 잔액 있는 재무상태표 계정을 준다. mn_amt=잔액(=원장 전기이월),
+  // tot=거래처별 이월 합계(=초기이월 인쇄 합계), cd_bjoh 0 외(12 받을어음, 13 지급어음, 15 차입금)는 초기이월 인쇄 gubun 1에
+  // 줄이 없다(2026-12-21 덕양 실측). Rust는 계정마다 초기이월 합계와 전기이월이 같아야 하므로 tot=잔액인 일반 계정만 고르게 한다.
+  // 거래처별 이월을 하나도 넣지 않은 계정은 tot가 null로 온다.
+  // acctit_list에만 있는 계정은 그 기간 원장 자료가 있고 이월이 없는 계정이다.
+  function ledgerAccount(r, opening) {
+    const code = accountCode(r);
+    const name = words(r.nm_acctit).trim();
+    if (!/^\d{5}$/.test(code) || !name) throw new ApiError("계정 코드와 이름을 확인하세요.");
+    if (!opening) return { code, name, amount: 0, balance: 0, selectable: true, note: "" };
+    const side = words(r.cd_bjoh).trim() || "0";
+    const amount = r.tot === null ? 0 : ledgerWon(r.tot);
+    const balance = ledgerWon(r.mn_amt);
+    const note = side !== "0" ? "어음·차입금 계정은 직접 받기에서 뺍니다." :
+      amount !== balance ? "거래처별 이월 합계가 잔액과 달라 대조할 수 없습니다." : "";
+    return { code, name, amount, balance, selectable: !note, note };
+  }
+
   async function probeLedger({ company, gisu }) {
     const m = VAT_TITLE.exec(document.title);
     const range = fiscalRange();
-    if (running || !m || !range || range.from > range.to || location.origin !== "https://smarta.wehagot.com") throw Error(CHANGED);
+    if (running || !m || location.origin !== "https://smarta.wehagot.com") throw Error(CHANGED);
+    if (!range || range.from > range.to) throw new ApiError("위하고 주소의 기수와 화면 기수가 다릅니다. 업체 메인화면을 새로 열어 주세요.");
     ledgerDate(range.from);
     ledgerDate(range.to);
     const keys = companyKeys(null);
@@ -1452,32 +1483,38 @@
     stopped = false;
     const accounts = new Map();
     for (const [path, opening] of [["/smarta/sabm0109/bsflist_01/", true], ["/smarta/sabk0107/acctit_list/", false]]) {
-      const data = await wehago(keys, path, {}, false, 1);
+      const data = opening ? await wehago(keys, path, { ty_year: 0 }) :
+        await wehago(keys, path, { ...ledgerSearch(range.from, range.to), cd_acctits: "" }, true);
       if (confirmed !== token || token.href !== location.href || token.title !== document.title) throw Error(CHANGED);
-      const rows = list(data?.result ?? data, "계정 목록");
-      if (!opening && !rows.length) throw new ApiError("전체 계정 목록이 비어 있습니다.");
+      const rows = list(opening ? data?.result ?? data : data?.data ?? data?.result, "계정 목록");
       for (const r of rows) {
-        const code = accountCode(r);
-        const name = words(r.nm_acctit).trim();
-        if (!/^\d{5}$/.test(code) || !name) throw new ApiError("계정 코드와 이름을 확인하세요.");
-        if (accounts.has(code)) {
-          if (opening || flat(accounts.get(code).name) !== flat(name)) throw new ApiError("계정 코드가 중복되거나 이름이 다릅니다.");
+        const account = ledgerAccount(r, opening);
+        const known = accounts.get(account.code);
+        if (known) {
+          if (opening || flat(known.name) !== flat(account.name)) throw new ApiError("계정 코드가 중복되거나 이름이 다릅니다.");
           continue;
         }
-        accounts.set(code, { code, name, amount: opening ? ledgerWon(r.mn_amt) : 0, side: words(r.cd_bjoh) });
+        accounts.set(account.code, account);
       }
     }
+    if (!accounts.size) throw new ApiError("이 기수에 원장 자료가 있는 계정이 없습니다.");
     token.accounts = accounts;
-    return { nonce: token.nonce, company: m[2].trim(), gisu, year: Number(range.year), from: range.from, to: range.to, accounts: [...accounts.values()] };
+    const sorted = [...accounts.values()].sort((a, b) => a.code.localeCompare(b.code));
+    return { nonce: token.nonce, company: m[2].trim(), gisu, year: Number(range.year), from: range.from, to: range.to, accounts: sorted };
   }
 
   function ledgerBooks(ledger, opening, codes, { range, accounts }, company) {
     const { from, to, year } = range;
-    const owner = (v) => flat(words(v)) === flat(company);
+    const owner = (v) => flat(words(v).replace(/^\s*회사명\s*:/, "")) === flat(company);
     if (!owner(ledger?.parameter?.["@@CO_NM"]) || !owner(opening?.parameter?.["@@NM_COMP"])) {
       throw new ApiError("인쇄 자료의 업체명이 위하고 메인화면과 다릅니다.");
     }
-    const yyyy = words(opening.parameter["@@YYYY"]).trim().replace(/년$/, "");
+    const dot = (d) => `${d.slice(0, 4)}.${d.slice(4, 6)}.${d.slice(6)}`;
+    if (words(ledger.parameter["@@DA_DATE"]).replace(/\s/g, "") !== `${dot(from)}~${dot(to)}`) {
+      throw new ApiError("원장 인쇄 자료의 조회기간이 요청한 기수 기간과 다릅니다.");
+    }
+    // 실제 값은 '회사명:주식회사 덕양', '년도 : 2025년'처럼 이름표가 붙어 온다(2026-12-21 덕양).
+    const yyyy = /(\d{4})\s*년?\s*$/.exec(words(opening.parameter["@@YYYY"]))?.[1];
     if (yyyy !== year && yyyy !== to.slice(0, 4)) throw new ApiError("초기이월 연도가 기수와 다릅니다.");
     const rows = list(ledger?.tables?.DataTable, "계정별 원장");
     const balances = list(opening?.tables?.aaa, "거래처별 초기이월");
@@ -1536,16 +1573,11 @@
       const { from, to } = range;
       const cd_acctits = scope.codes.join(",");
       ui.status("계정별 원장 조회 중");
-      const ledger = await wehago(keys, "/smarta/sabk0107/print/", {
-        start_slip_date: from, end_slip_date: to, from_search_date: from, to_search_date: to,
-        cd_acctits, cd_details: "", gb_code: 0, gb_semok: 0, gubn_mon: 1, gubn_total: 1,
-        gubn_balance: 0, balance_color: 0, require_return: 1, sort: 1,
-        mn_gubun: 0, mn_start: 0, mn_end: "9999999999999999",
-      }, true, 1);
+      const ledger = await wehago(keys, "/smarta/sabk0107/print/", { ...ledgerSearch(from, to), cd_acctits }, true);
       ui.status("거래처별 초기이월 조회 중");
       const opening = await wehago(keys, "/smarta/sabm0109/print_01/", {
         sDate: from, eDate: to, p_vat_sDate: from, p_vat_eDate: to, ty_year: 0, gubun: 1, cd_acctits,
-      }, true, 1);
+      }, true);
       front();
       const books = ledgerBooks(ledger, opening, scope.codes, scope.ledger, scope.company);
       const company = safe(scope.company);
@@ -1680,13 +1712,17 @@
           token.title !== document.title || Number(token.range.year) !== msg.year ||
           VAT_TITLE.exec(document.title)?.[2].trim() !== msg.company) return reply({ started: false, error: CHANGED });
       if (!Array.isArray(msg.codes) || !msg.codes.length || new Set(msg.codes).size !== msg.codes.length ||
-          !msg.codes.every(c => token.accounts.has(c))) return reply({ started: false, error: "대조할 계정을 다시 선택하세요." });
+          !msg.codes.every(c => token.accounts.get(c)?.selectable)) return reply({ started: false, error: "대조할 계정을 다시 선택하세요." });
       scope = { ...msg, vat: true, ledger: token };
       start(scope, runLedger, "Taxass 거래처원장 받기");
       reply({ started: true });
     } else if (msg.type === "probeVat") {
       const m = VAT_TITLE.exec(document.title);
       const range = taxRange();
+      if (m && !range && /^\d+기$/.test(m[1]) && /taxDate=\d{16}/.test(location.hash)) {
+        confirmed = null;
+        return reply({ error: "위하고 주소의 기수와 화면 기수가 다릅니다. 업체 메인화면을 새로 열어 주세요." });
+      }
       if (running || !m || !m[2].trim() || !range || location.origin !== "https://smarta.wehagot.com") {
         confirmed = null;
         return reply({ ok: false });

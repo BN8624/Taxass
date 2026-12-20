@@ -844,13 +844,25 @@ pub(crate) fn parse_named(
     let opening_accounts = opening_balance(&openings, &opening_layout, &mut magnitude, &mut ownership, opening_file)?;
     let sections = scan_sections(&ledger, year, &ledger_layout, &mut magnitude, &mut ownership, ledger_file)?;
     let (company_name, _) = ownership.owner.context("데이터 탭에서 회사명을 찾을 수 없습니다.")?;
-    let period = if let Some(request) = direct {
-        ensure!(compact(&company_name) == compact(&request.company), "선택한 업체와 받은 원장의 회사명이 다릅니다.");
-        let (start, end) = (request.start, request.end);
+    // 1월 1일에 시작하지 않는 조회기간은 회계기수(예: 9월말 법인 10.01~09.30)로 보고 직접 받기와 같은 기간을 쓴다.
+    // 직접 받기로 만든 파일을 엑셀로 다시 넣어도 같은 결과가 나와야 한다(검수 지적 2026-12-21).
+    let term = match direct {
+        Some(request) => {
+            ensure!(
+                compact(&company_name) == compact(&request.company),
+                "선택한 업체와 받은 원장의 회사명이 다릅니다."
+            );
+            Some((request.start, request.end, request.cutoff))
+        }
+        None => {
+            declared.filter(|(start, _)| (start.month(), start.day()) != (1, 1)).map(|(start, end)| (start, end, None))
+        }
+    };
+    let period = if let Some((start, end, cutoff)) = term {
         ensure!(start <= end && (end - start).num_days() < 366, "위하고 회계기간을 확인하세요.");
         let latest = sections.iter().flat_map(|s| &s.transactions).map(|post| post.transaction.date).max();
         ensure!(latest.is_none_or(|day| day <= end), "기수 종료일 이후 거래가 있습니다.");
-        let basis = request.cutoff.or(latest).unwrap_or(end);
+        let basis = cutoff.or(latest).unwrap_or(end);
         ensure!((start..=end).contains(&basis), "마감월이 회계기간을 벗어났습니다.");
         Period { start, end: Period::through_month_of(basis)?.end.min(end) }
     } else {
