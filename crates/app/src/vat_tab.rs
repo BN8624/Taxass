@@ -165,6 +165,7 @@ pub struct VatTab {
     companies: BTreeMap<String, CompanySettings>,
     company: String,
     file: Option<PathBuf>,
+    direct_source: Option<(PathBuf, String)>,
     processed: Option<Processed>,
     status: String,
     form: Option<CompanyForm>,
@@ -180,6 +181,7 @@ impl Default for VatTab {
             companies: BTreeMap::new(),
             company: String::new(),
             file: None,
+            direct_source: None,
             processed: None,
             status: "업체와 엑셀 파일을 선택하세요.".into(),
             form: None,
@@ -316,7 +318,20 @@ impl VatTab {
             alert("파일 선택", "매입매출장 엑셀을 선택하세요.", rfd::MessageLevel::Warning);
             return;
         };
-        self.process_file(file, self.store.get(&self.company));
+        let settings = self.settings_for_file(&file);
+        self.process_file(file, settings);
+    }
+
+    fn settings_for_file(&self, file: &Path) -> Result<CompanySettings, String> {
+        if let Some((source, company)) = &self.direct_source
+            && company != &self.company
+            && (file == source || crate::paths::same_file(file, source))
+        {
+            return Err(format!(
+                "이 매입매출장은 '{company}' 업체로 받은 파일입니다. 그 업체를 선택하거나 다른 원장을 고르세요."
+            ));
+        }
+        self.store.get(&self.company)
     }
 
     fn process_file(&mut self, file: PathBuf, settings: Result<CompanySettings, String>) {

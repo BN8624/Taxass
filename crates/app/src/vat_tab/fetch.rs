@@ -30,17 +30,19 @@ impl VatTab {
             return;
         }
         self.fetch = Fetch::default();
-        if !self.company.is_empty() {
-            match self.store.get(&self.company) {
-                Ok(settings) if settings.name == self.company => self.fetch.company_at_start = Some(settings),
-                Ok(_) => {
-                    self.fetch.log.push(("업체 설정 이름이 선택한 업체와 다릅니다.".into(), true));
-                    return;
-                }
-                Err(e) => {
-                    self.fetch.log.push((e, true));
-                    return;
-                }
+        if self.company.is_empty() {
+            self.fetch.log.push(("위하고에서 받기 전에 부가세 업체를 추가하고 선택하세요.".into(), true));
+            return;
+        }
+        match self.store.get(&self.company) {
+            Ok(settings) if settings.name == self.company => self.fetch.company_at_start = Some(settings),
+            Ok(_) => {
+                self.fetch.log.push(("업체 설정 이름이 선택한 업체와 다릅니다.".into(), true));
+                return;
+            }
+            Err(e) => {
+                self.fetch.log.push((e, true));
+                return;
             }
         }
         let w = self.wehago().clone();
@@ -58,33 +60,25 @@ impl VatTab {
         }
     }
 
-    fn verify_fetch_company(&self) -> Result<(), String> {
-        let expected = self.fetch.company_at_start.as_ref();
-        if self.company != expected.map_or("", |s| s.name.as_str())
-            || expected.is_some_and(|s| !self.store.get(&s.name).is_ok_and(|now| super::same_settings(&now, s)))
+    fn verified_fetch_company(&self) -> Result<&CompanySettings, String> {
+        let expected = self.fetch.company_at_start.as_ref().ok_or("받기 시작 시 확인한 업체가 없습니다.")?;
+        if self.company != expected.name
+            || !self.store.get(&expected.name).is_ok_and(|now| super::same_settings(&now, expected))
         {
             return Err("받기 시작 후 업체 또는 설정이 바뀌어 파일을 적용하지 않았습니다. 다시 받으세요.".into());
         }
-        Ok(())
+        Ok(expected)
     }
 
     fn site(&mut self, company: String, year: i32, tab_id: i64) -> Result<(), String> {
-        self.verify_fetch_company()?;
-        let ask = if self.company.is_empty() {
-            format!(
-                "위하고 {company} · {year}년 기수 매입매출장 전체를 받습니다.\n받은 뒤 부가세 업체를 고르고 처리 시작을 눌러 주세요."
-            )
-        } else {
-            format!(
-                "위하고 {company} · {year}년 기수 매입매출장 전체를 받아\n부가세 업체 '{}'(으)로 처리합니다.\n위하고에 열린 회사가 이 업체와 일치합니까?",
-                self.company
-            )
-        };
+        let selected = &self.verified_fetch_company()?.name;
+        let ask = format!(
+            "위하고 {company} · {year}년 기수 매입매출장 전체를 받아\n부가세 업체 '{selected}'(으)로 처리합니다.\n위하고에 열린 회사가 이 업체와 일치합니까?"
+        );
         if !confirm("위하고 업체 확인", &ask) {
             return Err("자료를 받지 않았습니다.".into());
         }
-        if !self.company.is_empty()
-            && !company.split_whitespace().flat_map(str::chars).eq(self.company.split_whitespace().flat_map(str::chars))
+        if !company.split_whitespace().flat_map(str::chars).eq(selected.split_whitespace().flat_map(str::chars))
             && !confirm(
                 "업체명 불일치",
                 &format!(
@@ -102,7 +96,7 @@ impl VatTab {
     }
 
     fn finish(&mut self, files: Vec<PathBuf>, todo: Vec<String>) -> Result<(), String> {
-        self.verify_fetch_company()?;
+        let settings = self.verified_fetch_company()?.clone();
         if !todo.is_empty() {
             return Err("매입매출장을 완전히 받지 못했습니다. 위하고 탭의 기록을 확인해 주세요.".into());
         }
@@ -111,12 +105,8 @@ impl VatTab {
         };
         self.fetch.log.push((format!("받은 파일: {}", file.display()), false));
         self.file = Some(file.clone());
-        if let Some(settings) = self.fetch.company_at_start.clone() {
-            self.process_file(file.clone(), Ok(settings));
-        } else {
-            self.processed = None;
-            self.status = "매입매출장을 받았습니다. 업체를 고른 뒤 처리 시작을 누르세요.".into();
-        }
+        self.direct_source = Some((file.clone(), settings.name.clone()));
+        self.process_file(file.clone(), Ok(settings));
         Ok(())
     }
 
@@ -241,6 +231,7 @@ mod tests {
             store,
             company: settings.name.clone(),
             file: None,
+            direct_source: None,
             processed: None,
             status: String::new(),
             form: None,
@@ -275,6 +266,24 @@ mod tests {
         let result = tab.processed.as_mut().unwrap();
         assert_eq!(result.company, "가상 A");
         result.export_to(&dir.path().join("검토.xlsx")).unwrap();
+        tab.company = "가상 B".into();
+        assert!(tab.settings_for_file(tab.file.as_ref().unwrap()).is_err());
+        assert_eq!(tab.settings_for_file(&dir.path().join("다른 수동 파일.xlsx")).unwrap().name, "가상 B");
+    }
+
+    #[test]
+    fn no_local_company_means_no_direct_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tab = tab(dir.path());
+        let (link, mut commands) = crate::payroll_link::Link::connected();
+        tab.wehago.as_mut().unwrap().link = std::sync::Arc::new(link);
+        tab.fetch = Fetch::default();
+        tab.company.clear();
+        tab.start_fetch();
+        assert!(commands.try_recv().is_err());
+        assert!(tab.fetch.since.is_none() && tab.fetch.log.iter().any(|(m, bad)| *bad && m.contains("업체")));
+        assert!(tab.finish(vec![dir.path().join("orphan.xlsx")], vec![]).is_err());
+        assert!(tab.file.is_none());
     }
 
     #[test]
