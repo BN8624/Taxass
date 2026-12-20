@@ -83,6 +83,9 @@ struct Data {
     // TYPES 순서로 저장한다. 0행은 전년도 이월분이다.
     status: [[Status; 13]; 6],
     salary: BTreeMap<usize, Salary>,
+    // 이어 받은 전년 장부의 E~J열. 확정된 명단 없이 원천만 수동 입력한 때는 재추정한다.
+    #[serde(default)]
+    prior_exit_columns: Option<[Option<i64>; 6]>,
     rows: [[i64; 13]; 3],
     // 예전 원천 파일도 결과 저장으로 덮어쓰지 않도록 경로를 보존한다.
     sources: Vec<PathBuf>,
@@ -99,6 +102,7 @@ impl Data {
             ledger,
             status: [[Status::Missing; 13]; 6],
             salary: BTreeMap::new(),
+            prior_exit_columns: None,
             sources: vec![],
             rows: [[0; 13]; 3],
         }
@@ -140,21 +144,28 @@ impl Data {
         let listed: std::collections::HashMap<_, _> =
             l.exits.iter().filter_map(|e| Some((e.employee.as_deref()?, e.reported_month))).collect();
         let given = l.exits_given;
-        fresh.read_months(&months.iter().collect::<Vec<_>>(), |code, m, refund| {
-            use crate::ledger::ExitCall::{Inferred, Listed, Stay};
-            let absent_next = m < 12 && self.status[0][m + 1] != Status::Missing;
-            match listed.get(code) {
-                Some(Some(reported)) if *reported as usize == m => Listed,
-                Some(Some(_)) => Stay,
-                Some(None) if m == 12 || absent_next => Listed,
-                Some(None) => Stay,
-                None if given => Stay,
-                None if absent_next || refund => Inferred,
-                None => Stay,
-            }
-        })?;
+        fresh.read_months(
+            &months.iter().collect::<Vec<_>>(),
+            |m| mask[0][m],
+            |code, m, refund| {
+                use crate::ledger::ExitCall::{Inferred, Listed, Stay};
+                let absent_next = m < 12 && self.status[0][m + 1] != Status::Missing;
+                match listed.get(code) {
+                    Some(Some(reported)) if *reported as usize == m => Listed,
+                    Some(Some(_)) => Stay,
+                    Some(None) if m == 12 || absent_next => Listed,
+                    Some(None) => Stay,
+                    None if given => Stay,
+                    None if absent_next || refund => Inferred,
+                    None => Stay,
+                }
+            },
+        )?;
         if let Some(prior) = self.salary.get(&0) {
             fresh.read_prior_december(&sheet(0, prior))?;
+            if let Some(cols) = self.prior_exit_columns {
+                fresh.v[0][5..=10].copy_from_slice(&cols);
+            }
         }
         l.no_pay.clear();
         for m in 0..=12 {
@@ -445,6 +456,10 @@ impl Data {
             self.status[0][m] = Status::Empty;
             salary[m] = true;
         }
+        if salary[0] {
+            // 수동 재입력·정정은 이전의 연결 원천에서 가져온 분류를 재사용하지 않는다.
+            self.prior_exit_columns = None;
+        }
         for k in 1..6 {
             if touched[k] && !mask[k][1..].contains(&true) {
                 return Err(format!("{}에 반영할 수 있는 열린 기간이 없습니다.", TYPES[k]));
@@ -536,6 +551,9 @@ struct Draft {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Book {
     office: Office,
+    // 재생성된 같은 업체·연도가 옛 버전과 같아도 구분한다. 기존 장부는 빈 값으로 호환.
+    #[serde(default)]
+    creation_id: String,
     version: i64,
     current: Data,
     original: Option<Ledger>,
@@ -549,7 +567,7 @@ pub struct Book {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Version(String, i32, i64);
+pub struct Version(String, i32, String, i64);
 
 /// 미리보기 생성을 통과한 장부에서만 발급한다. 수신용 Version만으로는 마감할 수 없다.
 #[derive(Clone)]
@@ -566,7 +584,7 @@ impl Book {
         &self.office
     }
     pub fn version(&self) -> Version {
-        Version(self.office.code.clone(), self.current.ledger.year, self.version)
+        Version(self.office.code.clone(), self.current.ledger.year, self.creation_id.clone(), self.version)
     }
     pub fn pending(&self) -> &BTreeMap<i64, Period> {
         &self.pending
@@ -1032,18 +1050,41 @@ impl Store {
         if b.locked[1] || b.draft.is_some() {
             return Ok(());
         }
-        let Some(prev) = Self::read(c, code, y - 1)? else { return Ok(()) };
-        if !prev.current.ledger.deferred {
-            return Ok(());
-        }
+        let prev = Self::read(c, code, y - 1)?
+            .filter(|p| p.current.ledger.deferred && p.current.status[0][12] != Status::Missing);
         let data = &mut b.current;
+        let mut mask = [[false; 13]; 6];
+        mask[0][0] = true;
+        let Some(prev) = prev else {
+            if b.carry_bound {
+                // 연결해 온 원본이 사라졌다. 잠그지 않은 이월만 미입력으로 돌려 원천을 다시 받는다.
+                b.carry_bound = false;
+                data.status[0][0] = Status::Missing;
+                data.salary.remove(&0);
+                data.prior_exit_columns = None;
+                data.rebuild(&mask)?;
+                Self::persist(c, b, "rollover", Period::First, None)?;
+            }
+            return Ok(());
+        };
         let incoming = prev.current.status[0][12];
-        b.carry_bound = incoming != Status::Missing;
-        if incoming == Status::Missing
-            || (data.status[0][0] == incoming && data.salary.get(&0) == prev.current.salary.get(&12))
+        let cols = (prev.current.status[4][12] != Status::Missing && prev.current.ledger.exits_given).then(|| {
+            let mut values = std::array::from_fn(|i| prev.current.ledger.v[12][5 + i]);
+            // H열은 퇴사자의 연간 누적급여다. 대장이 일부만 있으면 총액인 것처럼 넘기지 않는다.
+            if prev.current.status[0][1..].contains(&Status::Missing) {
+                values[3] = None;
+            }
+            values
+        });
+        if b.carry_bound
+            && data.status[0][0] == incoming
+            && data.salary.get(&0) == prev.current.salary.get(&12)
+            && data.prior_exit_columns == cols
         {
             return Ok(());
         }
+        b.carry_bound = true;
+        data.prior_exit_columns = cols;
         data.status[0][0] = incoming;
         if let Some(value) = prev.current.salary.get(&12) {
             data.salary.insert(0, value.clone());
@@ -1060,10 +1101,20 @@ impl Store {
                 data.sources.push(path.clone());
             }
         }
-        let mut mask = [[false; 13]; 6];
-        mask[0][0] = true;
         data.rebuild(&mask)?;
         Self::persist(c, b, "rollover", Period::First, None)
+    }
+
+    /// 파일 선택/인쇄 확인 도중 다른 창이 바꾼 장부나 전년 이월을 출력하지 않는다.
+    pub fn require_current(&self, book: &Book) -> Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.0, TransactionBehavior::Immediate).map_err(db_error)?;
+        let mut current = Self::read(&tx, &book.office.code, book.ledger().year)?.ok_or("장부가 삭제됐습니다.")?;
+        Self::rollover(&tx, &mut current)?;
+        tx.commit().map_err(db_error)?;
+        if book.version() != current.version() || book.locked[13] != current.locked[13] {
+            return Err("장부 또는 이월분이 변경됐습니다. 다시 불러오세요.".into());
+        }
+        Ok(())
     }
 
     pub fn load(&mut self, office: Office, year: i32, semiannual: bool, deferred: bool) -> Result<Book> {
@@ -1084,6 +1135,7 @@ impl Store {
             let mut b = Book {
                 current: Data::new(&name, year, semiannual, deferred),
                 office,
+                creation_id: tx.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0)).map_err(db_error)?,
                 version: 0,
                 original: None,
                 frozen_salary: BTreeMap::new(),
@@ -1105,7 +1157,7 @@ impl Store {
         let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
         let mut b = Self::read(&tx, &book.office.code, book.ledger().year)?.ok_or("장부를 찾지 못했습니다.")?;
         Self::rollover(&tx, &mut b)?;
-        if b.version != book.version || b.locked[13] != book.locked[13] {
+        if b.version() != book.version() || b.locked[13] != book.locked[13] {
             return Err("장부 또는 이월분이 변경됐습니다. 다시 불러오세요.".into());
         }
         let (event, p, reference) = b.apply(cmd)?;

@@ -455,3 +455,22 @@ fn stopping_a_fetch_cancels_it_and_ignores_files_that_arrive_late() {
     t.stop_fetch();
     assert!(msgs(&mut sent).is_empty());
 }
+
+#[test]
+fn audit_other_window_changed_the_book_so_output_is_not_current() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.sqlite");
+    let mut first = tab();
+    first.db = Some(Store::open(&path).unwrap());
+    first.open_book(employee("001"), 2024).unwrap();
+    let source = Sheet::read(&sal(1)).unwrap();
+    first.change(Change::Import(Period::All, Batch { files: &[source], ..Default::default() })).unwrap();
+    first.save_ready().unwrap();
+    let mut other = Store::open(&path).unwrap();
+    let mut fresh = other.load(employee("001"), 2024, false, false).unwrap();
+    other.change(&mut fresh, Change::Import(Period::All, Batch { empty_pay: &[1], ..Default::default() })).unwrap();
+    assert!(first.save_ready().is_err());
+    let out = dir.path().join("print");
+    assert!(first.print_copy(&out).is_err());
+    assert!(!out.exists());
+}

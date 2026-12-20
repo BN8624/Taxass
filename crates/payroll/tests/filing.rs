@@ -763,3 +763,105 @@ fn an_unlisted_leaver_with_a_refund_is_flagged_for_both() {
     assert!(n.contains("6월 환급이 있지만 중도퇴사자 목록에 없음"), "{n}");
     assert!(n.contains("중도퇴사 정산을 하지 않은 퇴사자인지 확인하세요"), "{n}");
 }
+
+#[test]
+fn audit_rollover_preserves_december_listed_leaver_through_next_close() {
+    let (mut db, mut prior) = setup(true);
+    let mut files: Vec<_> = (1..=12).map(|m| salary_month(m, 12, 30)).collect();
+    files.push(exit_names(&[["02", "가상을", "2024-12-31"]]));
+    import(&mut db, &mut prior, All, &files, &[0], &[1, 2, 3, 5]);
+    let mut next = db.load(company("A"), 2025, true, true).unwrap();
+    import(&mut db, &mut next, First, &[], &[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5]);
+    close(&mut db, &mut next, First);
+    let (l, o) = next.output_pair("").unwrap();
+    assert_eq!(l.v[0][5..=10], prior.ledger().v[12][5..=10]);
+    let preview = payroll::output::preview(&payroll::output::review_bytes(&l, &o).unwrap()).unwrap();
+    assert!(!preview.is_empty());
+}
+
+#[test]
+fn audit_recreated_book_does_not_accept_previous_review() {
+    let (mut db, mut old) = setup(false);
+    import(&mut db, &mut old, First, &[mock(MONTHLY, 1, 100)], &[2, 3, 4, 5, 6], &[1, 2, 3, 4, 5]);
+    let review = old.review("").unwrap().0;
+    db.delete("A", 2024).unwrap();
+    let mut new = db.load(company("A"), 2024, true, false).unwrap();
+    import(&mut db, &mut new, First, &[mock(MONTHLY, 1, 900)], &[2, 3, 4, 5, 6], &[1, 2, 3, 4, 5]);
+    assert!(db.change(&mut new, Change::Close(First, &review)).is_err());
+    assert!(db.change(&mut old, Change::Import(First, Batch::default())).is_err());
+    close(&mut db, &mut new, First);
+}
+
+#[test]
+fn audit_missing_previous_book_requires_verification_before_using_carry() {
+    let (mut db, mut prior) = setup(true);
+    import(&mut db, &mut prior, All, &[mock(MONTHLY, 12, 500)], &[], &[]);
+    let mut next = db.load(company("A"), 2025, true, true).unwrap();
+    assert_eq!(next.ledger().v[0][3], Some(500));
+    db.delete("A", 2024).unwrap();
+    next = db.load(company("A"), 2025, true, true).unwrap();
+    assert_eq!(next.status()[0][0], Status::Missing);
+    import(&mut db, &mut next, First, &[mock(MONTHLY, 12, 900)], &[], &[]);
+    assert_eq!(next.ledger().v[0][3], Some(900));
+}
+
+#[test]
+fn audit_retirement_with_name_and_money_without_code_is_not_an_empty_period() {
+    let (mut db, mut book) = setup(false);
+    let mut retirement = mock(RETIREMENT, 0, 5_000_000);
+    retirement.rows.get_mut(&2).unwrap().retain(|(column, _)| *column != 1);
+    let files = [mock(MONTHLY, 1, 100), mock(EXITS, 0, 0), retirement];
+    let err = db
+        .change(
+            &mut book,
+            Change::Import(
+                First,
+                Batch { files: &files, empty_pay: &[2, 3, 4, 5, 6], empty_types: &[1, 2, 3], mapped: true },
+            ),
+        )
+        .expect_err("식별 불가 개인행");
+    assert!(err.contains("코드") && err.contains('2'), "{err}");
+    assert_eq!(book.status()[5][1], Status::Missing);
+}
+
+#[test]
+fn audit_mismatched_annual_settlement_total_rejects_source() {
+    let (mut db, mut b) = setup(false);
+    for (income, local, fail) in [("100", "10", false), ("900", "10", true), ("100", "90", true)] {
+        let mut sheet = mock(MONTHLY, 1, 500);
+        sheet.rows.get_mut(&2).unwrap().extend([(7, "연말정산소득세".into()), (8, "연말정산지방소득세".into())]);
+        sheet.rows.get_mut(&3).unwrap().extend([(7, "100".into()), (8, "10".into())]);
+        sheet.rows.get_mut(&4).unwrap().extend([(7, income.into()), (8, local.into())]);
+        let res = db.change(&mut b, Change::Import(First, Batch { files: &[sheet], ..Default::default() }));
+        assert_eq!(res.is_err(), fail);
+    }
+}
+
+#[test]
+fn linked_partial_year_knows_the_exit_tax_but_not_the_annual_wages() {
+    let (mut db, mut prior) = setup(true);
+    import(
+        &mut db,
+        &mut prior,
+        All,
+        &[salary_month(12, 12, 30), exit_names(&[["02", "가상을", "2024-12-31"]])],
+        &[],
+        &[],
+    );
+    let next = db.load(company("A"), 2025, true, true).unwrap();
+    let row = next.ledger().v[0];
+    assert_eq!((row[5], row[7], row[8], row[9]), (Some(10), Some(1), None, Some(30)));
+}
+
+#[test]
+fn removing_source_book_does_not_change_closed_carry() {
+    let (mut db, mut prior) = setup(true);
+    import(&mut db, &mut prior, All, &[mock(MONTHLY, 12, 500)], &[], &[]);
+    let mut next = db.load(company("A"), 2025, true, true).unwrap();
+    import(&mut db, &mut next, First, &[], &[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5]);
+    close(&mut db, &mut next, First);
+    db.delete("A", 2024).unwrap();
+    let next = db.load(company("A"), 2025, true, true).unwrap();
+    assert!(next.locked(First));
+    assert_eq!(next.original().unwrap().v[0][3], Some(500));
+}

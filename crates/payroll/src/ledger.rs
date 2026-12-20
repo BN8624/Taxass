@@ -416,7 +416,11 @@ impl Ledger {
             data.year = first.payroll_year;
             data.employer = first.employer.clone();
         }
-        data.read_months(&monthly, |_, m, refund| if m < 12 || refund { ExitCall::Inferred } else { ExitCall::Stay })?;
+        data.read_months(
+            &monthly,
+            |_| true,
+            |_, m, refund| if m < 12 || refund { ExitCall::Inferred } else { ExitCall::Stay },
+        )?;
         let mut no_pay = no_pay.to_vec();
         no_pay.sort_unstable();
         for &m in &no_pay {
@@ -547,7 +551,14 @@ impl Ledger {
         for row in rows {
             let code = s.at(row, code_col).to_string();
             let name = s.at(row, name_col).to_string();
-            if code.is_empty() {
+            if code.trim().is_empty() {
+                let label = name.split_whitespace().collect::<String>();
+                if !label.is_empty()
+                    && !matches!(label.as_str(), "합계" | "총계" | "소계")
+                    && cols.iter().any(|&c| !s.at(row, c).trim().is_empty())
+                {
+                    return Err(s.err(row, "퇴직금 개인행의 사원코드가 없습니다. 원천을 확인하세요."));
+                }
                 continue;
             }
             let values = [s.money(row, cols[0], false)?, s.money(row, cols[1], false)?, s.money(row, cols[2], false)?];
@@ -671,6 +682,7 @@ impl Ledger {
     pub(crate) fn read_months(
         &mut self,
         monthly: &[&Sheet],
+        recheck_settlement: impl Fn(usize) -> bool,
         is_exit: impl Fn(&str, usize, bool) -> ExitCall,
     ) -> Result<(), String> {
         let mut cumulative: HashMap<String, i64> = HashMap::new();
@@ -710,6 +722,7 @@ impl Ledger {
                 (0i64, 0i64, 0i64, 0i64, 0i64, 0i64);
             let mut combined = [0i64; 2];
             let mut exit = [0i64; 2];
+            let mut settlement = [0i64; 2];
             let mut total = 0u32;
             for row in s.rows_after(2) {
                 let id = s.at(row, code).to_string();
@@ -782,6 +795,7 @@ impl Ledger {
                     }
                     if annual[t] != 0 {
                         let value = s.money(row, annual[t], false)?;
+                        settlement[t] += value;
                         let dest = format!("{}{}", if t == 0 { "E" } else { "F" }, if value >= 0 { "1" } else { "2" });
                         self.add_extra(&dest, value);
                     }
@@ -799,6 +813,16 @@ impl Ledger {
             };
             if mismatch {
                 return Err(format!("{m}월 급여대장의 지급액 또는 세액이 상세행 합계와 다릅니다."));
+            }
+            for t in 0..2 {
+                // 원천이 연말정산 합계를 제공한 세목을 대조한다. 합계가 없는 예전 양식은 계속 읽는다.
+                if recheck_settlement(m)
+                    && annual[t] > 0
+                    && !s.at(total, annual[t]).trim().is_empty()
+                    && s.money(total, annual[t], true)? != settlement[t]
+                {
+                    return Err(s.err(total, "연말정산 세액 합계가 상세행 합계와 다릅니다."));
+                }
             }
             let allowance_mismatch = s.money(total, meal, false)? != meals || {
                 let mut total_vehicles = 0i64;

@@ -322,6 +322,7 @@ impl PayrollTab {
     // 검토용 저장이라 미입력 달은 막지 않는다(결과표에 빈칸·안내 시트 '미입력'으로 남는다). 마감(Change::Close)은 따로 엄격하다.
     fn save_ready(&self) -> Result<(Ledger, Ledger, String), String> {
         let b = self.selected()?;
+        self.db.as_ref().ok_or("로컬 장부를 여세요.")?.require_current(b)?;
         if b.ledger().exits.iter().any(|e| e.month.is_none()) {
             return Err(
                 "퇴사월 미확정(?) 건이 있습니다. 중도퇴사자 명단과 급여대장을 대조하고 해당 기간을 다시 반영하세요."
@@ -355,6 +356,7 @@ impl PayrollTab {
         if path.extension().is_none() {
             path.set_extension("xlsx");
         }
+        self.db.as_ref().ok_or("로컬 장부를 여세요.")?.require_current(b)?;
         let sources = b.sources();
         if sources.iter().any(|s| paths::same_file(&path, &s.path)) {
             return Err("원천 파일과 다른 이름으로 저장하세요.".into());
@@ -370,12 +372,11 @@ impl PayrollTab {
     // 저장과 같은 결과를 임시 폴더에 만들어 기본 프린터로 바로 보낸다. 결과에 사무실 프린터(코니카)의
     // 트레이1 설정이 들어 있어 기본 프린터가 그 프린터면 트레이1에서 나온다.
     fn print(&mut self) -> Result<(), String> {
-        let dir = std::env::temp_dir().join("Taxass 인쇄");
-        let path = self.print_copy(&dir)?;
         if !confirm("결과 인쇄", format!("{}을(를) 기본 프린터로 인쇄할까요?", self.company)) {
-            let _ = std::fs::remove_file(&path);
             return Ok(());
         }
+        let dir = std::env::temp_dir().join("Taxass 인쇄");
+        let path = self.print_copy(&dir)?;
         shell_print(&path)?;
         self.status = "인쇄를 보냈습니다. 엑셀이 잠깐 열렸다 닫힐 수 있습니다.".into();
         Ok(())
