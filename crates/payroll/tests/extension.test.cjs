@@ -16,7 +16,12 @@ const scoped = {
 async function browser(manual = false, start = scoped) {
   const sent = [], items = [];
   const tab = { id: 7, windowId: 1, title: `메인화면(${start.year}) - 가상상사` };
-  const port = { onMessage: event(), onDisconnect: event(), postMessage: (m) => sent.push(m) };
+  let onTerminal;
+  const terminal = new Promise((resolve) => { onTerminal = resolve; });
+  const port = { onMessage: event(), onDisconnect: event(), postMessage(m) {
+    sent.push(m);
+    if (m.type === "done" || m.type === "failed") onTerminal(m);
+  } };
   const receive = event();
   const tabs = [tab], activated = [], runs = [], reloads = [];
   let nonce = null;
@@ -178,7 +183,7 @@ async function browser(manual = false, start = scoped) {
     assert.equal((await send(start)).type, "started");
   }
   return {
-    tabs, activated, runs, sent, send, message, env, reloads, background,
+    tabs, activated, runs, sent, send, message, env, reloads, background, terminal,
     reload: async () => {
       chrome.tabs.onUpdated.emit(tab.id, { status: "loading" });
       chrome.tabs.onUpdated.emit(tab.id, { status: "complete" });
@@ -746,8 +751,14 @@ async function vatBrowser() {
   return b;
 }
 async function settled(b) {
-  for (let i = 0; i < 200 && !["done", "failed"].includes(b.sent.at(-1)?.type); i++) await new Promise((r) => setTimeout(r, 2));
-  return b.sent.at(-1);
+  // 실제 완료 응답을 기다린다. 503 재시도의 1초+2초 대기를 중간 status로 오인하지 않는다.
+  let timer;
+  try {
+    return await Promise.race([
+      b.terminal,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(Error("완료 응답 없음")), 15000); }),
+    ]);
+  } finally { clearTimeout(timer); }
 }
 
 test("부가세: 회계 메인화면에서 기수 전체 매입매출장을 서버에서 받아 엑셀 하나로 저장한다", async () => {
