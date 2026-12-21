@@ -170,7 +170,7 @@ fn direct_receipt_chooses_nonzero_accounts_and_runs_the_existing_review() -> Res
     assert_eq!(run["gisu"], 45);
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct");
     link.push_for_test(Reply::Done {
-        files: vec![dir.join("가상상사-계정별원장-9월말.xlsx"), dir.join("가상상사-초기이월.xlsx")],
+        files: vec![dir.join("가상상사-계정별원장-9월말.xlsx"), dir.join("가상상사-초기이월-9월말.xlsx")],
         todo: vec![],
         empty: vec![],
         empty_kinds: vec![],
