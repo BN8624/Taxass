@@ -176,14 +176,22 @@ impl Processed {
         if self.input_kind != InputKind::Manual || self.manual_checks_confirmed {
             return checks;
         }
-        if self.query_header.unreadable {
+        // 2026-12-21 user decision: WEHAGO's manual export has no heading rows at all, so a missing period also needs consent.
+        let unknown = if self.query_header.unreadable {
+            Some(("조회기간을 읽지 못함", "머리말만으로는"))
+        } else if self.query_header.range.is_none() {
+            Some(("조회기간이 없음", "머리말에 조회기간이 없어 파일만으로는"))
+        } else {
+            None
+        };
+        if let Some((actual, why)) = unknown {
             checks.push(CheckRow {
                 check: "조회기간".into(),
                 status: "확인 필요",
                 expected: CheckValue::Empty,
-                actual: CheckValue::Text("조회기간을 읽지 못함".into()),
+                actual: CheckValue::Text(actual.into()),
                 difference: CheckValue::Empty,
-                detail: "조회기간을 읽지 못함. 머리말만으로는 선택한 과세기간 전체를 포함하는지 알 수 없습니다.".into(),
+                detail: format!("{actual}. {why} 선택한 과세기간 전체를 포함하는지 알 수 없습니다."),
             });
         }
         if !self.result.empty_months.is_empty() {
@@ -1103,13 +1111,42 @@ mod tests {
             "기간\t2026.01.01\t~\t2026.06.30",
             "조회기간 : 2026.04.01 ~ 2026.06.30",
             "회사명: 가상 | 조회기간: 20260401 ~ 20260630",
-            "매입매출장",
-            "",
         ] {
             synthetic_ledger(&input, heading, &dates);
             let mut p = Processed::load(input.clone(), settings.clone(), InputKind::Manual).unwrap();
             assert!(p.confirm_manual_checks(|_| panic!("금액 0이지만 매월 거래가 있음")).unwrap());
             p.export_to(&dest).unwrap();
+        }
+    }
+
+    #[test]
+    fn manual_ledger_without_a_period_heading_asks_once_before_saving() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("입력.xlsx");
+        let dest = dir.path().join("출력.xlsx");
+        let dates = ["2026-04-02", "2026-05-03", "2026-06-04"];
+        let settings = CompanySettings::basic("가상", "기본").unwrap();
+        for heading in ["", "매입매출장"] {
+            synthetic_ledger(&input, heading, &dates);
+            let mut p = Processed::load(input.clone(), settings.clone(), InputKind::Manual).unwrap();
+            assert!(p.export_to(&dest).unwrap_err().contains("조회기간이 없음") && !dest.exists());
+            assert!(!p.confirm_manual_checks(|_| false).unwrap());
+            assert!(p.export_to(&dest).is_err() && !dest.exists());
+            assert!(p.confirm_manual_checks(|msg| msg.contains("조회기간이 없음")).unwrap());
+            assert!(p.confirm_manual_checks(|_| panic!("같은 입력·기간에서 재확인")).unwrap());
+            p.export_to(&dest).unwrap();
+            let grids = vat::parse::read_grids(&dest).unwrap();
+            let checks = grids.iter().find(|sheet| sheet.name == "검산").unwrap();
+            let string = |s: &str| vat::parse::Value::Str(s.into());
+            assert!(
+                checks
+                    .rows
+                    .iter()
+                    .any(|row| row.contains(&string("조회기간이 없음")) && row.contains(&string("확인함")))
+            );
+            std::fs::remove_file(&dest).unwrap();
+            let mut direct = Processed::load(input.clone(), settings.clone(), InputKind::Direct).unwrap();
+            assert!(direct.confirm_manual_checks(|_| panic!("직접 받기에 수동 확인을 요구함")).unwrap());
         }
     }
 
