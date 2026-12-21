@@ -190,7 +190,7 @@ fn parse(v: &Value) -> Option<Result<Event, Hello>> {
             .unwrap_or_else(|| Event::Refused("위하고 기수와 초기이월 계정 목록을 확인하지 못했습니다.".into())),
         "started" => Event::Started,
         "refused" if text("message").starts_with("알 수 없는 요청:") => Event::Refused(format!(
-            "Taxass 도우미 {} 이상이 필요합니다. chrome://extensions에서 도우미를 새로고침해 주세요.",
+            "Taxass 도우미 {} 이상이 필요합니다. 크롬은 chrome://extensions, 엣지는 edge://extensions에서 도우미를 새로고침해 주세요.",
             payroll::extension::version()
         )),
         "refused" => Event::Refused(text("message")),
@@ -264,7 +264,7 @@ impl State {
                 format!("위하고 확장 프로그램을 새 버전({expected})으로 바꾸는 중입니다. 몇 초 뒤 다시 눌러 주세요.")
             }
             _ => format!(
-                "크롬의 Taxass 도우미가 예전 버전({})입니다. 크롬 주소창에 chrome://extensions 를 열고 Taxass 도우미의 새로고침(↻)을 눌러 주세요.",
+                "Taxass 도우미가 예전 버전({})입니다. 크롬은 chrome://extensions, 엣지는 edge://extensions 를 주소창에 열고 Taxass 도우미의 새로고침(↻)을 눌러 주세요.",
                 if version.is_empty() { "0.6 이전" } else { version }
             ),
         })
@@ -626,7 +626,7 @@ mod tests {
         ));
         assert!(matches!(
             parse(r#"{"type":"refused","message":"알 수 없는 요청: probe"}"#),
-            Some(Ok(Event::Refused(m))) if m.contains("새로고침")
+            Some(Ok(Event::Refused(m))) if m.contains("새로고침") && m.contains("edge://extensions")
         ));
         assert_eq!(parse("not json"), None);
         assert_eq!(parse(r#"{"type":"unknown"}"#), None);
@@ -731,7 +731,12 @@ mod tests {
         // 다시 불러와도 예전 버전이 그대로면(다시 불러오기를 모르는 확장) 손으로 새로고침하라고 한다.
         link.state.lock().unwrap().reload_at = Some(Instant::now() - RELOAD_WAIT);
         let why = link.outdated().unwrap();
-        assert!(why.contains("예전 버전(0.9.0)") && why.contains("chrome://extensions"), "{why}");
+        assert!(
+            why.contains("예전 버전(0.9.0)")
+                && why.contains("chrome://extensions")
+                && why.contains("edge://extensions"),
+            "{why}"
+        );
         link.state.lock().unwrap().version = Some("0.9.1".into());
         assert_eq!(link.outdated(), None);
         link.probe().unwrap();

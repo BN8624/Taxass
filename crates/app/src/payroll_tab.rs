@@ -898,11 +898,11 @@ impl PayrollTab {
             ui.add_space(4.0);
             ui.label(RichText::new("'Taxass 도우미' 확장 프로그램 설치(한 번만, 카드매출과 같은 확장)").strong());
             let steps = [
-                "① 크롬 주소창에 chrome://extensions 를 넣습니다.",
-                "② 오른쪽 위 '개발자 모드'를 켭니다.",
-                "③ '압축해제된 확장 프로그램을 로드합니다'를 누르고 아래 폴더를 고릅니다.",
+                "① 크롬은 주소창에 chrome://extensions, 엣지는 edge://extensions 를 넣습니다.",
+                "② '개발자 모드'를 켭니다(크롬은 오른쪽 위, 엣지는 왼쪽 메뉴).",
+                "③ '압축해제된 확장 프로그램을 로드합니다'(엣지: '압축을 푼 항목 로드')를 누르고 아래 폴더를 고릅니다.",
                 "④ 30초쯤 기다리면 위에 '연결됨'이 뜹니다.",
-                "Taxass를 새 버전으로 바꾼 뒤에는 chrome://extensions의 이 확장 프로그램에서 새로고침(↻)을 누릅니다.",
+                "Taxass를 새 버전으로 바꾸면 도우미가 스스로 다시 불러옵니다. 예전 버전 안내가 뜰 때만 확장 관리 화면에서 새로고침(↻)을 누릅니다.",
             ];
             for s in steps {
                 ui.add(egui::Label::new(RichText::new(s).small()).wrap());
