@@ -605,7 +605,7 @@ impl Writer {
         }
     }
 
-    /// 표 아래 중도퇴사자 목록. 머리글(`exit_heading`) 다음 줄부터 퇴사월(B, 그 달 첫 줄에만)·성명(C)과
+    /// 표 아래 중도퇴사자 목록. 머리글(`exit_heading`) 다음 줄부터 퇴사월(B, 줄마다)·성명(C)과
     /// 퇴직금(E)·퇴직소득세(F)·퇴직지방소득세(G)를 적는다. 같은 달에 두 명 이상이면 월계,
     /// 반기 신고면 급여 표의 두 반기 계(익월지급이면 1~5월·6~11월, 12월은 계 없이)마다 퇴사자가 있으면
     /// 계를 붙인다(C열에 이름표, D열에 인원).
@@ -631,13 +631,12 @@ impl Writer {
         let text = |grid: &mut Element, col: &str, row: usize, value: &str| {
             *cell(grid, &format!("{col}{row}")) = text_cell(col, row, value);
         };
-        let person = |w: &mut Writer, grid: &mut Element, row: usize, month: Option<u32>, first: bool, x: &Exit| {
+        // 월은 같은 달 둘째 줄부터도 적는다. 비워 두면 아래 월계 줄과 헷갈린다(2026-12-21 사용자).
+        let person = |w: &mut Writer, grid: &mut Element, row: usize, month: Option<u32>, x: &Exit| {
             w.exit_keys.insert(row, filing::ExitKey::person(x));
-            if first {
-                match month {
-                    Some(m) => w.put(grid, &format!("B{row}"), Some(i64::from(m)), None),
-                    None => text(grid, "B", row, "?"),
-                }
+            match month {
+                Some(m) => w.put(grid, &format!("B{row}"), Some(i64::from(m)), None),
+                None => text(grid, "B", row, "?"),
             }
             text(grid, "C", row, &x.name);
             amounts(w, grid, row, x.retirement.map_or([None, None, None], |v| v.map(|n| Some((n, None)))));
@@ -675,8 +674,8 @@ impl Writer {
             let mut half_people = Vec::new();
             for m in first..=last {
                 let mut month_people = Vec::new();
-                for (i, x) in ledger.exits.iter().filter(|x| x.month == Some(m)).enumerate() {
-                    person(self, grid, row, Some(m), i == 0, x);
+                for x in ledger.exits.iter().filter(|x| x.month == Some(m)) {
+                    person(self, grid, row, Some(m), x);
                     month_people.push(row);
                     row += 1;
                 }
@@ -693,8 +692,8 @@ impl Writer {
                 row += 1;
             }
         }
-        for (i, x) in ledger.exits.iter().filter(|x| x.month.is_none()).enumerate() {
-            person(self, grid, row, None, i == 0, x);
+        for x in ledger.exits.iter().filter(|x| x.month.is_none()) {
+            person(self, grid, row, None, x);
             row += 1;
         }
         row - 1
@@ -713,7 +712,7 @@ fn text_width(text: &str) -> f64 {
 /// 급여 열(A~L) 다음, 일용직·사업소득·기타소득 열(M~X)이 시작하는 열 번호
 const OTHER_INCOME_FIRST_COL: usize = 13;
 /// 결과 인쇄 배율(%). 급여 표가 A4 가로 한 쪽에 들어가는 배율로 모든 결과에 같게 쓴다.
-const PRINT_SCALE: i64 = 69;
+const PRINT_SCALE: i64 = 66;
 
 /// 열 너비(글자 수)를 포인트로. 맑은 고딕 11pt의 숫자 폭은 8픽셀 안팎이지만 PC·글꼴에 따라
 /// 넓어질 수 있어, 9픽셀로 넉넉히 잡는다(픽셀 = 너비×9+5, 1픽셀 = 0.75pt).
@@ -721,8 +720,8 @@ fn col_points(width: f64) -> f64 {
     (width * 9.0 + 5.0).trunc() * 0.75
 }
 
-/// 월별 줄(7행)부터 총계 줄까지의 행 높이(pt). 출력물의 숫자 위에 정정값을 손으로 적을 수 있게
-/// 기본 높이(16.5)에 글자 한 줄만큼 여유를 둔다(2026-12-18 사용자). 그 아래 줄은 기본 높이.
+/// 6행부터 마지막 줄(총계 아래 줄·퇴직소득 목록 포함)까지의 행 높이(pt). 출력물의 숫자 위에 정정값을 손으로
+/// 적을 수 있게 기본 높이(16.5)에 글자 한 줄만큼 여유를 둔다(2026-12-18, 2026-12-21 사용자).
 const ROOMY_ROW_HEIGHT: f64 = 33.0;
 
 /// 인쇄 설정. A4 가로로,
@@ -755,12 +754,10 @@ fn print_setup(
             })
             .unwrap_or_default()
     };
-    let (total_row, exit_header) = ws.child("sheetData").map_or((0, None), |d| {
-        let rows: Vec<&Element> = d.children_named("row").collect();
-        let find = |a: &str, t: &str| rows.iter().find(|r| text_at(r, a) == t).map(|r| row_no(r) as usize);
-        let exits =
-            rows.iter().find(|r| text_at(r, "B") == "월" && text_at(r, "C") == "성명").map(|r| row_no(r) as usize);
-        (find("A", "총계").unwrap_or(0), exits)
+    let exit_header = ws.child("sheetData").and_then(|d| {
+        d.children_named("row")
+            .find(|r| text_at(r, "B") == "월" && text_at(r, "C") == "성명")
+            .map(|r| row_no(r) as usize)
     });
     if let Some(d) = ws.child_mut("sheetData") {
         let mut half = false;
@@ -768,7 +765,8 @@ fn print_setup(
             let n = row_no(row) as usize;
             // 6행(인원수·금액 머리글)도 높여야 1월 위 간격이 다른 달 사이와 같다(2026-12-18 사용자).
             // 정정 초안의 빨간 윗줄(이미 customHeight)과 그 아래 줄은 높은 줄 하나를 반씩 나눠 표 모양을 지킨다.
-            if !(6..=total_row).contains(&n) {
+            // 총계 아래 줄(계속제비·연말 등)과 퇴직소득 목록도 같은 높이로 둔다(2026-12-21 사용자).
+            if n < 6 {
                 half = false;
                 continue;
             }
@@ -832,7 +830,7 @@ fn print_setup(
             (pages(1..split), pages(split..last + 1))
         })
         .unwrap_or((0.0, 0.0));
-    // 배율은 어떤 결과든 69%로 같게 둔다(2026-12-18 사용자: "어떤 경우에도 배율은 일정한게 좋은데").
+    // 배율은 어떤 결과든 66%로 같게 둔다(2026-12-18 사용자: "어떤 경우에도 배율은 일정한게 좋은데"; 2026-12-21 6행 아래 모든 줄을 넓히며 69%에서 66%로).
     // 넘치는 만큼은 여백을 줄여 담는다(좌우 0.7인치·위아래 0.6인치에서 최소 0.25인치까지). 글꼴·줄 높이 반올림
     // 차이로 1%를 더 잡아 계산한다. 여백을 다 줄여도 안 들어가면 그때만 배율을 낮춘다.
     let need = PRINT_SCALE as f64 / 100.0 + 0.01;
@@ -1303,7 +1301,7 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
         line(
             "중도퇴사자",
             format!(
-                "중도퇴사자 목록 {}명을 사원코드로 급여대장과 맞춰 {sheet} 시트 {header}행(머리글 월·성명·인원수·퇴직소득·퇴직소득세·퇴직지방세) 아래 {}행부터 퇴사월(B열)과 성명(C열)으로 적었습니다. 퇴사월은 급여대장의 마지막 등재월(중도퇴사 정산월)이고 그 달 첫 줄에만 적습니다. {totals} {retirement}",
+                "중도퇴사자 목록 {}명을 사원코드로 급여대장과 맞춰 {sheet} 시트 {header}행(머리글 월·성명·인원수·퇴직소득·퇴직소득세·퇴직지방세) 아래 {}행부터 퇴사월(B열)과 성명(C열)으로 적었습니다. 퇴사월은 급여대장의 마지막 등재월(중도퇴사 정산월)이고 줄마다 적습니다. {totals} {retirement}",
                 ledger.exits.len(),
                 header + 1
             ),

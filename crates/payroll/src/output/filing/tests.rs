@@ -313,13 +313,12 @@ fn print_salary_on_page_one_other_income_next_and_exits_last() {
     let heights: Vec<(u32, Option<&str>)> =
         ws.child("sheetData").unwrap().children_named("row").map(|r| (row_no(r), r.attr("ht"))).collect();
     let ht = |n: u32| heights.iter().find(|(r, _)| *r == n).and_then(|(_, h)| *h);
-    for n in 6..=21 {
+    for n in 6..=27 {
         assert_eq!(ht(n), Some("33"), "{n}행");
     }
     assert_eq!(ht(5), None);
-    assert_eq!(ht(22), None, "총계 아래는 기본 높이");
     let setup = ws.child("pageSetup").unwrap();
-    assert_eq!(setup.attr("scale"), Some("69"), "줄을 넓혀도 배율은 그대로");
+    assert_eq!(setup.attr("scale"), Some("66"), "줄을 넓혀도 배율은 그대로");
     assert!(ws.child("rowBreaks").is_none());
 
     l.exits.push(Exit {
@@ -333,7 +332,7 @@ fn print_salary_on_page_one_other_income_next_and_exits_last() {
     let ws = sheet(&review_bytes(&l, &l).unwrap());
     let setup = ws.child("pageSetup").unwrap();
     assert_eq!(setup.attr("pageOrder"), Some("overThenDown"));
-    assert_eq!(setup.attr("scale"), Some("69"));
+    assert_eq!(setup.attr("scale"), Some("66"));
     let brk = ws.child("rowBreaks").unwrap().child("brk").unwrap();
     assert_eq!(brk.attr("id"), Some("27"));
     let names: Vec<&str> = ws
@@ -465,6 +464,6 @@ fn every_kind_of_correction_gets_a_red_line() {
     assert_eq!(p[added][4], ("10,000".into(), true), "새로 생긴 사람");
     assert!(!p.iter().flatten().any(|(t, _)| t == "없음" || t == "추가"), "글자를 넣지 않는다");
     let scale = |b: &[u8]| sheet(b).child("pageSetup").unwrap().attr("scale").map(String::from);
-    assert_eq!(scale(&bytes).as_deref(), Some("69"), "정정이 많아도 배율은 같다");
-    assert_eq!(scale(&review_bytes(&old, &old).unwrap()).as_deref(), Some("69"));
+    assert_eq!(scale(&bytes).as_deref(), Some("66"), "정정이 많아도 배율은 같다");
+    assert_eq!(scale(&review_bytes(&old, &old).unwrap()).as_deref(), Some("66"));
 }

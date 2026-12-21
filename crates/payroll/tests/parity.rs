@@ -212,11 +212,11 @@ fn one_result_sheet_per_filing_cycle() {
 
 #[test]
 fn print_on_one_or_two_landscape_pages() {
-    // 급여만 있어도 A4 가로 한 페이지, 배율은 다른 결과와 같은 69%다.
+    // 급여만 있어도 A4 가로 한 페이지, 배율은 다른 결과와 같은 66%다.
     let only = payroll::workbook_bytes(&ledger("payroll_only")).unwrap();
     let text = part(&only, SHEET);
     assert!(!text.contains("fitToPage"));
-    assert!(text.contains(r#"orientation="landscape""#) && text.contains(r#"scale="69""#));
+    assert!(text.contains(r#"orientation="landscape""#) && text.contains(r#"scale="66""#));
     assert!(!text.contains("colBreaks"));
     assert!(!part(&only, "xl/workbook.xml").contains("Print_Titles"));
 
@@ -229,7 +229,7 @@ fn print_on_one_or_two_landscape_pages() {
         assert!(!text.contains("fitToPage"));
         assert!(text.contains(r#"<brk id="12" max="1048575" man="1" />"#));
         let scale: i64 = text.split(r#"scale=""#).nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
-        assert_eq!(scale, 69);
+        assert_eq!(scale, 66);
         let name = if semiannual { "반기별" } else { "월별" };
         assert!(part(&full, "xl/workbook.xml").contains(&format!(r#"localSheetId="0">'{name}'!$A:$A</definedName>"#)));
     }
@@ -349,7 +349,7 @@ fn exit_list_with_month_and_half_totals_and_retirement_pay() {
 
     let bytes = payroll::workbook_bytes(&l).unwrap();
     let c = cells(&bytes, SHEET);
-    // 27행(계) 다음 한 행을 비우고 29행 B열에 제목, 30행에 열 머리글, 31행부터 퇴사월(B, 그 달 첫 줄만)·성명(C)·
+    // 27행(계) 다음 한 행을 비우고 29행 B열에 제목, 30행에 열 머리글, 31행부터 퇴사월(B, 줄마다)·성명(C)·
     // 퇴직금(E)·퇴직소득세(F)·퇴직지방소득세(G). 월계·반기 계는 C열 이름표와 D열 인원.
     assert_eq!(value(&c, "B29"), "퇴직소득");
     let header: Vec<String> = ["B", "C", "D", "E", "F", "G"].iter().map(|a| value(&c, &format!("{a}30"))).collect();
@@ -362,7 +362,7 @@ fn exit_list_with_month_and_half_totals_and_retirement_pay() {
         (32, ["", "", "계", "1", "1000000", "10000", "1000"]),
         (33, ["", "8", "가상삼", "", "", "", ""]),
         (34, ["", "12", "가상사", "", "2000000", "20000", "2000"]),
-        (35, ["", "", "가상일", "", "500000", "0", "0"]),
+        (35, ["", "12", "가상일", "", "500000", "0", "0"]),
         (36, ["", "", "월계", "2", "2500000", "20000", "2000"]),
         (37, ["", "", "계", "3", "2500000", "20000", "2000"]),
         (38, ["", "?", "없는사람", "", "", "", ""]),
@@ -393,7 +393,7 @@ fn exit_list_with_month_and_half_totals_and_retirement_pay() {
     assert_eq!(value(&c, "C28"), "성명");
     let lines: Vec<(String, String)> =
         (29..=34).map(|r| (value(&c, &format!("B{r}")), value(&c, &format!("C{r}")))).collect();
-    let want = [("5", "가상이"), ("8", "가상삼"), ("12", "가상사"), ("", "가상일"), ("", "월계"), ("?", "없는사람")];
+    let want = [("5", "가상이"), ("8", "가상삼"), ("12", "가상사"), ("12", "가상일"), ("", "월계"), ("?", "없는사람")];
     assert_eq!(lines, want.map(|(a, b)| (a.to_string(), b.to_string())));
     assert_eq!(value(&c, "D33"), "2");
 }
@@ -417,7 +417,7 @@ fn deferred_pay_exit_list_halves_follow_the_salary_table() {
         ["8", "가상삼", ""],
         ["", "계", "1"],
         ["12", "가상사", ""],
-        ["", "가상일", ""],
+        ["12", "가상일", ""],
         ["", "월계", "2"],
         ["", "", ""],
     ];
