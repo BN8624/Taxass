@@ -18,7 +18,8 @@ function setup() {
   fields.divNoResultList=el({innerText:"조회된 내역이 없습니다"});
   fields.recResultList=el({parentElement:el()});
   fields.btnExcel=el();
-  let requestData="str_dt=2026-01-01&end_dt=2026-01-31";
+  const wire=(from,to)=>"_JSON_="+encodeURIComponent(encodeURIComponent(JSON.stringify({STR_DT:from,END_DT:to,PAGE_NO:"1"})));
+  let requestData=wire("20260101","20260131");
   fields.inq_btn=el({click(){
     const xhr={done(cb){done=cb;return this;},fail(cb){fail=cb;return this;}};
     fire("ajaxSend",xhr,{url:"/query",data:requestData});
@@ -29,23 +30,22 @@ function setup() {
   vm.runInNewContext(code,{window,location:{origin:"https://www.zeropay.or.kr",pathname:"/UI_HP_002_03_01.act"},
     MutationObserver:Observer,document,URLSearchParams,URL,Event:class {},getComputedStyle:()=>({visibility:"visible"})});
   return {run(){assert.equal(window.__zeroPayDesktop.query("2026-01-01","2026-01-31","가상매장"),"requested");},
-    finish(success){if(success)done?.();else fail?.();fire("ajaxStop");},
-    redraw(){const old=fields.divNoResultList, next=fields.divNoResultList=el({innerText:old.innerText});
-      for (const ob of observers) ob.cb([{type:"childList",target:fields.recResultList.parentElement,addedNodes:[next],removedNodes:[old]}]);},
+    finish(success,reply={COMMON_HEAD:{ERROR:false},LIST:[],TOTAL_CNT:0}){if(success)done?.(reply);else fail?.();fire("ajaxStop");},
     switchStore(){fields.aflt_nm.value="different";},
     freshRows(){fields.divNoResultList.shown=false;fields.recResultList.querySelectorAll=()=>[{cells:[{},{}]}];
       for(const ob of observers) ob.cb([{type:"childList",target:fields.recResultList,addedNodes:[],removedNodes:[]}]);},
-    staleRange(){requestData="str_dt=2025-12-01&end_dt=2025-12-31";},
+    staleRange(){requestData=wire("20251201","20251231");},
     result:()=>window.__zeroPayDesktop.result()
   };
 }
 test("failed new query leaves previous empty result unconfirmed",()=>{
   const p=setup();p.run();p.finish(false);assert.equal(p.result(),"pending");
 });
-test("only a successful matching query with a newly rendered no-data marker is empty",()=>{
-  const a=setup();a.run();a.finish(true);assert.equal(a.result(),"pending");
-  a.redraw();assert.equal(a.result(),"empty");
-  const b=setup();b.staleRange();b.run();b.redraw();b.finish(true);assert.equal(b.result(),"pending");
+test("an empty reply to this period's request confirms an unchanged no-data screen",()=>{
+  const a=setup();a.run();a.finish(true);assert.equal(a.result(),"empty");
+  const b=setup();b.staleRange();b.run();b.finish(true);assert.equal(b.result(),"pending");
+  const c=setup();c.run();c.finish(true,{COMMON_HEAD:{ERROR:true},LIST:[]});assert.equal(c.result(),"pending");
+  const d=setup();d.run();d.finish(true,{COMMON_HEAD:{ERROR:false},LIST:[{}],TOTAL_CNT:1});assert.equal(d.result(),"pending");
 });
 
 test("actual rows render for a new query and changing stores invalidates the result",()=>{

@@ -101,34 +101,46 @@
     if (start.value !== from || end.value !== to) return "controls";
 
     searchState?.observer.disconnect();
-    const empty = document.getElementById("divNoResultList");
-    const current = { rowsChanged: false, emptyChanged: false, previousEmpty: noRows() ? empty : null,
-      from, to, business: document.getElementById("biz_no").value, store: document.getElementById("aflt_nm").value,
-      request: null, success: false, observer: null };
+    const current = { rowsChanged: false, from, to, business: document.getElementById("biz_no").value,
+      store: document.getElementById("aflt_nm").value, request: null, success: false, emptyResponse: false, observer: null };
     searchState = current;
     current.observer = new MutationObserver(records => {
       const nowRows = document.getElementById("recResultList");
-      const nowEmpty = document.getElementById("divNoResultList");
       for (const record of records) {
         if (nowRows && (nowRows !== rows || nowRows.contains(record.target))) current.rowsChanged = true;
-        if (nowEmpty && (nowEmpty !== empty || nowEmpty.contains(record.target))) current.emptyChanged = true;
       }
     });
     current.observer.observe(rows.parentElement, { childList: true, subtree: true, characterData: true });
-    if (empty) current.observer.observe(empty, { childList: true, subtree: true, characterData: true });
 
-    // ajaxStop은 실패·다른 요청에도 온다. 조회 버튼에서 낸 해당 기간 요청의 성공만 인정한다.
+    // 2026-12 실측: 조회는 POST UI_HP_002_03_01.jct, 본문 _JSON_=encodeURIComponent(JSON) 안의 STR_DT·END_DT(YYYYMMDD)다.
+    // 빈 결과는 #divNoResultList의 style만 바뀌고, 연속 빈 조회에는 DOM 변화가 전혀 없다.
+    // 그래서 빈 달은 화면 변화가 아니라 이 기간 요청의 성공 응답(LIST 0건)으로만 인정한다.
+    const decode = (raw) => {
+      try { return JSON.parse(raw); } catch {}
+      try { return JSON.parse(decodeURIComponent(raw)); } catch { return null; }
+    };
     let submitting = true;
     const jq = window.jQuery;
     if (jq) jq(document).off(".zeroPayDesktopSearch").on("ajaxSend.zeroPayDesktopSearch", (_, xhr, settings) => {
       if (!submitting || searchState !== current) return;
-      const sources = [new URL(settings.url, location.origin).searchParams, new URLSearchParams(settings.data)];
+      const form = new URLSearchParams(typeof settings.data === "string" ? settings.data : "");
+      const sources = [new URL(settings.url, location.origin).searchParams, form];
+      const body = decode(form.get("_JSON_") ?? "");
+      if (body && typeof body === "object") sources.push(new Map(Object.entries(body).map(([k, v]) => [k, String(v)])));
+      const plain = (value) => value?.replace(/[-./]/g, "");
       const matches = (el, fallback, value) => sources.some(params =>
-        [el.name, el.id, fallback].some(key => key && params.get(key)?.replace(/[-./]/g,"") === value.replace(/[-./]/g,"")));
+        [el.name, el.id, fallback, fallback.toUpperCase()].some(key => key && plain(params.get(key)) === plain(value)));
       if (!matches(start, "str_dt", from) || !matches(end, "end_dt", to)) return;
       current.request = xhr;
       current.success = false;
-      xhr.done(() => { if (current.request === xhr) current.success = true; });
+      current.emptyResponse = false;
+      xhr.done((data) => {
+        if (current.request !== xhr) return;
+        const reply = typeof data === "string" ? decode(data) : data;
+        current.success = reply?.COMMON_HEAD?.ERROR !== true;
+        current.emptyResponse = current.success && Array.isArray(reply?.LIST) && reply.LIST.length === 0
+          && (reply.TOTAL_CNT === undefined || Number(reply.TOTAL_CNT) === 0);
+      });
     });
     try { queryButton.click(); } finally { submitting = false; }
     return "requested";
@@ -142,10 +154,7 @@
       || document.getElementById("biz_no")?.value !== state.business || document.getElementById("aflt_nm")?.value !== state.store) return "pending";
     const rows = document.getElementById("recResultList");
     if (!rows) return "pending";
-    if (noRows()) {
-      const fresh = document.getElementById("divNoResultList") !== state.previousEmpty || state.emptyChanged;
-      return fresh && state.success ? "empty" : "pending";
-    }
+    if (noRows()) return state.success && state.emptyResponse ? "empty" : "pending";
     if (state.rowsChanged && visible(download()) && q("tr", rows).some(row => row.cells.length > 1)) return "ready";
     return "pending";
   }

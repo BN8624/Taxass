@@ -245,7 +245,13 @@ pub fn merge(job: &Job) -> Result<PathBuf> {
                     headers.len() - 1
                 })
                 .collect();
-            tables.push((segment, table.rows, mapping));
+            let status = table.headers.iter().position(|h| matches!(key(h).as_str(), "결제상태" | "거래상태"));
+            let rows = table
+                .rows
+                .into_iter()
+                .filter(|row| status.is_none_or(|i| row.get(i).is_none_or(|cell| key(&label(cell)) != "환불")))
+                .collect::<Vec<_>>();
+            tables.push((segment, rows, mapping));
         }
     }
     ensure!(headers.len() <= 16_384, "엑셀 열 제한을 초과했습니다.");
@@ -331,6 +337,27 @@ mod tests {
         assert_eq!(result[(1, 1)], Data::Float(3100.0));
         assert_eq!(result[(2, 2)], Data::String("000002".into()));
         assert_eq!(book.worksheet_range("조회 범위")?.height(), 5);
+        Ok(())
+    }
+
+    #[test]
+    fn leaves_refund_rows_out_of_the_merged_sheet() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let shops = [Shop { id: Uuid::new_v4(), name: "A 상점".into(), secret: None }];
+        let mut job =
+            Job::new(Period { from: "2026-01-01".parse()?, to: "2026-03-31".parse()? }, dir.path().into(), &shops)?;
+        let csv = dir.path().join("refund.csv");
+        fs::write(
+            &csv,
+            "거래일시,결제상태,결제(취소)금액\n2026-01-05 10:00:00,결제완료,5000\n2026-02-07 11:00:00,환불,3000\n",
+        )?;
+        job.segments[0].status = Status::File(csv);
+        let result = merge(&job)?;
+        let mut book = calamine::open_workbook_auto(result)?;
+        let result = book.worksheet_range("결제내역")?;
+        assert_eq!(result.height(), 2);
+        assert_eq!(result[(1, 2)], Data::String("결제완료".into()));
+        assert_eq!(result[(1, 3)], Data::Float(5000.0));
         Ok(())
     }
 
