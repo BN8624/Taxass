@@ -109,6 +109,7 @@ cargo build --release -p taxass              # target/release/Taxass.exe (켜져
 - 원본 JS 수치 동작을 그대로 흉내 낸다. 업체를 고르면 마지막 성공 실행의 품명·계정·유형·단위·금액 범위를 채운다(`cpc_presets.json`).
 
 ### 4.5 거래처 원장 대조 — `crates/ledger`, `ledger_tab.rs`
+- `[LED-D01]` 시산표와 원장 기말 잔액이 다르면 결과 화면에 경고하고 대조는 계속한다.
 - 원장 파일 두 개 또는 위하고 받기로 대조한다. 인쇄는 위하고 `거래처 원장(내용)` PDF 모양의 HTML을 기본 브라우저로 연다.
 
 ### 4.6 카드매출 — `crates/cardsales`, `card_tab.rs`

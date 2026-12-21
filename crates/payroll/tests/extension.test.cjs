@@ -117,8 +117,7 @@ async function browser(manual = false, start = scoped) {
       document.querySelectorAll = () => [value, {...value,textContent:""}];
       return loadMonth("01");
     };
-    // 위하고 화면 전체를 감싼 상자: 숨긴 메뉴 글('근로소득 이동, 복사, 삭제')과 숨긴 안내창 질문('…실행하시겠습니까?')이
-    // textContent로는 한 글로 이어진다(2026-12-20 중앙의원 4월). 숨긴 복사 질문이 든 경우도 함께 본다.
+    // 숨긴 메뉴와 안내창 질문도 상자의 textContent에 들어간다.
     window.cover = async (hiddenCopy) => {
       const hidden = (text) => ({ offsetParent: null, textContent: text, innerText: text, children: [] });
       const menu = hidden("근로소득 이동, 복사, 삭제");

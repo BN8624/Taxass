@@ -233,20 +233,20 @@ fn unknown_wehago_company_gets_the_next_code_and_the_chosen_cycle() {
     t.semiannual = false;
     t.fetch = Fetch { since: Some(Instant::now()), kinds: vec!["daily"], ..Default::default() };
     ANSWER.with(|a| a.set(false));
-    poll(&mut t, vec![Event::Site { company: "주식회사 덕양".into(), year: 2024, tab_id: 7 }]);
+    poll(&mut t, vec![Event::Site { company: "주식회사 가상업체을".into(), year: 2024, tab_id: 7 }]);
     ANSWER.with(|a| a.set(true));
     assert!(t.book.is_none());
     assert_eq!(t.db.as_ref().unwrap().offices().unwrap().len(), 1);
 
     t.fetch = Fetch { since: Some(Instant::now()), kinds: vec!["daily"], ..Default::default() };
-    poll(&mut t, vec![Event::Site { company: "주식회사 덕양".into(), year: 2024, tab_id: 7 }]);
+    poll(&mut t, vec![Event::Site { company: "주식회사 가상업체을".into(), year: 2024, tab_id: 7 }]);
     let b = t.selected().unwrap();
-    assert_eq!(b.office(), &Office { code: "2".into(), name: "주식회사 덕양".into() });
+    assert_eq!(b.office(), &Office { code: "2".into(), name: "주식회사 가상업체을".into() });
     assert!(!b.ledger().semiannual);
 
     t.book = None;
     t.fetch = Fetch { since: Some(Instant::now()), kinds: vec!["daily"], ..Default::default() };
-    poll(&mut t, vec![Event::Site { company: "주식회사 덕양".into(), year: 2025, tab_id: 7 }]);
+    poll(&mut t, vec![Event::Site { company: "주식회사 가상업체을".into(), year: 2025, tab_id: 7 }]);
     assert_eq!(t.selected().unwrap().office().code, "2");
     assert_eq!(t.selected().unwrap().ledger().year, 2025);
     assert_eq!(t.db.as_ref().unwrap().offices().unwrap().len(), 2);

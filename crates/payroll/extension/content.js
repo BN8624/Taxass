@@ -625,7 +625,7 @@
   // 쿠키의 선택 업체(cell_company_no·h_selected_company_code)는 다른 탭에서 업체를 바꾸면 따라 바뀌므로 쓰지 않는다
   // (2026-12-20 실제로 WEHAGO T 메인 탭 때문에 세무사무소 자신으로 바뀌어 있었다).
   // year가 null이면(부가세) 인사 연도(ym_insa)를 가리지 않고 이 탭이 마지막으로 보낸 값을 그대로 쓴다.
-  // 회계 화면의 ym_insa는 인사 쪽에서 마지막에 고른 연도라 기수와 다를 수 있다(2026-12-20 덕양 16기에 2024).
+  // 회계 화면 ym_insa는 인사 쪽 마지막 연도라 기수와 다를 수 있다.
   function companyKeys(year) {
     const hash = new URLSearchParams(location.hash.split("?")[1] || "");
     const [cno, tax, gisu] = ["cNum", "taxNum", "taxAccounts"].map((k) => hash.get(k) || "");
@@ -896,7 +896,7 @@
     return [top, ...body, foot];
   }
 
-  // 회계 매입매출장(SABK0116) '전체' 탭을 우클릭 엑셀변환한 파일과 같은 열(2026-12-20 영진상회 2026 대조).
+  // 회계 매입매출장(SABK0116) '전체' 탭을 우클릭 엑셀변환한 파일과 같은 열.
   // 월계·분기·반기 누계·합계 줄(ty_col이 있는 줄)은 부가세 집계가 어차피 건너뛰므로 쓰지 않는다.
   // 코드 열은 화면처럼 회사 환경설정 자릿수로 줄인다: 계정과목은 세목 사용(1번)이 0이면 앞 3자리·1이면 앞 5자리,
   // 부서(1003)·프로젝트(1004)·현장(1005)·거래처(1006)는 뒤 n자리. 설정값이 숫자가 아니면 위하고 기본 자릿수를 쓴다.
@@ -1129,7 +1129,7 @@
   };
 
   // 일용직 지급명세서(제출집계표). 인사환경설정이 '일괄'인 업체는 일용직급여일괄입력(SWSA0113)에, 아닌 업체는
-  // 일용근로소득지급명세(SWSA0108)의 '2. 조회'에 자료가 있다. 두 표는 열이 같다(2026-12-20 덕양 2024·영진상회 2026 대조).
+  // 일용근로소득지급명세(SWSA0108)의 '2. 조회'에 자료가 있다. 두 표는 열이 같다.
   // 설정값을 읽는 대신 일괄 쪽을 먼저 묻고 비었으면 지급명세 쪽을 묻는다. 2021년까지는 지급명세 화면의 조회 값(str_1)이
   // 확인되지 않아 서버로 묻지 않는다. 일괄 쪽 결과가 비고 지급명세 자료를 확인하지 못하면 화면으로 받는다.
   async function dailyDirect(ctx) {
@@ -1420,10 +1420,8 @@
   // ---------- 부가세: 회계 매입매출장 ----------
   // 업체 메인화면 주소의 taxDate는 기수 시작·끝 8자리씩이다. 인사·회계 메인화면 모두 같은 값을 가진다.
   // 부가세 과세기간은 달력 반기라 기수 시작 연도의 1월 1일부터 기수 끝까지 받는다. 9월말 법인 16기(2026-10~2027-09)면
-  // 2026-01~2027-09. 매입매출장 서버는 기수(gisu)가 아니라 from_slip_date부터 묻기 때문에 한 번에 앞 기수까지 온다
-  // (2026-12-20 덕양: 한 번에 받은 것과 15기·16기를 따로 받아 이은 것이 순서까지 같았다).
-  // 주소의 taxDate·taxAccounts는 탭을 연 때의 기수다. 다른 탭에서 기수를 바꾸면 제목·서버 기수만 바뀌고 주소는 그대로라
-  // (2026-12-21 덕양: 주소 16기, 제목 15기) 제목이 'n기'면 주소 기수와 같을 때만 기간으로 쓴다.
+  // 2026-01~2027-09. 매입매출장 서버는 기수(gisu)가 아니라 from_slip_date부터 묻기 때문에 한 번에 앞 기수까지 온다.
+  // 제목의 기수가 주소와 다를 수 있다.
   function fiscalRange(title = document.title) {
     const hash = new URLSearchParams(location.hash.split("?")[1] || "");
     const m = /^(\d{8})(\d{8})$/.exec(hash.get("taxDate") || "");
@@ -1512,8 +1510,7 @@
 
   // bsflist_01(GET, ty_year=0 필수, 빈 인자면 500)은 잔액 있는 재무상태표 계정을 준다. mn_amt=잔액(=원장 전기이월),
   // tot=거래처별 이월 합계(=초기이월 인쇄 합계), cd_bjoh 0 외(12 받을어음, 13 지급어음, 15 차입금)는 초기이월 인쇄 gubun 1에
-  // 줄이 없다(2026-12-21 덕양 실측). tot가 잔액과 다른 계정은 Rust가 차액을 '거래처 없음' 한 줄로 둔다(사용자 결정).
-  // 어음·차입금 계정만 고르지 못하게 한다.
+  // 줄이 없다.
   // 거래처별 이월을 하나도 넣지 않은 계정은 tot가 null로 온다.
   // acctit_list에만 있는 계정은 그 기간 원장 자료가 있고 이월이 없는 계정이다.
   function ledgerAccount(r, opening) {
@@ -1523,7 +1520,7 @@
     const side = words(r.cd_bjoh).trim() || "0";
     const amount = !opening || r.tot === null ? 0 : ledgerWon(r.tot);
     const balance = opening ? ledgerWon(r.mn_amt) : 0;
-    // 위하고 계정별원장(sabk0107)은 현금(10100) 거래를 싣지 않는다: acctit_list에도 없고, 받으면 시산표와 늘 달랐다(2026-12-21 덕양).
+    // sabk0107은 현금(10100) 거래를 싣지 않는다.
     const note = side !== "0" ? "어음·차입금 계정은 직접 받기에서 뺍니다." :
       code === "10100" ? "현금은 위하고 계정별원장에 거래가 나오지 않아 받지 않습니다." : "";
     return { code, name, amount, balance, selectable: !note, note };
@@ -1569,7 +1566,7 @@
 
   // 원장 응답에는 건수·합계가 없어 빠진 줄을 원장만으로 알 수 없다. 합계잔액시산표(SACL0104, GET sacl0104/account/ div=1의
   // gubun 3 줄: cd_acctit, llp 차변잔액, rrp 대변잔액)의 계정별 기말 잔액을 원장 전기이월+증감과 맞춰 본다.
-  // 덕양 15기 82개 계정 모두 일치(2026-12-21 실측). 사용자 결정으로 다르면 막지 않고 결과 화면에 경고만 한다.
+  // [LED-D01]
   function ledgerTrial(ledger, trial, codes) {
     const rows = list(trial?.main_rows, "합계잔액시산표").filter((r) => Number(r.gubun) === 3);
     const net = new Map(codes.map(c => [c, { closing: 0, name: c, known: true }]));
@@ -1610,7 +1607,7 @@
     if (words(ledger.parameter["@@DA_DATE"]).replace(/\s/g, "") !== `${dot(from)}~${dot(to)}`) {
       throw new ApiError("원장 인쇄 자료의 조회기간이 요청한 기수 기간과 다릅니다.");
     }
-    // 실제 값은 '회사명:주식회사 덕양', '년도 : 2025년'처럼 이름표가 붙어 온다(2026-12-21 덕양).
+    // 값 앞에 이름표가 붙어 온다.
     const yyyy = /(\d{4})\s*년?\s*$/.exec(words(opening.parameter["@@YYYY"]))?.[1];
     if (yyyy !== year && yyyy !== to.slice(0, 4)) throw new ApiError("초기이월 연도가 기수와 다릅니다.");
     const rows = list(ledger?.tables?.DataTable, "계정별 원장");
