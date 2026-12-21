@@ -6,7 +6,7 @@
 - 현재와 목표가 다른 행이 고칠 것이다. 목표의 `같음`은 현재와 일치한다. 목록은 맨 아래.
 - 확인 위치: 파일(결과 엑셀·인쇄), 창(확인 창·화면 경고), 로그(작업 기록).
 - 시험: 그 시험이 실제로 보는 범위만 적는다. 넘는 부분은 `시험 없음:`. Rust는 함수 이름, `ext`는 `crates/payroll/tests/extension.test.cjs`, `zp`는 `crates/zeropay/tests/portal.test.cjs`의 시험 이름 앞부분, `사례`는 `crates/vat/tests/fixtures/cases.json`.
-- 검수 기준: `main`에 반영된 `fe3e3a3`. 시험이나 동작이 바뀌면 그 행을 고친다.
+- 검수 기준: `main`의 병합 커밋 `a3cc2b0`. 시험이나 동작이 바뀌면 그 행을 고친다.
 
 ## 병합 검수
 
