@@ -120,8 +120,10 @@ fn start() -> Result<()> {
             TaoEvent::UserEvent(event) => app.event(event_loop, event),
             TaoEvent::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } => {
                 if app.portal.as_ref().is_some_and(|portal| portal.window.id() == window_id)
-                    && app.portal_index().is_none_or(|_| !app.running)
+                    && (app.portal_index().is_none_or(|_| !app.running)
+                        || app.portal.as_ref().is_some_and(|p| p.phase == Phase::Binding))
                 {
+                    app.running = false;
                     app.close_portal();
                     app.message = "제로페이 창을 닫았습니다.".into();
                     app.render();
@@ -270,7 +272,7 @@ impl App {
                 let name = name.trim().to_owned();
                 ensure!(!name.is_empty() && name.chars().count() <= 80, "상호를 1~80자로 입력해 주세요.");
                 ensure!(!self.state.shops.iter().any(|s| s.name == name), "이미 같은 이름의 업체가 있습니다.");
-                self.register(event_loop, Shop { id: Uuid::new_v4(), name, secret: None })?;
+                self.register(event_loop, Shop { id: Uuid::new_v4(), name, secret: None, portal_key: None })?;
             }
             Action::Reauth { id } => {
                 ensure!(!self.busy(), "현재 작업이 끝난 뒤 로그인할 수 있습니다.");
@@ -342,7 +344,6 @@ impl App {
                     Some(hint.clone()),
                 )?;
                 self.portal = Some(portal);
-                self.prepare_file()?;
                 self.message = format!(
                     "제로페이 창에서 {}의 {hint} 기간을 조회하고 결제내역 다운로드를 누르세요.",
                     shop_name(&self.state, index)
@@ -420,11 +421,45 @@ impl App {
         let Some(portal) = &mut self.portal else {
             return Ok(());
         };
+        if portal.evaluating {
+            return Ok(());
+        }
+        let shop = match &portal.mode {
+            Mode::Register { shop } => shop,
+            _ => self.state.shops.iter().find(|s| s.id == portal.shop_id).context("등록된 업체가 없습니다.")?,
+        };
+        if portal.phase == Phase::Binding {
+            if let Some(key) = &shop.portal_key {
+                portal.eval(&self.proxy, "selectStore", &serde_json::to_string(key)?)?;
+            } else {
+                portal.eval(&self.proxy, "confirmStore", &serde_json::to_string(&shop.name)?)?;
+            }
+            return Ok(());
+        }
         match portal.mode {
-            Mode::Manual { .. } | Mode::Register { .. } => {
-                if !portal.evaluating {
+            Mode::Manual { index } => {
+                if portal.phase == Phase::Download && Instant::now() >= portal.deadline && self.downloading.is_some() {
+                    return self.complete_segment(
+                        event_loop,
+                        Status::Review("엑셀 다운로드 완료를 확인하지 못했습니다.".into()),
+                    );
+                }
+                if portal.phase == Phase::Manual {
+                    let s = &self.state.job.as_ref().unwrap().segments[index];
+                    let args = format!(
+                        "{},{},{}",
+                        serde_json::json!(s.period.from),
+                        serde_json::json!(s.period.to),
+                        serde_json::json!(shop.portal_key)
+                    );
+                    portal.eval(&self.proxy, "manualGuard", &args)?;
+                } else if portal.phase != Phase::Download {
                     portal.eval(&self.proxy, "access", "")?;
                 }
+                return Ok(());
+            }
+            Mode::Register { .. } => {
+                portal.eval(&self.proxy, "access", "")?;
                 return Ok(());
             }
             Mode::Auto { .. } => {}
@@ -438,13 +473,10 @@ impl App {
                     Phase::Query => "거래일 조회 조건을 적용하지 못했습니다.",
                     Phase::Results => "조회가 완료되었는지 확인하지 못했습니다.",
                     Phase::Download => "엑셀 다운로드 완료를 확인하지 못했습니다.",
-                    Phase::SigningIn => unreachable!(),
+                    Phase::SigningIn | Phase::Binding | Phase::Manual => unreachable!(),
                 };
                 self.complete_segment(event_loop, Status::Review(reason.into()))
             };
-        }
-        if portal.evaluating {
-            return Ok(());
         }
         match portal.phase {
             Phase::Access | Phase::SigningIn => portal.eval(&self.proxy, "access", "")?,
@@ -455,11 +487,12 @@ impl App {
                     "{},{},{}",
                     serde_json::json!(s.period.from),
                     serde_json::json!(s.period.to),
-                    serde_json::json!(s.shop_name)
+                    serde_json::json!(shop.portal_key)
                 );
                 portal.eval(&self.proxy, "query", &args)?;
             }
             Phase::Results => portal.eval(&self.proxy, "result", "")?,
+            Phase::Binding | Phase::Manual => unreachable!(),
             Phase::Download => {}
         }
         Ok(())
@@ -468,25 +501,65 @@ impl App {
     fn evaluated(&mut self, event_loop: &EventLoopWindowTarget<Event>, value: &str) -> Result<()> {
         let portal = self.portal.as_mut().unwrap();
         portal.evaluating = false;
-        if matches!(portal.mode, Mode::Manual { .. }) {
-            if value == "signed" {
-                portal.view.load_url(REPORT_URL)?;
-            }
-            return Ok(());
-        }
-        if let Mode::Register { shop } = &portal.mode {
-            if matches!(value, "signed" | "report") {
-                let mut saved = shop.clone();
-                if let Some(login) = portal.captured.take() {
-                    saved.secret = Some(login.protect()?);
+        if portal.phase == Phase::Binding {
+            match value {
+                "pending" => return Ok(()),
+                "signed" => {
+                    portal.view.load_url(REPORT_URL)?;
+                    portal.enter(Phase::Access, 30);
+                    return Ok(());
                 }
+                "login" if matches!(portal.mode, Mode::Auto { .. }) => {
+                    return self.needs_login(event_loop, "제로페이 창에서 직접 로그인해 주세요.");
+                }
+                "login" => {
+                    portal.enter(Phase::Access, 30);
+                    return Ok(());
+                }
+                _ => {}
+            }
+            let shop = match &portal.mode {
+                Mode::Register { shop } => shop,
+                _ => self.state.shops.iter().find(|s| s.id == portal.shop_id).context("등록된 업체가 없습니다.")?,
+            };
+            let key = match shop.verified_portal_key(value) {
+                Ok(key) => key,
+                Err(error) => {
+                    if matches!(portal.mode, Mode::Register { .. }) {
+                        self.close_portal();
+                        self.message = error.to_string();
+                        self.render();
+                        return Ok(());
+                    }
+                    self.running = false;
+                    let result = self.complete_segment(event_loop, Status::Review(error.to_string()));
+                    self.render();
+                    return result;
+                }
+            };
+            let mut saved = shop.clone();
+            let first = saved.portal_key.is_none();
+            saved.portal_key = Some(key);
+            let register = matches!(portal.mode, Mode::Register { .. });
+            if register && let Some(login) = portal.captured.take() {
+                saved.secret = Some(login.protect()?);
+            }
+            match portal.mode {
+                Mode::Auto { .. } => {
+                    portal.window.set_visible(false);
+                    portal.enter(Phase::Query, 35);
+                }
+                Mode::Manual { .. } => portal.enter(Phase::Manual, 180),
+                Mode::Register { .. } => {}
+            }
+            if first || register {
                 let mut state = self.state.clone();
-                if let Some(shop) = state.shops.iter_mut().find(|shop| shop.id == saved.id) {
+                if let Some(shop) = state.shops.iter_mut().find(|s| s.id == saved.id) {
                     *shop = saved.clone();
                 } else {
                     state.shops.push(saved.clone());
                 }
-                if let Some(job) = &mut state.job {
+                if register && let Some(job) = &mut state.job {
                     for segment in &mut job.segments {
                         if segment.shop_id == saved.id && matches!(segment.status, Status::Login(_)) {
                             segment.status = Status::Queued;
@@ -494,22 +567,47 @@ impl App {
                     }
                 }
                 self.save(state)?;
+            }
+            if register {
                 self.close_portal();
-                self.message = if saved.secret.is_some() {
-                    format!("{} 로그인 정보를 저장했습니다.", saved.name)
-                } else {
-                    format!(
-                        "{} 로그인 세션을 저장했습니다. 세션이 만료되면 다시 로그인해야 할 수 있습니다.",
-                        saved.name
-                    )
-                };
+                self.message = "확인한 포털 사업장·매장 연결을 저장했습니다.".into();
                 self.show();
-                self.render();
+            }
+            self.render();
+            return Ok(());
+        }
+        if matches!(portal.mode, Mode::Manual { .. } | Mode::Register { .. }) {
+            match value {
+                "signed" => portal.view.load_url(REPORT_URL)?,
+                "report" => portal.enter(Phase::Binding, 180),
+                "manual-download" if portal.phase == Phase::Manual => {
+                    self.prepare_file()?;
+                    let portal = self.portal.as_mut().unwrap();
+                    portal.enter(Phase::Download, 180);
+                    portal.eval(&self.proxy, "save", "")?;
+                }
+                "pending" if portal.phase == Phase::Download => {
+                    portal.disarm();
+                    portal.enter(Phase::Manual, 180);
+                    self.downloading = None;
+                }
+                "login" if portal.phase == Phase::Manual => portal.enter(Phase::Access, 30),
+                _ => {}
             }
             return Ok(());
         }
         match (portal.phase, value) {
-            (Phase::Access | Phase::SigningIn, "report") => portal.enter(Phase::Query, 35),
+            (Phase::Access | Phase::SigningIn, "report") => {
+                let shop =
+                    self.state.shops.iter().find(|s| s.id == portal.shop_id).context("등록된 업체가 없습니다.")?;
+                if shop.portal_key.is_some() {
+                    portal.enter(Phase::Query, 35);
+                } else {
+                    portal.window.set_visible(true);
+                    portal.window.set_focus();
+                    portal.enter(Phase::Binding, 180);
+                }
+            }
             (Phase::Access | Phase::SigningIn, "signed") => {
                 portal.view.load_url(REPORT_URL)?;
                 portal.enter(Phase::SigningIn, 30);
@@ -531,7 +629,7 @@ impl App {
             }
             (Phase::Query, "controls" | "store") => {
                 let reason = if value == "store" {
-                    "가맹점 목록에서 등록한 상호를 찾을 수 없습니다."
+                    "등록한 포털 사업장·매장의 식별값이 이 화면과 다릅니다."
                 } else {
                     "거래일 또는 조회 버튼을 확인하지 못했습니다."
                 };

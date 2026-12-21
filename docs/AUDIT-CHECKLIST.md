@@ -3,7 +3,7 @@
 병합 검수와 전체 점검에서 넣어 볼 입력, 지금 결과, 목표 결과. 가짜 자료로만 돌린다([HANDOFF 2.1](HANDOFF.md#21-자료보안)).
 
 - 결과: **막힘**(저장·반영·마감 안 함), **사용자 확인**(확인하면 진행, 확인 기록이 남음), **재조회 안내**(그 자료를 반영하지 않고 다시 받거나 원천을 다시 넣게 함), **비교 불가**(결과는 내되 대조 못 한 부분을 표시), **통과**. `미확인`은 실자료로 보지 않음, `미정`은 목표를 정하지 않음.
-- 목표가 `같음`이 아닌 행이 고칠 것이다. 목록은 맨 아래.
+- 현재와 목표가 다른 행이 고칠 것이다. `같음`·`목표와 같음`은 일치한다. 목록은 맨 아래.
 - 확인 위치: 파일(결과 엑셀·인쇄), 창(확인 창·화면 경고), 로그(작업 기록).
 - 시험: 그 시험이 실제로 보는 범위만 적는다. 넘는 부분은 `시험 없음:`. Rust는 함수 이름, `ext`는 `crates/payroll/tests/extension.test.cjs`, `zp`는 `crates/zeropay/tests/portal.test.cjs`의 시험 이름 앞부분, `사례`는 `crates/vat/tests/fixtures/cases.json`.
 - 기준 `edfc209`. 시험이나 동작이 바뀌면 그 행을 고친다.
@@ -130,7 +130,7 @@
 | ID | 입력 | 현재 | 목표 | 위치 | 시험 |
 |---|---|---|---|---|---|
 | 카드-C1-01 | 로그인 계정에 가맹점 그룹 둘 이상 | 막힘 | 같음 | 로그 | `picks_single_group_only` |
-| 카드-C1-02 | 받는 중 브라우저 로그인 계정이 바뀜 | 처음 확인한 계정으로 계속, 다시 확인 안 함 | 막힘 | 로그 | 시험 없음 |
+| 카드-C1-02 | 받는 중 계정·탭 변경 또는 회원 ID 소실 | 목표와 같음 | 같은 연결·탭에서 각 조회·상세 전후 가맹점 그룹과 회원 ID 대조. 불명·변경이면 해당 받기 보류, 기존 파일 보존 | 로그·파일 | `changed_or_unidentified_batch_never_replaces_the_monthly_export`, ext `받기를 시작한 탭만 사용하고`, ext `끊긴 연결의 응답을`, ext `에고라이트도 같은 작업공간` |
 | 카드-C2-01 | 로그인 화면·조회 화면 아님, 엑셀 대신 HTML | 막힘 | 같음 | 로그 | `empty_result_and_wrong_pages`, `checks_xls_magic` |
 | 카드-C3-01 | 무거래 문구가 표의 유일한 행 | 0건, 기존 파일 보존 | 같음 | 파일 | `empty_result_and_wrong_pages`, `empty_export_preserves_previous_file` |
 | 카드-C3-02 | 무거래 문구와 거래 행이 함께 | 막힘 | 같음 | 로그 | 시험 없음 |
@@ -142,7 +142,7 @@
 | 카드-C6-02 | HTML 서식이 섞인 요약 표 | 날 안 빠뜨림 | 같음 | 로그 | `handles_html_formatting_without_silently_dropping_days`. 시험 없음: 읽은 날짜 값 |
 | 카드-C6-03 | 수수료·지급금액 빈칸 또는 `-` | 필수 금액이 비거나 숫자가 아니면 행·열을 알리고 차단, 기존 출력 보존. 0·음수는 통과 | 같음 | 로그·파일 | `required_amounts_reject_blanks_and_non_numbers_by_source_row`, `invalid_detail_amount_preserves_previous_monthly_export` |
 | 카드-C7-01 | 날짜형·글자 날짜, 지급예정일 빈칸·`-` | 같은 날짜 / 그 달 막힘 | 같음 | 파일 | `biff_date_cells_and_site_text_round_trip_to_final_xlsx`, `invalid_or_missing_dates_stop_transaction_import` |
-| 카드-C7-02 | 승인번호가 숫자 칸, 앞자리 0 | 앞 0 빠짐 | 원래 글자 그대로 | 파일 | 시험 없음 |
+| 카드-C7-02 | 글자·0 채움 숫자·일반 숫자·해석 불가 승인번호 | 목표와 같음 | 글자는 유지, 숫자는 원본 0 채움일 때만 앞 0 보존. 일반 숫자는 자릿수 추정 안 함. 서식 불명이면 그 행 승인번호만 보류 | 파일 | `biff_approval_formats_survive_export_without_inventing_digits` |
 | 카드-C7-03 | 보류 행의 지급예정일 | `미확인`(HANDOFF 6) | 미정 | 파일 | 시험 없음 |
 | 카드-C8-01 | 상세 엑셀에 자료 시트 둘 | 자료 표 둘은 차단. 자료와 안내는 순서와 무관하게 통과 | 같음 | 로그 | `detail_xls_accepts_guides_but_not_two_data_sheets` |
 
@@ -151,7 +151,7 @@
 | ID | 입력 | 현재 | 목표 | 위치 | 시험 |
 |---|---|---|---|---|---|
 | 제로-C1-01 | 받는 중 가맹점 선택 변경 | 결과 무효 | 같음 | 로그 | zp `actual rows render for a new query and changing stores` |
-| 제로-C1-02 | 요청한 매장과 화면의 유일한 매장이 다름 | 화면의 매장으로 받음 | 등록한 매장 식별값이 다르면 막힘(이름 별칭은 허용) | 로그 | 시험 없음 |
+| 제로-C1-02 | 신규·기존 등록의 첫 사용, 매장 불일치·별칭 | 목표와 같음 | 사용자가 포털 사업장·매장 식별값을 처음 한 번 연결. 유일한 매장도 자동 연결 금지. 이후 별칭 허용, 식별값 불일치는 차단 | 창·로그 | `old_registration_needs_confirmation_and_keeps_the_portal_pair_after_reload`, zp `first portal binding requires`, zp `a confirmed portal pair`, zp `manual export requires` |
 | 제로-C2-01 | 새 조회 실패 | 대기 | 같음 | 로그 | zp `failed new query leaves previous empty result` |
 | 제로-C2-02 | 다른 기간 요청, 응답 전 다시 그림 | 대기 | 같음 | 로그 | zp `unrelated request with matching dates`, zp `a redraw before the response`, zp `redrawn rows do not enable download` |
 | 제로-C2-03 | 응답 `COMMON_HEAD.ERROR`가 true | 대기 | 같음 | 로그 | zp `an empty reply to this period`, zp `redrawn rows do not enable download` |
@@ -198,6 +198,4 @@
 
 ## 고칠 것 (현재 ≠ 목표)
 
-- 막아야 함: 카드-C1-02, 제로-C1-02
-- 값을 바꿔야 함: 카드-C7-02
 - 목표 미정: 부가세-C6-04, 원장-C5-03, 카드-C7-03, 제로-C10-02

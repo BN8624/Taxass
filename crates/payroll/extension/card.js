@@ -24,27 +24,28 @@
       port = null;
       return;
     }
-    port.onMessage.addListener((msg) => {
+    const connected = port;
+    connected.onMessage.addListener((msg) => {
       busy++;
       handle(msg)
         .then(
-          (reply) => send({ id: msg.id, ...reply }),
-          (e) => send({ id: msg.id, type: "error", message: String((e && e.message) || e) }),
+          (reply) => send(connected, { id: msg.id, ...reply }),
+          (e) => send(connected, { id: msg.id, type: "error", message: String((e && e.message) || e) }),
         )
         .finally(() => busy--);
     });
-    port.onDisconnect.addListener(() => {
+    connected.onDisconnect.addListener(() => {
       void chrome.runtime.lastError;
-      port = null;
+      if (port === connected) port = null;
     });
     // part: 연결 도우미가 이 인사말을 보고 카드매출 파이프에 붙는다(급여 부분과 같은 확장이라 ID로는 못 가린다).
-    send({ type: "hello", part: "card", browser: browserName(), version: chrome.runtime.getManifest().version });
+    send(connected, { type: "hello", part: "card", browser: browserName(), version: chrome.runtime.getManifest().version });
   }
 
-  function send(msg) {
-    if (!port) return;
+  function send(connected, msg) {
+    if (port !== connected) return;
     try {
-      port.postMessage(msg);
+      connected.postMessage(msg);
     } catch (e) {
       port = null;
     }
@@ -59,8 +60,9 @@
   chrome.runtime.onInstalled.addListener(connect);
   connect();
 
-  async function siteTab(base) {
+  async function siteTab(base, tabId) {
     const tabs = await chrome.tabs.query({ url: base + "/*" });
+    if (tabId !== undefined) return tabs.find(tab => tab.id === tabId) || null;
     tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
     return tabs[0] || null;
   }
@@ -74,17 +76,17 @@
   }
 
   async function handle(msg) {
-    const tab = await siteTab(msg.base);
+    const tab = await siteTab(msg.base, msg.tabId);
     if (!tab) return { type: "no_tab" };
     if (msg.type === "session") {
       const r = await inTab(tab.id, pageSession, [msg.base]);
-      return r.loggedIn ? { type: "session", memberId: r.memberId, groups: r.groups } : { type: "not_logged_in" };
+      return r.loggedIn ? { type: "session", tabId: tab.id, memberId: r.memberId, groups: r.groups } : { type: "not_logged_in" };
     }
     if (msg.type === "fetch") {
       const url = new URL(msg.url, msg.base).href;
       if (!url.startsWith(msg.base + "/")) throw new Error("사이트 밖 주소는 받지 않습니다");
       const r = await inTab(tab.id, pageFetch, [url, msg.headers || {}]);
-      return { type: "fetched", status: r.status, contentType: r.contentType, body: r.body };
+      return { type: "fetched", tabId: tab.id, status: r.status, contentType: r.contentType, body: r.body };
     }
     throw new Error("알 수 없는 요청: " + msg.type);
   }
@@ -96,7 +98,8 @@
     const headers = { AJAX: "true", Accept: "application/json, text/javascript, */*; q=0.01", "X-Requested-With": "XMLHttpRequest" };
     let groups = null;
     try {
-      const r = await fetch(base + "/page/api/commonCode/merGrpCode", { headers, credentials: "include" });
+      const r = await fetch(base + "/page/api/commonCode/merGrpCode", { headers, cache: "no-store", credentials: "include" });
+      if (!r.ok) return { loggedIn: false };
       const j = JSON.parse(await r.text());
       if (Array.isArray(j)) groups = j;
     } catch (e) {
@@ -105,7 +108,8 @@
     if (!groups) return { loggedIn: false };
     let memberId = null;
     try {
-      const r = await fetch(base + "/page/purchase/term", { credentials: "include" });
+      const r = await fetch(base + "/page/purchase/term", { cache: "no-store", credentials: "include" });
+      if (!r.ok) return { loggedIn: false };
       const m = (await r.text()).match(/회원ID'\]\s*=\s*"([^"]*)"/);
       memberId = m ? m[1] : null;
     } catch (e) {
@@ -117,7 +121,7 @@
   // 요청 하나를 보내고 응답 본문을 base64로 돌려준다.
   async function pageFetch(url, headers) {
     try {
-      const r = await fetch(url, { headers, credentials: "include" });
+      const r = await fetch(url, { headers, credentials: "include", cache: "no-store" });
       const bytes = new Uint8Array(await r.arrayBuffer());
       let bin = "";
       for (let i = 0; i < bytes.length; i += 0x8000) {

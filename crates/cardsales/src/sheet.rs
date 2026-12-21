@@ -2,15 +2,29 @@
 use std::io::Cursor;
 use std::path::Path;
 
+use crate::approval::ApprovalFormats;
+
 use anyhow::{Context, Result, anyhow, bail};
 use calamine::{Data, DataType, Range, Reader, Xls};
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, IgnoreError, Workbook};
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum Approval {
+    Known(String),
+    Held { source_row: u32, raw: String },
+}
+
+impl From<&str> for Approval {
+    fn from(value: &str) -> Self {
+        Self::Known(value.to_owned())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Record {
     pub trade_date: String,
     pub purchase_date: chrono::NaiveDate,
-    pub approval_no: String,
+    pub approval_no: Approval,
     pub card_company: String,
     pub card_no: String,
     pub card_type: String,
@@ -36,12 +50,12 @@ pub fn parse_site_xls(bytes: &[u8]) -> Result<Vec<Record>> {
     let mut wb = Xls::new(Cursor::new(bytes)).context("사이트 엑셀을 열 수 없습니다")?;
     let mut detail = None;
     let mut incomplete = None;
-    for name in wb.sheet_names() {
+    for (index, name) in wb.sheet_names().into_iter().enumerate() {
         let range = wb.worksheet_range(&name)?;
         let Some(idx) = header_index(&range) else { continue };
         let labels: Vec<_> = range.rows().nth(idx).unwrap().iter().map(cell_text).collect();
         if REQUIRED.iter().all(|col| labels.iter().any(|label| label == col)) {
-            if detail.replace(range).is_some() {
+            if detail.replace((index, range)).is_some() {
                 bail!("카드 상세 자료 시트가 둘 이상입니다");
             }
         } else {
@@ -57,10 +71,11 @@ pub fn parse_site_xls(bytes: &[u8]) -> Result<Vec<Record>> {
                 let missing = REQUIRED.iter().find(|name| col(name).is_none()).unwrap();
                 bail!("상세 자료 시트에 '{missing}' 열이 없습니다");
             }
-            incomplete = Some(range);
+            incomplete = Some((index, range));
         }
     }
-    records_from_range(&detail.or(incomplete).context("사이트 엑셀에 카드 상세 자료 시트가 없습니다")?)
+    let (index, range) = detail.or(incomplete).context("사이트 엑셀에 카드 상세 자료 시트가 없습니다")?;
+    records_with_styles(&range, Some((bytes, index)))
 }
 
 fn cell_text(d: &Data) -> String {
@@ -145,7 +160,12 @@ fn header_index(range: &Range<Data>) -> Option<usize> {
     best
 }
 
-pub fn records_from_range(range: &Range<Data>) -> Result<Vec<Record>> {
+#[cfg(test)]
+fn records_from_range(range: &Range<Data>) -> Result<Vec<Record>> {
+    records_with_styles(range, None)
+}
+
+fn records_with_styles(range: &Range<Data>, source: Option<(&[u8], usize)>) -> Result<Vec<Record>> {
     let rows: Vec<&[Data]> = range.rows().collect();
     let header_idx = header_index(range).context("사이트 엑셀에서 헤더 줄을 찾지 못했습니다")?;
     let header: Vec<String> = rows[header_idx].iter().map(cell_text).collect();
@@ -159,9 +179,13 @@ pub fn records_from_range(range: &Range<Data>) -> Result<Vec<Record>> {
     let c_purchase = col("매입일자")?;
     let empty = Data::Empty;
     let mut out = Vec::new();
-    let first_row = range.start().map_or(0, |(r, _)| r as usize);
+    let (first_row, first_col) = range.start().context("사이트 엑셀에 자료가 없습니다")?;
+    let formats = std::cell::LazyCell::new(|| {
+        let (bytes, sheet) = source?;
+        ApprovalFormats::read(bytes, sheet, first_col + c_appr as u32)
+    });
     for (index, row) in rows.iter().enumerate().skip(header_idx + 1) {
-        let source_row = first_row + index + 1;
+        let source_row = first_row as usize + index + 1;
         let get = |i: usize| row.get(i).unwrap_or(&empty);
         if cell_text(get(c_appr)).is_empty() && cell_text(get(c_trade)).is_empty() {
             continue;
@@ -173,7 +197,19 @@ pub fn records_from_range(range: &Range<Data>) -> Result<Vec<Record>> {
         out.push(Record {
             purchase_date: cell_date(get(c_purchase), "매입일자")?,
             trade_date: cell_date(get(c_trade), COL_TRADE_DATE)?.to_string(),
-            approval_no: cell_text(get(c_appr)),
+            approval_no: match get(c_appr) {
+                Data::String(s) => Approval::Known(s.clone()),
+                Data::Empty => Approval::Known(String::new()),
+                value => {
+                    let raw = if let Data::DateTime(dt) = value { dt.as_f64().to_string() } else { cell_text(value) };
+                    let displayed = if matches!(value, Data::Float(_) | Data::Int(_)) {
+                        formats.as_ref().and_then(|f| f.display(source_row as u32 - 1, &raw))
+                    } else {
+                        None
+                    };
+                    displayed.map_or_else(|| Approval::Held { source_row: source_row as u32, raw }, Approval::Known)
+                }
+            },
             card_company: cell_text(get(c_co)),
             card_no: cell_text(get(c_no)),
             card_type: cell_text(get(c_type)),
@@ -206,6 +242,7 @@ pub fn write_xlsx(path: &Path, records: &[Record]) -> Result<()> {
         .set_align(FormatAlign::VerticalCenter);
     let header_red = header.clone().set_font_color(Color::Red);
     let text = base.clone().set_num_format("@").set_align(FormatAlign::VerticalCenter);
+    let held = text.clone().set_background_color(Color::RGB(0xFFE699));
     let center = text.clone().set_align(FormatAlign::Center);
     let amount = base.clone().set_num_format("#,##0_ ").set_align(FormatAlign::VerticalCenter);
     let signed = base.clone().set_num_format("#,##0_ ;[Red]\\-#,##0\\ ").set_align(FormatAlign::VerticalCenter);
@@ -221,7 +258,10 @@ pub fn write_xlsx(path: &Path, records: &[Record]) -> Result<()> {
     for (i, r) in records.iter().enumerate() {
         let row = (i + 1) as u32;
         ws.write_string_with_format(row, 0, &r.trade_date, &center)?;
-        ws.write_string_with_format(row, 1, &r.approval_no, &text)?;
+        match &r.approval_no {
+            Approval::Known(number) => ws.write_string_with_format(row, 1, number, &text)?,
+            Approval::Held { .. } => ws.write_blank(row, 1, &held)?,
+        };
         ws.write_string_with_format(row, 2, &r.card_company, &text)?;
         ws.write_string_with_format(row, 3, &r.card_no, &text)?;
         ws.write_string_with_format(row, 4, &r.card_type, &text)?;
@@ -234,6 +274,29 @@ pub fn write_xlsx(path: &Path, records: &[Record]) -> Result<()> {
     if !records.is_empty() {
         // 승인번호처럼 숫자로 된 글자 칸에 엑셀이 경고 표시를 띄우지 않게 한다.
         ws.ignore_error_range(1, 0, records.len() as u32, 8, IgnoreError::NumberStoredAsText)?;
+    }
+    let mut held_rows = records
+        .iter()
+        .enumerate()
+        .filter_map(|(index, r)| match &r.approval_no {
+            Approval::Held { source_row, raw } => Some((index as u32 + 2, *source_row, raw)),
+            Approval::Known(_) => None,
+        })
+        .peekable();
+    if held_rows.peek().is_some() {
+        let review = wb.add_worksheet();
+        review.set_name("승인번호 확인")?;
+        for (col, label) in ["결과 행", "받은 자료 행", "원본 값(표시 서식 미확인)"].iter().enumerate()
+        {
+            review.write_string_with_format(0, col as u16, *label, &header)?;
+            review.set_column_width(col as u16, if col == 2 { 38 } else { 18 })?;
+        }
+        for (i, (output_row, source_row, raw)) in held_rows.enumerate() {
+            let row = i as u32 + 1;
+            review.write_number(row, 0, output_row)?;
+            review.write_number(row, 1, source_row)?;
+            review.write_string_with_format(row, 2, raw, &text)?;
+        }
     }
     let temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
     wb.save(temp.path())?;
@@ -366,6 +429,30 @@ mod tests {
             assert_eq!(range[(row, 0)], Data::String(trade.into()));
             assert_eq!(range[(row, 8)], Data::String(pay.into()));
         }
+    }
+
+    #[test]
+    fn biff_approval_formats_survive_export_without_inventing_digits() {
+        let records = parse_site_xls(include_bytes!("../tests/fixtures/synthetic-approval-formats.xls")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.xlsx");
+        write_xlsx(&path, &records).unwrap();
+        let mut wb: Xlsx<_> = open_workbook(&path).unwrap();
+        let data = wb.worksheet_range(SHEET_NAME).unwrap();
+        assert_eq!(data.height(), 5);
+        for (r, expected) in ["00000101", "00000101", "101"].into_iter().enumerate() {
+            assert_eq!(data[(r + 1, 1)], Data::String(expected.into()));
+        }
+        assert_eq!(data[(4, 1)], Data::Empty);
+        assert_eq!(data[(4, 5)].as_i64(), Some(1000));
+        let held = wb.worksheet_range("승인번호 확인").unwrap();
+        assert_eq!(held.height(), 2);
+        assert_eq!(held[(1, 0)].as_i64(), Some(5));
+        assert_eq!(held[(1, 1)].as_i64(), Some(8));
+        assert_eq!(held[(1, 2)], Data::String("101".to_owned()));
+        write_xlsx(&path, &records[..3]).unwrap();
+        let wb: Xlsx<_> = open_workbook(&path).unwrap();
+        assert_eq!(wb.sheet_names(), vec![SHEET_NAME.to_owned()]);
     }
 
     #[test]

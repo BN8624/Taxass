@@ -1,7 +1,7 @@
 // 자료를 받을 브라우저(에고라이트 / 크롬·엣지 확장 프로그램)를 고르고, 두 방식이 함께 쓰는 요청·결과 형식을 정의하는 모듈
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::bridge::Extension;
@@ -48,10 +48,10 @@ impl Browser {
     }
 
     /// 로그인된 계정을 확인한 뒤 요청들을 차례로 실행한다. finish는 에고라이트 작업공간을 정리할지.
-    pub async fn run(&self, requests: &[FetchRequest], finish: bool) -> Result<JobOutput> {
+    pub async fn run(&mut self, requests: &[FetchRequest], finish: bool) -> Result<JobOutput> {
         match self {
             Browser::Ego(e) => e.run(requests, finish).await,
-            Browser::Extension(x) => x.run(requests).await,
+            Browser::Extension(x) => x.run(requests, finish).await,
         }
     }
 }
@@ -81,4 +81,36 @@ pub struct JobOutput {
     pub member_id: Option<String>,
     pub groups: Vec<MerchantGroup>,
     pub results: Vec<FetchResult>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct AccountId {
+    pub member: String,
+    pub group: String,
+}
+
+impl AccountId {
+    fn read(member: Option<&str>, groups: &[MerchantGroup]) -> Result<Self> {
+        let [group] = groups else {
+            bail!("카드매출 가맹점그룹을 하나로 확인할 수 없어 이번 받기를 중단했습니다");
+        };
+        let Some(member) = member.map(str::trim).filter(|s| !s.is_empty()) else {
+            bail!("카드매출 회원 ID를 확인할 수 없어 이번 받기를 중단했습니다");
+        };
+        if group.code.trim().is_empty() {
+            bail!("카드매출 가맹점그룹을 확인할 수 없어 이번 받기를 중단했습니다");
+        }
+        Ok(Self { member: member.into(), group: group.code.clone() })
+    }
+
+    pub(crate) fn from_output(output: &JobOutput) -> Result<Self> {
+        Self::read(output.member_id.as_deref(), &output.groups)
+    }
+
+    pub(crate) fn check(&self, output: &JobOutput) -> Result<()> {
+        if self != &Self::from_output(output)? {
+            bail!("카드매출 로그인 계정 또는 가맹점그룹이 바뀌어 이번 받기를 중단했습니다");
+        }
+        Ok(())
+    }
 }

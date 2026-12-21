@@ -9,8 +9,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::browser::{FetchRequest, FetchResult, JobOutput};
-use crate::site::MerchantGroup;
+use crate::browser::{AccountId, FetchRequest, FetchResult, JobOutput};
 
 /// 로그인 확인 안내 (화면이 이 문구로 로그인 문제를 알아본다).
 pub const NOT_LOGGED_IN: &str = "브라우저에 cardsales.or.kr 로그인이 돼 있지 않습니다. 크롬·엣지에서 받을 계정으로 먼저 로그인한 뒤 다시 눌러 주세요";
@@ -164,56 +163,84 @@ async fn handle<S>(
 /// 크롬·엣지 확장 프로그램으로 요청을 실행한다 (에고라이트의 Ego와 같은 역할).
 pub struct Extension {
     base: String,
+    bridge: Option<Arc<Bridge>>,
+    pinned: Option<(Client, u64, AccountId)>,
 }
 
 impl Extension {
     pub fn new(base: &str) -> Self {
-        Self { base: base.trim_end_matches('/').to_string() }
+        Self { base: base.trim_end_matches('/').to_string(), bridge: BRIDGE.get().cloned(), pinned: None }
     }
 
-    /// 사이트에 로그인된 브라우저를 찾아 로그인 정보를 확인한 뒤 요청들을 차례로 실행한다.
-    pub async fn run(&self, requests: &[FetchRequest]) -> Result<JobOutput> {
-        let bridge = BRIDGE.get().cloned().context(NOT_CONNECTED)?;
-        let clients = bridge.clients.lock().unwrap().clone();
-        if clients.is_empty() {
-            match bridge.error() {
-                Some(e) => bail!("{e}"),
-                None => bail!(NOT_CONNECTED),
-            }
+    fn output(reply: Value) -> Result<(u64, JobOutput)> {
+        if reply["type"] != "session" {
+            bail!("처음 확인한 카드매출 탭 또는 계정을 확인할 수 없습니다");
         }
-        let mut found = None;
-        let mut has_tab = false;
-        let mut last_err = None;
-        for c in &clients {
-            match bridge.request(c, json!({"type": "session", "base": self.base}), Duration::from_secs(60)).await {
-                Ok(v) if v["type"] == "session" => {
-                    found = Some((c.clone(), v));
-                    break;
+        let tab = reply["tabId"].as_u64().context("카드매출 도우미를 다시 불러온 뒤 받으세요")?;
+        let groups = serde_json::from_value(reply["groups"].clone()).context("가맹점그룹 형식이 잘못됐습니다")?;
+        let member_id = reply["memberId"].as_str().map(String::from);
+        Ok((tab, JobOutput { member_id, groups, results: Vec::new() }))
+    }
+
+    async fn check_tab(&self, bridge: &Bridge, client: &Client, tab: u64, identity: &AccountId) -> Result<JobOutput> {
+        let reply = bridge
+            .request(client, json!({"type":"session","base":self.base,"tabId":tab}), Duration::from_secs(60))
+            .await?;
+        let (seen, output) = Self::output(reply)?;
+        if seen != tab {
+            bail!("처음 확인한 카드매출 탭이 아닙니다");
+        }
+        identity.check(&output)?;
+        Ok(output)
+    }
+
+    pub async fn run(&mut self, requests: &[FetchRequest], finish: bool) -> Result<JobOutput> {
+        let bridge = self.bridge.clone().context(NOT_CONNECTED)?;
+        if self.pinned.is_none() {
+            if !requests.is_empty() {
+                bail!("카드매출 받기 전 로그인 확인이 필요합니다");
+            }
+            let clients = bridge.clients.lock().unwrap().clone();
+            let mut has_tab = false;
+            let mut last_err = None;
+            for client in clients {
+                match bridge.request(&client, json!({"type":"session","base":self.base}), Duration::from_secs(60)).await
+                {
+                    Ok(v) if v["type"] == "session" => {
+                        let (tab, output) = Self::output(v)?;
+                        if !finish {
+                            self.pinned = Some((client, tab, AccountId::from_output(&output)?));
+                        }
+                        return Ok(output);
+                    }
+                    Ok(v) if v["type"] == "not_logged_in" => has_tab = true,
+                    Ok(_) => (),
+                    Err(e) => last_err = Some(e),
                 }
-                Ok(v) if v["type"] == "not_logged_in" => has_tab = true,
-                Ok(_) => {}
-                Err(e) => last_err = Some(e),
             }
-        }
-        let Some((client, session)) = found else {
             if has_tab {
                 bail!(NOT_LOGGED_IN);
             }
             if let Some(e) = last_err {
                 return Err(e);
             }
+            if bridge.clients.lock().unwrap().is_empty() {
+                if let Some(e) = bridge.error() {
+                    bail!("{e}");
+                }
+                bail!(NOT_CONNECTED);
+            }
             bail!(NO_TAB);
-        };
-        let member_id = session["memberId"].as_str().map(String::from);
-        let groups: Vec<MerchantGroup> =
-            serde_json::from_value(session["groups"].clone()).context("가맹점그룹 형식이 잘못됐습니다")?;
-
+        }
+        let (client, tab, identity) = self.pinned.as_ref().unwrap();
+        let mut output = self.check_tab(&bridge, client, *tab, identity).await?;
         let mut results = Vec::new();
         for req in requests {
-            let msg = json!({"type": "fetch", "base": self.base, "url": req.url, "headers": req.headers});
-            let v = bridge.request(&client, msg, Duration::from_secs(180)).await?;
+            let msg = json!({"type": "fetch", "base": self.base, "tabId": tab, "url": req.url, "headers": req.headers});
+            let v = bridge.request(client, msg, Duration::from_secs(180)).await?;
             match v["type"].as_str() {
-                Some("fetched") => {}
+                Some("fetched") if v["tabId"].as_u64() == Some(*tab) => {}
+                Some("fetched") => bail!("응답이 처음 확인한 카드매출 탭에서 오지 않았습니다"),
                 Some("no_tab") => bail!("받는 중에 cardsales.or.kr 탭이 닫혔습니다"),
                 other => bail!("브라우저에서 알 수 없는 답: {}", other.unwrap_or("?")),
             }
@@ -225,14 +252,102 @@ impl Extension {
                 status: v["status"].as_u64().unwrap_or(0) as u16,
                 content_type: v["contentType"].as_str().unwrap_or_default().to_string(),
             });
+            self.check_tab(&bridge, client, *tab, identity).await?;
         }
-        Ok(JobOutput { member_id, groups, results })
+        output.results = results;
+        Ok(output)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn changed_or_unidentified_batch_never_replaces_the_monthly_export() {
+        use crate::browser::{Browser, BrowserKind};
+        use crate::fetch::{FetchJob, fetch_using};
+        use crate::period::Month;
+        use calamine::{Data, Reader, Xlsx, open_workbook};
+        for (phase, member, group, tab) in [
+            (1, None, "G", 7),
+            (2, Some("B"), "G", 7),
+            (3, Some("A"), "H", 7),
+            (4, Some("A"), "G", 8),
+            (5, Some("B"), "G", 7),
+            (6, None, "G", 7),
+            (6, Some("B"), "G", 7),
+            (0, Some("A"), "G", 7),
+        ] {
+            let (tx, mut rx) = mpsc::unbounded_channel::<(Value, oneshot::Sender<Value>)>();
+            let bridge = Arc::new(Bridge::default());
+            bridge.clients.lock().unwrap().push(Client { id: 1, browser: Default::default(), tx });
+            let worker = tokio::spawn(async move {
+                let mut n = 0;
+                while let Some((msg, tx)) = rx.recv().await {
+                    let reply = if msg["type"] == "session" {
+                        n += 1;
+                        if n > 1 {
+                            assert_eq!(msg["tabId"], 7);
+                        }
+                        let (m, g, t) = if n == phase { (member, group, tab) } else { (Some("A"), "G", 7) };
+                        json!({"type":"session","tabId":t,"memberId":m,"groups":[{"code":g,"codeName":"G"}]})
+                    } else {
+                        assert_eq!(msg["tabId"], 7);
+                        let url = msg["url"].as_str().unwrap();
+                        let bytes = if url.starts_with("/page/api/purchase/termDetailExcel") {
+                            include_bytes!("../tests/fixtures/synthetic-dates.xls").to_vec()
+                        } else {
+                            let first = url.contains("2026-01-01");
+                            let start = if first { "2026-01-01" } else { "2026-01-21" };
+                            let rows = if first {
+                                [("20260110",1200),("20260119",300)].map(|(d,a)|format!(r#"<tr><td><input name="chkArrBase" value="{d}"><input name="amt" value="{a}"><input name="tcnt" value="1"></td></tr>"#)).join("")
+                            } else {
+                                "<tr><td>조회된 내역이 없습니다</td></tr>".into()
+                            };
+                            format!(r#"<form id="searchForm"><input id="oldSearchStrDate" value="{start}"><table><tbody id="tbodyMain">{rows}</tbody></table></form>"#).into_bytes()
+                        };
+                        json!({"type":"fetched","tabId":7,"status":200,"body":base64::engine::general_purpose::STANDARD.encode(bytes)})
+                    };
+                    tx.send(reply).unwrap();
+                }
+            });
+            let directory = tempfile::tempdir().unwrap();
+            let out = directory.path().join("카드매입내역_G_2026-01.xlsx");
+            std::fs::write(&out, b"previous").unwrap();
+            let month = Month { year: 2026, month: 1 };
+            let job = FetchJob {
+                from: month,
+                to: month,
+                out: directory.path().into(),
+                site_url: "https://example.invalid".into(),
+                browser: BrowserKind::Extension,
+                companies: vec![],
+            };
+            let browser =
+                Browser::Extension(Extension { base: job.site_url.clone(), bridge: Some(bridge), pinned: None });
+            let result = fetch_using(browser, &job, &|_| {}, month.last_day()).await;
+            worker.await.unwrap();
+            if phase == 0 {
+                assert_eq!(result.unwrap().rows, 2);
+                let mut wb: Xlsx<_> = open_workbook(&out).unwrap();
+                let range = wb.worksheet_range_at(0).unwrap().unwrap();
+                assert_eq!(range[(1, 1)], Data::String("0007".into()));
+                assert_eq!(range[(2, 5)], Data::Float(300.0));
+            } else {
+                let error = result.unwrap_err().to_string();
+                let reason = if tab != 7 {
+                    "탭"
+                } else if member.is_none() {
+                    "회원 ID"
+                } else {
+                    "바뀌어"
+                };
+                assert!(error.contains(reason), "session {phase}: {error}");
+                assert_eq!(std::fs::read(&out).unwrap(), b"previous");
+            }
+        }
+    }
 
     #[tokio::test]
     async fn matches_replies_by_id_and_reads_hello() {

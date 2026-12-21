@@ -389,7 +389,12 @@ mod tests {
     #[test]
     fn merges_both_shops_by_header_and_keeps_transaction_types() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let shops = ["A 상점", "B 상점"].map(|name| Shop { id: Uuid::new_v4(), name: name.into(), secret: None });
+        let shops = ["A 상점", "B 상점"].map(|name| Shop {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            secret: None,
+            portal_key: None,
+        });
         let mut job =
             Job::new(Period { from: "2026-01-01".parse()?, to: "2026-06-30".parse()? }, dir.path().into(), &shops)?;
         let csv = dir.path().join("sample.csv");
@@ -424,7 +429,7 @@ mod tests {
     #[test]
     fn leaves_refund_rows_out_of_the_merged_sheet() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let shops = [Shop { id: Uuid::new_v4(), name: "A 상점".into(), secret: None }];
+        let shops = [Shop { id: Uuid::new_v4(), name: "A 상점".into(), secret: None, portal_key: None }];
         let mut job =
             Job::new(Period { from: "2026-01-01".parse()?, to: "2026-03-31".parse()? }, dir.path().into(), &shops)?;
         let csv = dir.path().join("refund.csv");
@@ -447,7 +452,7 @@ mod tests {
     fn required_payment_amount_is_numeric_or_export_is_refused() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let period = Period::from_months("2026-01", "2026-01")?;
-        let shop = Shop { id: Uuid::nil(), name: String::new(), secret: None };
+        let shop = Shop { id: Uuid::nil(), name: String::new(), secret: None, portal_key: None };
         let mut job = Job::new(period, dir.path().into(), &[shop])?;
         let path = dir.path().join("segment.csv");
         let header = "거래일,수수료,결제(취소)금액";
@@ -472,7 +477,7 @@ mod tests {
     fn replaced_segment_with_same_period_cannot_overwrite_output() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let period = Period::from_months("2026-01", "2026-01")?;
-        let shop = Shop { id: Uuid::nil(), name: String::new(), secret: None };
+        let shop = Shop { id: Uuid::nil(), name: String::new(), secret: None, portal_key: None };
         let mut job = Job::new(period, dir.path().into(), &[shop])?;
         let path = dir.path().join("segment.csv");
         fs::write(&path, "거래일,결제금액\n2026-01-02,10\n")?;
@@ -521,7 +526,7 @@ mod tests {
     fn merge_does_not_lose_or_double_count_a_second_transaction_sheet() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let p = Period::from_months("2026-01", "2026-01")?;
-        let shop = Shop { id: Uuid::new_v4(), name: "가상".into(), secret: None };
+        let shop = Shop { id: Uuid::new_v4(), name: "가상".into(), secret: None, portal_key: None };
         let mut job = Job::new(p, dir.path().into(), &[shop])?;
         let path = dir.path().join("input.xlsx");
         let mut wb = Workbook::new();
@@ -550,7 +555,7 @@ mod tests {
     fn html_merge_requires_one_transaction_table_and_preserves_previous_output() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let period = Period::from_months("2026-01", "2026-01")?;
-        let shop = Shop { id: Uuid::new_v4(), name: "가상".into(), secret: None };
+        let shop = Shop { id: Uuid::new_v4(), name: "가상".into(), secret: None, portal_key: None };
         let mut job = Job::new(period, dir.path().into(), &[shop])?;
         let source = dir.path().join("sample.xls");
         let table = |amount| {
@@ -614,7 +619,7 @@ mod tests {
         let source = actual.as_ref().unwrap_or(&fixture);
         validate_period(source, period)?;
         assert!(validate_period(source, Period { to: "2026-12-08".parse()?, ..period }).is_err());
-        let shop = Shop { id: Uuid::new_v4(), name: "검증용 상호".into(), secret: None };
+        let shop = Shop { id: Uuid::new_v4(), name: "검증용 상호".into(), secret: None, portal_key: None };
         let mut job = Job::new(period, dir.path().into(), &[shop])?;
         witness(&mut job, 0, source)?;
         let combined = merge(&job)?;

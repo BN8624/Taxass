@@ -64,6 +64,8 @@ pub enum Mode {
 pub enum Phase {
     Access,
     SigningIn,
+    Binding,
+    Manual,
     Query,
     Results,
     Download,
@@ -111,7 +113,9 @@ impl Portal {
             .build(event_loop)?;
         let mut context = WebContext::new(Some(profile));
         let capture_key = if is_register { serde_json::to_string(&key)? } else { "null".to_owned() };
-        let script = format!("(() => {{ const CAPTURE_KEY = {capture_key}; {PORTAL_SCRIPT} }})();");
+        let manual = matches!(mode, Mode::Manual { .. });
+        let script =
+            format!("(() => {{ const CAPTURE_KEY = {capture_key}, MANUAL_MODE = {manual}; {PORTAL_SCRIPT} }})();");
         let target = Arc::new(Mutex::new(None::<PathBuf>));
         let download_target = Arc::clone(&target);
         let permission_target = Arc::clone(&target);
@@ -204,6 +208,10 @@ impl Portal {
 
     pub fn arm(&self, path: PathBuf) {
         *self.target.lock().unwrap() = Some(path);
+    }
+
+    pub fn disarm(&self) {
+        *self.target.lock().unwrap() = None;
     }
 
     pub fn enter(&mut self, phase: Phase, seconds: u64) {

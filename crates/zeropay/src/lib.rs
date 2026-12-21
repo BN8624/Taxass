@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn updates_round_trip_with_the_job() {
-        let shop = state::Shop { id: Uuid::nil(), name: "가나 상점".into(), secret: None };
+        let shop = state::Shop { id: Uuid::nil(), name: "가나 상점".into(), secret: None, portal_key: None };
         let period = state::Period::from_months("2026-01", "2026-06").unwrap();
         let job = state::Job::new(period, PathBuf::from("out"), &[shop]).unwrap();
         let model = Model {

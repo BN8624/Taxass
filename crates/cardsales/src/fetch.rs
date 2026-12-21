@@ -81,10 +81,18 @@ impl Drop for WorkDir {
 
 pub async fn fetch(job: &FetchJob, log: &(dyn Fn(String) + Sync)) -> Result<FetchOutput> {
     let yesterday = chrono::Local::now().date_naive().pred_opt().context("날짜 계산 실패")?;
+    fetch_using(Browser::new(job.browser, &job.site_url), job, log, yesterday).await
+}
+
+pub(crate) async fn fetch_using(
+    mut browser: Browser,
+    job: &FetchJob,
+    log: &(dyn Fn(String) + Sync),
+    yesterday: chrono::NaiveDate,
+) -> Result<FetchOutput> {
     let ranges = month_ranges(job.from, job.to, yesterday)?;
     std::fs::create_dir_all(&job.out).with_context(|| format!("{} 폴더를 만들 수 없습니다", job.out.display()))?;
 
-    let browser = Browser::new(job.browser, &job.site_url);
     let work = WorkDir::new()?;
 
     // 1) 브라우저에 로그인돼 있는 계정 확인 (로그인은 사용자가 미리 해 둔다)
@@ -166,6 +174,12 @@ fn save_reconciled_details(
     }
 
     sheet::write_xlsx(path, &all)?;
+    let held = all.iter().filter(|r| matches!(r.approval_no, sheet::Approval::Held { .. })).count();
+    if held != 0 {
+        log(format!(
+            "승인번호 {held}건은 표시 서식을 확인할 수 없어 비워 두었습니다. '승인번호 확인' 시트를 확인하세요."
+        ));
+    }
     Ok(all.len())
 }
 

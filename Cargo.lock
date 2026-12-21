@@ -755,6 +755,7 @@ dependencies = [
  "anyhow",
  "base64",
  "calamine",
+ "cfb",
  "chrono",
  "rust_xlsxwriter",
  "scraper",
