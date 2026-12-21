@@ -206,7 +206,7 @@ fn actual_file_reopen_keeps_filings_immutable_and_invalidates_other_windows() {
         let mut other = Store::open(&path).unwrap();
         let mut same = other.load(company("C"), 2024, true, false).unwrap();
         let (token, cells) = b.review("").unwrap();
-        assert!(cells.iter().flatten().any(|(n, red)| *red && n == "600"));
+        assert!(cells.iter().flat_map(|(_, rows)| rows).flatten().any(|(n, red)| *red && n == "600"));
         assert_eq!(b.draft(), Some(First));
         db.change(&mut b, Change::Confirm(&token)).unwrap();
         assert!(other.change(&mut same, Change::Confirm(&token)).is_err());
@@ -281,17 +281,17 @@ fn xlsx_frozen_half_does_not_drift_when_later_payroll_arrives() {
     let original = b.ledger().clone();
     import(&mut db, &mut b, Second, &[mock(MONTHLY, 7, 450)], &[8, 9, 10, 11, 12], &[1, 2, 3, 4, 5]);
     let (_, after) = b.review("").unwrap();
-    assert_eq!(&before[6..13], &after[6..13]);
+    assert_eq!(&before[0].1[6..13], &after[0].1[6..13]);
     assert_eq!(b.ledger().v[1], original.v[1]);
     assert_eq!(b.ledger().exits, original.exits);
     assert_eq!(b.ledger().employees[0].inferred_exit, original.employees[0].inferred_exit);
-    assert!(!after.iter().flatten().any(|(_, red)| *red));
+    assert!(!after.iter().flat_map(|(_, rows)| rows).flatten().any(|(_, red)| *red));
     db.change(&mut b, Change::Correct(First)).unwrap();
     import(&mut db, &mut b, First, &[jan(200, "100")], &[], &[]);
     assert_eq!(b.original().unwrap().extra("E1"), Some(50));
     assert_eq!(b.ledger().extra("E1"), Some(100));
     let (token, preview) = b.review("").unwrap();
-    assert!(preview.iter().flatten().any(|(v, red)| *red && v == "100"));
+    assert!(preview.iter().flat_map(|(_, rows)| rows).flatten().any(|(v, red)| *red && v == "100"));
     db.change(&mut b, Change::Confirm(&token)).unwrap();
     assert_eq!(b.original().unwrap().extra("E1"), Some(50));
 }
@@ -317,7 +317,8 @@ fn partial_year_cutoff_is_not_an_exit_and_later_salary_can_resolve_it() {
     let mut b = db.load(company("A"), 2024, true, false).unwrap();
     let (review, cells) = b.review("").unwrap();
     assert_eq!(b.ledger().exits[0].month, None);
-    assert!(cells.iter().any(|r| r.windows(4).any(|w| w[0].0 == "?" && w[3].0 == "2,000,000")));
+    let exits = &cells.iter().find(|(n, _)| n == "퇴직소득").unwrap().1;
+    assert!(exits.iter().any(|r| r[0].0 == "?" && r[3].0 == "2,000,000"));
     assert!(db.change(&mut b, Change::Close(First, &review)).is_err());
     let rest: Vec<_> = (7..=10).map(|m| mock(MONTHLY, m, 450_000)).collect();
     import(&mut db, &mut b, Second, &rest, &[11, 12], &[1, 2, 3]);
@@ -336,7 +337,8 @@ fn partial_year_later_hire_does_not_abort_receipt_or_disappear() {
     import(&mut db, &mut b, First, &[other, list, pay], &[1, 2, 3, 5, 6], &[1, 2, 3]);
     assert_eq!(b.ledger().v[4][3], Some(1_240_000));
     let (review, cells) = b.review("").unwrap();
-    assert!(cells.iter().any(|r| r.windows(4).any(|w| w[0].0 == "?" && w[3].0 == "2,000,000")));
+    let exits = &cells.iter().find(|(n, _)| n == "퇴직소득").unwrap().1;
+    assert!(exits.iter().any(|r| r[0].0 == "?" && r[3].0 == "2,000,000"));
     assert!(db.change(&mut b, Change::Close(First, &review)).is_err());
     let [list, pay] = annual_exit("2024-10", None);
     import(&mut db, &mut b, Second, &[mock(MONTHLY, 10, 450_000), list, pay], &[7, 8, 9, 11, 12], &[1, 2, 3]);
@@ -776,7 +778,7 @@ fn audit_rollover_preserves_december_listed_leaver_through_next_close() {
     assert_eq!(prior.ledger().v[12][5..=10], expected, "전년 12월 원장");
     assert_eq!(l.v[0][5..=10], expected, "다음 해 상반기 마감 후 전년 12월");
     let preview = payroll::output::preview(&payroll::output::review_bytes(&l, &o).unwrap()).unwrap();
-    let carry_cells: Vec<_> = preview[3][4..10].iter().map(|(text, _)| text.as_str()).collect();
+    let carry_cells: Vec<_> = preview[0].1[3][4..10].iter().map(|(text, _)| text.as_str()).collect();
     assert_eq!(carry_cells, ["10", "1", "1", "24,000", "30", "3"], "검토 엑셀 E4:J4");
 }
 

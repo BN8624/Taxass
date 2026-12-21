@@ -1,8 +1,10 @@
-//! 직접 생성한 xlsx의 첫 시트를 읽는다. 화면에서 별도 집계를 하지 않아 저장 내용과 같다.
+//! 직접 생성한 xlsx의 결과 시트들을 읽는다. 화면에서 별도 집계를 하지 않아 저장 내용과 같다.
 
 use super::*;
 
 pub type Preview = Vec<Vec<(String, bool)>>;
+/// 결과 시트 이름과 그 표(작성 안내 제외, 엑셀 시트 순서)
+pub type Sheets = Vec<(String, Preview)>;
 
 pub(super) fn part(bytes: &[u8], path: &str) -> Result<Element, String> {
     let mut file = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
@@ -11,9 +13,26 @@ pub(super) fn part(bytes: &[u8], path: &str) -> Result<Element, String> {
     xml::parse(&data)
 }
 
+/// 결과 시트마다 표를 읽는다. 시트 파일은 sheet1.xml부터 시트 순서대로다.
+pub fn preview(bytes: &[u8]) -> Result<Sheets, String> {
+    let wb = part(bytes, "xl/workbook.xml")?;
+    let names: Vec<String> = wb
+        .child("sheets")
+        .ok_or("시트 목록이 없습니다.")?
+        .children_named("sheet")
+        .filter_map(|s| s.attr("name").map(String::from))
+        .filter(|n| n != "작성 안내")
+        .collect();
+    names
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| Ok((name, sheet_preview(bytes, &format!("xl/worksheets/sheet{}.xml", i + 1))?)))
+        .collect()
+}
+
 /// 각 칸은 (표시 문자열, 당초값 여부)다. 빈칸과 0원(-)을 구분하고 숨긴 열·행은 건너뛴다.
-pub fn preview(bytes: &[u8]) -> Result<Preview, String> {
-    let sheet = part(bytes, "xl/worksheets/sheet1.xml")?;
+fn sheet_preview(bytes: &[u8], path: &str) -> Result<Preview, String> {
+    let sheet = part(bytes, path)?;
     let styles = part(bytes, "xl/styles.xml")?;
     let strings: Vec<String> = part(bytes, "xl/sharedStrings.xml")?.children_named("si").map(Element::text).collect();
     let fonts: Vec<_> = styles

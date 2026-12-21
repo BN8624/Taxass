@@ -754,10 +754,10 @@ impl Book {
         Ok((current, original))
     }
 
-    pub fn review(&self, display_name: &str) -> Result<(Review, crate::output::Preview)> {
+    pub fn review(&self, display_name: &str) -> Result<(Review, crate::output::Sheets)> {
         let (l, o) = self.output_pair(display_name)?;
         let cells = crate::output::preview(&crate::output::review_bytes(&l, &o)?)?;
-        if cells.is_empty() {
+        if cells.iter().all(|(_, rows)| rows.is_empty()) {
             return Err("결과 엑셀에 표시할 행이 없습니다.".into());
         }
         Ok((Review(self.version()), cells))

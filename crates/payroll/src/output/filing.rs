@@ -5,7 +5,7 @@ use super::*;
 use std::collections::{BTreeMap, HashSet};
 
 mod preview;
-pub use preview::{Preview, preview};
+pub use preview::{Preview, Sheets, preview};
 
 const RED: &str = "FFB91C1C";
 static RANGE_OR_CELL: LazyLock<Regex> =
@@ -27,6 +27,7 @@ impl ExitKey {
 }
 
 // [PAY-D16]
+#[derive(Clone)]
 enum Red {
     Number(i64),
     Name(String),
@@ -36,7 +37,29 @@ enum Red {
 #[derive(Default)]
 pub(super) struct Changes(BTreeMap<usize, BTreeMap<usize, Red>>);
 
+/// 정정으로 넣은 윗줄 다음에 양식 행(r)이 놓이는 행
+pub(super) fn dest(shifted: &[usize], r: usize) -> usize {
+    r + shifted.partition_point(|&start| start <= r)
+}
+
 impl Changes {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// 양식 열 범위(cols)의 정정만. 결과 시트마다 따로 윗줄을 넣는다.
+    pub(super) fn part(&self, cols: RangeInclusive<usize>) -> Changes {
+        let mut out = Changes::default();
+        for (&r, delta) in &self.0 {
+            let kept: BTreeMap<usize, Red> =
+                delta.iter().filter(|(c, _)| cols.contains(c)).map(|(&c, v)| (c, v.clone())).collect();
+            if !kept.is_empty() {
+                out.0.insert(r, kept);
+            }
+        }
+        out
+    }
+
     fn number(&mut self, r: usize, c: usize, new: Option<i64>, old: Option<i64>) {
         if new != old {
             self.0.entry(r).or_default().insert(c, Red::Number(old.unwrap_or(0)));
@@ -155,19 +178,19 @@ impl Changes {
         Ok(())
     }
 
+    /// 바뀐 줄 위에 빨간 윗줄을 넣고, 윗줄을 넣은 양식 행 목록(`dest`에 쓴다)을 돌려준다.
     pub(super) fn render(
         &self,
         sheet: &mut Element,
-        styles: &mut Element,
-        guide: &mut Element,
+        review: &ReviewStyles,
         layout: Layout,
         inserted: &[(usize, Rows)],
-    ) -> Result<(), String> {
-        if self.0.is_empty() {
-            return Ok(());
-        }
+    ) -> Result<Vec<usize>, String> {
         let shifted: Vec<usize> = self.0.keys().copied().collect();
-        let dest = |r: usize| r + shifted.partition_point(|&start| start <= r);
+        if shifted.is_empty() {
+            return Ok(shifted);
+        }
+        let dest = |r: usize| dest(&shifted, r);
         let shift = |s: &str| {
             RE_CELL_REF
                 .replace_all(s, |c: &regex::Captures| {
@@ -227,7 +250,7 @@ impl Changes {
                 m.set_attr("ref", range);
             }
         }
-        let (red_numbers, pale, top_styles) = styles_for_review(styles)?;
+        let (red_numbers, pale, top_styles) = review;
         let mut month_cols = vec!["A".to_string()];
         month_cols.extend(inserted.iter().enumerate().map(|(i, &(first, _))| col(first + i)));
         let mut widths: HashMap<String, f64> = HashMap::new();
@@ -324,8 +347,7 @@ impl Changes {
             }
         }
         sheet.children[grid_pos] = Node::Element(grid);
-        update_guide(guide, dest);
-        Ok(())
+        Ok(shifted)
     }
 }
 
@@ -336,9 +358,9 @@ fn append(parent: &mut Element, child: Element) -> usize {
     n
 }
 
-type ReviewStyles = (Vec<usize>, Vec<usize>, Vec<usize>);
+pub(super) type ReviewStyles = (Vec<usize>, Vec<usize>, Vec<usize>);
 
-fn styles_for_review(styles: &mut Element) -> Result<ReviewStyles, String> {
+pub(super) fn styles_for_review(styles: &mut Element) -> Result<ReviewStyles, String> {
     let fonts = styles.child_mut("fonts").ok_or("양식에 글꼴 정보가 없습니다.")?;
     let font = Element::new("font")
         .with_child(Element::new("sz").with_attr("val", 11))
@@ -395,17 +417,20 @@ fn styles_for_review(styles: &mut Element) -> Result<ReviewStyles, String> {
     Ok((red_numbers, pale, top))
 }
 
-/// 안내의 셀 주소와 '7~12행' 등도 실제 결과 시트 행 번호로 바꾼다.
-fn update_guide(guide: &mut Element, dest: impl Fn(usize) -> usize) {
+/// 안내의 셀 주소와 '7~12행' 등도 실제 결과 시트 행 번호로 바꾼다. 다른 소득 줄은 그 시트의 윗줄을 따른다.
+pub(super) fn update_guide(guide: &mut Element, salary: &[usize], other: &[usize]) {
     static ADDRESS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"([A-Z]{1,2})([0-9]+)|([0-9]+)~([0-9]+)행|([0-9]+)행").unwrap());
     let Some(grid) = guide.child_mut("sheetData") else { return };
     for row in grid.elements_mut() {
         // 사원코드·성명이 엑셀 주소처럼 생겨도 원문은 바꾸지 않는다.
         let key = row.elements().next().map(Element::text).unwrap_or_default();
-        if matches!(key.as_str(), CHECK_KEY | "입력 내역") {
+        if matches!(key.as_str(), CHECK_KEY | "입력 내역" | "중도퇴사자") {
             continue;
         }
+        let shifted =
+            if key.ends_with("귀속월") || key == "월 열" || key == "기타소득" { other } else { salary };
+        let dest = |r: usize| dest(shifted, r);
         let Some(value) = row.elements_mut().nth(1).and_then(|e| e.child_mut("is")).and_then(|e| e.child_mut("t"))
         else {
             continue;

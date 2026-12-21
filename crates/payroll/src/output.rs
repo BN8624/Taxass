@@ -14,7 +14,7 @@ use crate::source::{Sheet, col_index, col_name, num};
 use crate::xml::{self, Element, Node};
 
 mod filing;
-pub use filing::{Preview, preview};
+pub use filing::{Preview, Sheets, preview};
 
 /// 작성 안내에서 실물과 대조할 사원 줄의 제목
 pub const REVIEW_KEY: &str = "확인할 사원";
@@ -710,7 +710,7 @@ impl Writer {
     }
 }
 
-/// 업체명에 맞춰 넓히는 A열의 최대 너비. A열은 두 쪽 인쇄 때 쪽마다 되풀이된다.
+/// 업체명에 맞춰 넓히는 A열의 최대 너비
 const EMPLOYER_MAX_WIDTH: f64 = 24.0;
 
 /// 맑은 고딕 11pt에서 글자가 차지하는 열 너비(한글 등 전각 2, 나머지 1)와 여백.
@@ -721,6 +721,21 @@ fn text_width(text: &str) -> f64 {
 
 /// 급여 열(A~L) 다음, 일용직·사업소득·기타소득 열(M~X)이 시작하는 열 번호
 const OTHER_INCOME_FIRST_COL: usize = 13;
+// [PAY-D08] 2026-12-21 user decision: salary, other income and the exit list are separate sheets,
+// each made only when it has values. The other-income sheet keeps the A month labels, then M~X from B.
+const OTHER_SHEET: &str = "일용·사업·기타";
+const EXIT_SHEET: &str = "퇴직소득";
+
+/// 다른 소득 시트가 급여 A열(월)을 두는지. 첫 묶음 앞에 월 열을 넣었으면 그 월 열이 A열이 된다.
+fn other_keeps_a(ledger: &Ledger, inserted: &[(usize, Rows)]) -> bool {
+    let first = (0..3).find(|&g| group_visible(ledger, g)).map(|g| GROUP_FIRST_COLS[g]);
+    !inserted.iter().any(|&(f, _)| Some(f) == first)
+}
+
+/// 다른 소득 시트에서 양식 열(c)의 열 이름(`inserted`는 c 앞까지 넣은 월 열)
+fn other_sheet_col(c: usize, inserted: &[(usize, Rows)], keep_a: bool) -> String {
+    col(c + inserted.iter().filter(|(f, _)| *f <= c).count() + usize::from(keep_a) - (OTHER_INCOME_FIRST_COL - 1))
+}
 /// 결과 인쇄 배율(%). 급여 표가 A4 가로 한 쪽에 들어가는 배율로 모든 결과에 같게 쓴다.
 const PRINT_SCALE: i64 = 66;
 
@@ -733,33 +748,8 @@ fn col_points(width: f64) -> f64 {
 // [PAY-D08]
 const ROOMY_ROW_HEIGHT: f64 = 33.0;
 
-// 엑셀의 한 페이지 맞춤 모드는 수동 페이지 나누기를 무시한다.
-fn print_setup(
-    ws: &mut Element,
-    shared: &[String],
-    sheet_index: usize,
-    sheet_name: &str,
-    repeat_first: bool,
-) -> Vec<Element> {
-    let text_of = |c: &Element| {
-        let t = c.text().trim().to_string();
-        if c.attr("t") == Some("s") {
-            t.parse::<usize>().ok().and_then(|i| shared.get(i)).cloned().unwrap_or_default()
-        } else {
-            t
-        }
-    };
-    // The exit list header is the only place where 성명 sits right of 월 (month columns may shift it).
-    let exit_first: Option<usize> = ws.child("sheetData").and_then(|d| {
-        d.children_named("row").find_map(|r| {
-            let texts: Vec<(u32, String)> =
-                r.children_named("c").filter_map(|c| Some((col_index(c.attr("r")?), text_of(c)))).collect();
-            texts
-                .windows(2)
-                .find(|w| w[0].1 == "월" && w[1].1 == "성명" && w[1].0 == w[0].0 + 1)
-                .map(|w| w[0].0 as usize)
-        })
-    });
+/// 시트마다 A4 가로 한 쪽, 고정 배율. 6행부터 행 높이를 넉넉히 둔다.
+fn print_setup(ws: &mut Element) {
     if let Some(d) = ws.child_mut("sheetData") {
         let mut half = false;
         for row in d.elements_mut().filter(|r| r.local() == "row") {
@@ -779,45 +769,16 @@ fn print_setup(
             row.set_attr("customHeight", 1);
         }
     }
-    let widths: Vec<(usize, f64)> = ws
+    let wide: f64 = ws
         .child("cols")
         .map(|cols| {
             cols.elements()
                 .filter(|c| c.attr("hidden") != Some("1"))
-                .filter_map(|c| {
-                    let min: usize = c.attr("min")?.parse().ok()?;
-                    let w: f64 = c.attr("width")?.parse().ok()?;
-                    Some((min, w))
-                })
-                .collect()
+                .filter_map(|c| c.attr("width")?.parse().ok())
+                .map(col_points)
+                .sum()
         })
-        .unwrap_or_default();
-    let exit_from = exit_first.unwrap_or(usize::MAX);
-    let sum = |keep: &dyn Fn(usize) -> bool| {
-        widths.iter().filter(|&&(c, _)| keep(c)).map(|&(_, w)| col_points(w)).sum::<f64>()
-    };
-    let any = |keep: &dyn Fn(usize) -> bool| widths.iter().any(|&(c, _)| keep(c));
-
-    let setup = ws.child_mut("pageSetup").expect("양식에 인쇄 설정이 없습니다");
-    setup.set_attr("paperSize", 9);
-    setup.set_attr("orientation", "landscape");
-    // 쪽마다 들어갈 너비: 1쪽 A~L, 2쪽 반복하는 A열 + 일용직·사업·기타소득, 마지막 쪽 A열 + 퇴직소득
-    let other = |c: usize| (OTHER_INCOME_FIRST_COL..exit_from).contains(&c);
-    // Excel repeats print-title columns on every page; the exit page needs no A column, so repeat only for other income.
-    let repeat_first = repeat_first && any(&other);
-    let first_col =
-        if repeat_first { widths.iter().find(|&&(c, _)| c == 1).map_or(0.0, |&(_, w)| col_points(w)) } else { 0.0 };
-    let page1 = sum(&|c| c < OTHER_INCOME_FIRST_COL);
-    let page2 = if any(&other) { first_col + sum(&other) } else { 0.0 };
-    let page3 = if exit_first.is_some() { first_col + sum(&|c| c >= exit_from) } else { 0.0 };
-    let later = page2.max(page3);
-    let mut breaks: Vec<usize> = vec![];
-    if later > 0.0 {
-        breaks.push(OTHER_INCOME_FIRST_COL - 1);
-    }
-    if page2 > 0.0 && page3 > 0.0 {
-        breaks.push(exit_from - 1);
-    }
+        .unwrap_or(0.0);
     let default_height: f64 =
         ws.child("sheetFormatPr").and_then(|f| f.attr("defaultRowHeight")).and_then(|h| h.parse().ok()).unwrap_or(16.5);
     let tall = ws
@@ -841,7 +802,7 @@ fn print_setup(
     let inches = |room: f64, used: f64, most: f64| {
         (((room - used * need) / 2.0 / 72.0).clamp(0.25, most) * 100.0).floor() / 100.0
     };
-    let side = inches(841.9, page1.max(later), 0.7);
+    let side = inches(841.9, wide, 0.7);
     let vertical = inches(595.3, tall, 0.6);
     if let Some(m) = ws.child_mut("pageMargins") {
         m.set_attr("left", side);
@@ -852,43 +813,110 @@ fn print_setup(
             m.set_attr(edge, 0.2);
         }
     }
-    let fit = ((841.9 - side * 144.0) / page1.max(later).max(1.0)).min((595.3 - vertical * 144.0) / tall.max(1.0));
+    let fit = ((841.9 - side * 144.0) / wide.max(1.0)).min((595.3 - vertical * 144.0) / tall.max(1.0));
     let scale = PRINT_SCALE.min((fit * 100.0).floor() as i64 - 1).clamp(10, 100);
-
-    let setup = ws.child_mut("pageSetup").expect("pageSetup");
+    let setup = ws.child_mut("pageSetup").expect("양식에 인쇄 설정이 없습니다");
+    setup.set_attr("paperSize", 9);
+    setup.set_attr("orientation", "landscape");
     setup.remove_attr("fitToWidth");
     setup.remove_attr("fitToHeight");
     setup.set_attr("scale", scale);
-    setup.set_attr("pageOrder", "overThenDown");
-    if later > 0.0 && later >= page1 * 0.8 {
-        if ws.child("printOptions").is_none() {
-            let p = ws.position("pageMargins").expect("양식에 여백 설정이 없습니다");
-            ws.children.insert(p, Node::Element(Element::new("printOptions")));
+    setup.remove_attr("pageOrder");
+}
+
+/// 남길 열(결과 열 번호, 순서대로)만 두고 A열부터 다시 붙인다. 수식·병합·열 너비·크기도 따라간다.
+/// 칸이 하나도 남지 않은 행과 그 행에 걸친 병합은 뺀다.
+fn slice_columns(ws: &mut Element, keep: &[usize]) {
+    let map: HashMap<u32, u32> = keep.iter().enumerate().map(|(i, &c)| (c as u32, i as u32 + 1)).collect();
+    let moved = |s: &str| {
+        RE_CELL_REF
+            .replace_all(s, |c: &regex::Captures| {
+                let name = map.get(&col_index(&c[2])).map_or_else(|| c[2].to_string(), |&n| col_name(n));
+                format!("{}{name}{}{}", &c[1], &c[3], &c[4])
+            })
+            .into_owned()
+    };
+    let mut last_row = 1;
+    if let Some(grid) = ws.child_mut("sheetData") {
+        for row in grid.elements_mut().filter(|e| e.local() == "row") {
+            row.remove_attr("spans");
+            row.children.retain(|n| match n {
+                Node::Element(c) if c.local() == "c" => map.contains_key(&col_index(c.attr("r").unwrap_or(""))),
+                _ => true,
+            });
+            for c in row.elements_mut().filter(|e| e.local() == "c") {
+                let address = moved(c.attr("r").unwrap_or(""));
+                c.set_attr("r", address);
+                if let Some(f) = c.child_mut("f") {
+                    let text = moved(&f.text());
+                    f.remove_nodes();
+                    f.children.push(Node::Text(text));
+                    if let Some(r) = f.attr("ref").map(&moved) {
+                        f.set_attr("ref", r);
+                    }
+                }
+            }
         }
-        ws.child_mut("printOptions").expect("printOptions").set_attr("horizontalCentered", 1);
-    } else if let Some(p) = ws.child_mut("printOptions") {
-        p.remove_attr("horizontalCentered");
+        grid.children.retain(|n| !matches!(n, Node::Element(e) if e.local() == "row" && e.elements().next().is_none()));
+        last_row = grid.children_named("row").map(row_no).max().unwrap_or(1);
     }
-    let after = ws.position("headerFooter").or_else(|| ws.position("pageSetup")).expect("pageSetup");
-    if breaks.is_empty() {
-        return vec![];
+    let rows: std::collections::HashSet<u32> =
+        ws.child("sheetData").map(|g| g.children_named("row").map(row_no).collect()).unwrap_or_default();
+    if let Some(merges) = ws.child_mut("mergeCells") {
+        merges.children.retain(|n| match n {
+            Node::Element(m) => {
+                let r = m.attr("ref").unwrap_or("");
+                let ends: Vec<&str> = r.split(':').collect();
+                let start_row: u32 = ends[0].trim_start_matches(|ch: char| ch.is_alphabetic()).parse().unwrap_or(0);
+                ends.iter().all(|e| map.contains_key(&col_index(e))) && rows.contains(&start_row)
+            }
+            Node::Text(_) => true,
+        });
+        for m in merges.elements_mut() {
+            if let Some(r) = m.attr("ref").map(&moved) {
+                m.set_attr("ref", r);
+            }
+        }
+        let count = merges.elements().count();
+        merges.set_attr("count", count);
     }
-    let mut col_breaks =
-        Element::new("colBreaks").with_attr("count", breaks.len()).with_attr("manualBreakCount", breaks.len());
-    for id in breaks {
-        col_breaks.push(Element::new("brk").with_attr("id", id).with_attr("max", 1048575).with_attr("man", 1));
+    if ws.child("mergeCells").is_some_and(|m| m.elements().next().is_none()) {
+        let p = ws.position("mergeCells").expect("mergeCells");
+        ws.children.remove(p);
     }
-    ws.children.insert(after + 1, Node::Element(col_breaks));
-    let mut names = Vec::new();
-    if repeat_first {
-        names.push(
-            Element::new("definedName")
-                .with_attr("name", "_xlnm.Print_Titles")
-                .with_attr("localSheetId", sheet_index)
-                .with_text(&format!("'{sheet_name}'!$A:$A")),
-        );
+    if let Some(cols) = ws.child_mut("cols") {
+        let mut out: Vec<Element> = Vec::new();
+        for c in cols.elements() {
+            let min: u32 = c.attr("min").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let max: u32 = c.attr("max").and_then(|v| v.parse().ok()).unwrap_or(min);
+            for i in min..=max {
+                if let Some(&n) = map.get(&i) {
+                    let mut e = c.clone();
+                    e.set_attr("min", n);
+                    e.set_attr("max", n);
+                    out.push(e);
+                }
+            }
+        }
+        out.sort_by_key(|e| e.attr("min").and_then(|v| v.parse::<u32>().ok()));
+        cols.remove_nodes();
+        for e in out {
+            cols.push(e);
+        }
     }
-    names
+    if let Some(d) = ws.child_mut("dimension") {
+        d.set_attr("ref", format!("A1:{}{last_row}", col_name(keep.len() as u32)));
+    }
+}
+
+/// 틀 고정(A열)을 푼다. 퇴직소득 시트는 월 이름표가 필요 없다.
+fn unfreeze(ws: &mut Element) {
+    if let Some(view) = ws.child_mut("sheetViews").and_then(|v| v.child_mut("sheetView")) {
+        view.children.retain(|n| !matches!(n, Node::Element(e) if e.local() == "pane"));
+        for sel in view.elements_mut() {
+            sel.remove_attr("pane");
+        }
+    }
 }
 
 static RE_CELL_REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(\$?)([A-Z]{1,3})(\$?)(\d+)\b").unwrap());
@@ -1084,7 +1112,12 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
         }
         let Some(p) = &ledger.paid_later[g - 1] else { continue };
         let rows = layout.groups[g + 1];
-        let cols = format!("{}~{}", final_col(first, &month_columns), final_col(first + 3, &month_columns));
+        let keep_a = other_keeps_a(ledger, &month_columns);
+        let cols = format!(
+            "{}~{}",
+            other_sheet_col(first, &month_columns, keep_a),
+            other_sheet_col(first + 3, &month_columns, keep_a)
+        );
         let [(end1, _), (end2, _)] = rows.sums();
         let prior = if rows.prior { "4행과 " } else { "" };
         let tail = match (rows.tail(), p.next_january) {
@@ -1097,7 +1130,7 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
         line(
             &format!("{name} 귀속월"),
             format!(
-                "귀속년월과 지급월이 다른 건이 {}건 있어 {name}({cols}열)도 귀속월로 놓고, 반기 계는 원천징수이행상황신고(지급 1~6월분·7~12월분)에 맞춰 끊었습니다: {}. {}인원은 귀속월별로 셉니다. 상반기 신고는 {prior}{end1}행, 하반기 신고는 {end2}행입니다.{tail}",
+                "귀속년월과 지급월이 다른 건이 {}건 있어 {OTHER_SHEET} 시트 {name}({cols}열)도 귀속월로 놓고, 반기 계는 원천징수이행상황신고(지급 1~6월분·7~12월분)에 맞춰 끊었습니다: {}. {}인원은 귀속월별로 셉니다. 상반기 신고는 {prior}{end1}행, 하반기 신고는 {end2}행입니다.{tail}",
                 p.differing,
                 rows_text(rows),
                 if rows.prior { "4행은 계·총계에 넣지 않으며 " } else { "" },
@@ -1130,11 +1163,18 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
                     .map(|(g, _)| GROUP_NAMES[g])
                     .collect();
                 let kind = rows.describe();
-                let label = col(first + month_columns.iter().filter(|&&(x, _)| x < first).count());
+                let before = month_columns.iter().filter(|&&(x, _)| x < first).count();
+                let label = other_sheet_col(first, &month_columns[..before], other_keeps_a(ledger, &month_columns));
                 format!("{label}열은 {}({kind})", groups.join("·"))
             })
             .collect();
-        line("월 열", format!("행의 월이 왼쪽과 다른 묶음 앞에 월 열을 넣었습니다. {}의 월입니다.", parts.join(", ")));
+        line(
+            "월 열",
+            format!(
+                "{OTHER_SHEET} 시트에서 행의 월이 왼쪽과 다른 묶음 앞에 월 열을 넣었습니다. {}의 월입니다.",
+                parts.join(", ")
+            ),
+        );
     }
     // 급여 없는 달로 0을 넣은 달은 급여대장이 없으므로 세지 않고 따로 적는다.
     let unfilled: Vec<_> = (1..=12).filter(|&m| ledger.v[m][3].is_none()).map(|m| format!("{m}월")).collect();
@@ -1193,11 +1233,12 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
             month_kind
         ),
     );
-    let other: Vec<String> = (21..=24).map(|c| final_col(c, &month_columns)).collect();
+    let keep_a = other_keeps_a(ledger, &month_columns);
+    let other: Vec<String> = (21..=24).map(|c| other_sheet_col(c, &month_columns, keep_a)).collect();
     line(
         "기타소득",
         format!(
-            "{}열 인원은 같은 달 중복을 제거합니다. {}열은 필요경비 차감 전 지급금액, {}·{}열은 소득/법인세와 지방소득세입니다.",
+            "{OTHER_SHEET} 시트 {}열 인원은 같은 달 중복을 제거합니다. {}열은 필요경비 차감 전 지급금액, {}·{}열은 소득/법인세와 지방소득세입니다.",
             other[0], other[1], other[2], other[3]
         ),
     );
@@ -1252,8 +1293,7 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
         );
     }
     if !ledger.exits.is_empty() {
-        let inserted = layout.month_columns(ledger);
-        let at = |i: usize| final_col(EXIT_FIRST_COL + i, &inserted);
+        let at = |i: usize| col(i + 1);
         let (month, name, count) = (at(0), at(1), at(2));
         let amounts = format!("{}·{}·{}", at(3), at(4), at(5));
         let totals = if layout.deferred {
@@ -1275,7 +1315,7 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
         line(
             "중도퇴사자",
             format!(
-                "중도퇴사자 목록 {}명을 사원코드로 급여대장과 맞춰 {sheet} 시트 표 오른쪽 {month}~{}열 {EXIT_HEADER_ROW}행(머리글 월·성명·인원수·퇴직소득·퇴직소득세·퇴직지방세) 아래 {}행부터 퇴사월({month}열)과 성명({name}열)으로 적었습니다. 퇴사월은 급여대장의 마지막 등재월(중도퇴사 정산월)이고 줄마다 적습니다. {totals} {retirement} 인쇄는 급여·다른 소득 다음 쪽입니다.",
+                "중도퇴사자 목록 {}명을 사원코드로 급여대장과 맞춰 {EXIT_SHEET} 시트 {month}~{}열 {EXIT_HEADER_ROW}행(머리글 월·성명·인원수·퇴직소득·퇴직소득세·퇴직지방세) 아래 {}행부터 퇴사월({month}열)과 성명({name}열)으로 적었습니다. 퇴사월은 급여대장의 마지막 등재월(중도퇴사 정산월)이고 줄마다 적습니다. {totals} {retirement}",
                 ledger.exits.len(),
                 at(5),
                 EXIT_HEADER_ROW + 1
@@ -1320,16 +1360,24 @@ fn guide_sheet(ledger: &Ledger) -> Element {
     Element::new("worksheet").with_attr("xmlns", MAIN_NS).with_child(cols).with_child(rows)
 }
 
-/// 문서 속성의 시트 목록(결과 시트, 작성 안내)
-fn app_properties(sheet: &str) -> Vec<u8> {
+/// 통합 문서에서 n번째 결과 시트의 관계 id(첫 시트는 양식 그대로)
+fn sheet_rel(n: usize) -> String {
+    if n == 1 { "rId1".into() } else { format!("rSheet{n}") }
+}
+
+/// 문서 속성의 시트 목록(결과 시트들, 작성 안내)
+fn app_properties(sheets: &[&str]) -> Vec<u8> {
+    let n = sheets.len() + 1;
+    let titles: String =
+        sheets.iter().chain(["작성 안내"].iter()).map(|s| format!("<vt:lpstr>{s}</vt:lpstr>")).collect();
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n\
          <Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\" \
          xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\">\
          <Application>Microsoft Excel</Application><DocSecurity>0</DocSecurity><ScaleCrop>false</ScaleCrop>\
          <HeadingPairs><vt:vector size=\"2\" baseType=\"variant\"><vt:variant><vt:lpstr>워크시트</vt:lpstr></vt:variant>\
-         <vt:variant><vt:i4>2</vt:i4></vt:variant></vt:vector></HeadingPairs>\
-         <TitlesOfParts><vt:vector size=\"2\" baseType=\"lpstr\"><vt:lpstr>{sheet}</vt:lpstr><vt:lpstr>작성 안내</vt:lpstr></vt:vector></TitlesOfParts>\
+         <vt:variant><vt:i4>{n}</vt:i4></vt:variant></vt:vector></HeadingPairs>\
+         <TitlesOfParts><vt:vector size=\"{n}\" baseType=\"lpstr\">{titles}</vt:vector></TitlesOfParts>\
          <LinksUpToDate>false</LinksUpToDate><SharedDoc>false</SharedDoc><HyperlinksChanged>false</HyperlinksChanged>\
          <AppVersion>16.0300</AppVersion></Properties>"
     )
@@ -1421,37 +1469,79 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
     for &(first, rows) in month_columns.iter().rev() {
         insert_month_column(&mut sheet, first, rows);
     }
-    changes.render(&mut sheet, &mut styles, &mut guide, layout, &month_columns)?;
-    // 두 번째 쪽 첫 묶음 앞에 월 열을 넣었으면 A열(월)을 되풀이하지 않는다.
-    let first_group = (0..3).find(|&g| group_visible(base, g)).map(|g| GROUP_FIRST_COLS[g]);
-    let repeat_first = !month_columns.iter().any(|&(f, _)| Some(f) == first_group);
-    let mut wb = part("xl/workbook.xml")?;
-    let sheets = wb.child_mut("sheets").ok_or("양식 통합 문서에 시트 목록이 없습니다.")?;
-    let mut first = true;
-    sheets.children.retain(|n| match n {
-        Node::Element(e) if e.local() == "sheet" => std::mem::replace(&mut first, false),
-        _ => true,
-    });
-    sheets.child_mut("sheet").expect("시트").set_attr("name", name);
-    let shared: Vec<String> =
-        part("xl/sharedStrings.xml")?.children_named("si").map(|si| si.text().trim().to_string()).collect();
-    let names = print_setup(&mut sheet, &shared, 0, name, repeat_first);
-    if !names.is_empty() {
-        let p = wb.position("sheets").ok_or("양식 통합 문서에 시트 목록이 없습니다.")? + 1;
-        let mut defined = Element::new("definedNames");
-        for n in names {
-            defined.push(n);
+    let inserted = month_columns.len();
+    let review = if changes.is_empty() { None } else { Some(filing::styles_for_review(&mut styles)?) };
+    let render = |ws: &mut Element, part: filing::Changes| -> Result<Vec<usize>, String> {
+        match &review {
+            Some(r) => part.render(ws, r, layout, &month_columns),
+            None => Ok(vec![]),
         }
-        wb.children.insert(p, Node::Element(defined));
+    };
+    let has_other = (0..3).any(|g| group_visible(base, g));
+    let exit_cols = EXIT_FIRST_COL..=EXIT_LAST_COL;
+    let has_exits = !writer.exit_keys.is_empty() || !changes.part(exit_cols.clone()).is_empty();
+    let has_salary = layout.salary || (!has_other && !has_exits);
+    let mut sheets: Vec<(String, Element)> = Vec::new();
+    let (mut salary_rows, mut other_rows) = (vec![], vec![]);
+    if has_salary {
+        let mut ws = sheet.clone();
+        salary_rows = render(&mut ws, changes.part(1..=SALARY_LAST_COL))?;
+        slice_columns(&mut ws, &(1..=SALARY_LAST_COL).collect::<Vec<_>>());
+        sheets.push((name.to_string(), ws));
     }
-
+    if has_other {
+        let mut ws = sheet.clone();
+        other_rows = render(&mut ws, changes.part(OTHER_INCOME_FIRST_COL..=24))?;
+        // 총계 아래(계속제비~계)는 급여 표에만 있다.
+        let total = filing::dest(&other_rows, layout.row(21));
+        if let Some(grid) = ws.child_mut("sheetData") {
+            grid.children
+                .retain(|n| !matches!(n, Node::Element(e) if e.local() == "row" && row_no(e) as usize > total));
+        }
+        let keep_a = other_keeps_a(base, &month_columns);
+        let keep: Vec<usize> =
+            std::iter::once(1).filter(|_| keep_a).chain(OTHER_INCOME_FIRST_COL..=24 + inserted).collect();
+        slice_columns(&mut ws, &keep);
+        if !keep_a && !base.employer.is_empty() {
+            let grid = ws.child_mut("sheetData").expect("sheetData");
+            *cell(grid, "A1") = text_cell("A", 1, &base.employer);
+        }
+        sheets.push((OTHER_SHEET.to_string(), ws));
+    }
+    if has_exits {
+        let mut ws = sheet.clone();
+        render(&mut ws, changes.part(exit_cols))?;
+        let first = EXIT_FIRST_COL + inserted;
+        slice_columns(&mut ws, &(first..=first + 5).collect::<Vec<_>>());
+        unfreeze(&mut ws);
+        if !base.employer.is_empty() {
+            let grid = ws.child_mut("sheetData").expect("sheetData");
+            *cell(grid, "A1") = text_cell("A", 1, &base.employer);
+        }
+        sheets.push((EXIT_SHEET.to_string(), ws));
+    }
+    if review.is_some() {
+        filing::update_guide(&mut guide, &salary_rows, &other_rows);
+    }
+    let mut wb = part("xl/workbook.xml")?;
     let r_prefix = wb
         .attrs
         .iter()
         .find(|(k, v)| k.starts_with("xmlns:") && v == REL_NS)
         .map(|(k, _)| k.trim_start_matches("xmlns:").to_string())
         .unwrap_or_else(|| "r".into());
-    wb.child_mut("sheets").ok_or("양식 통합 문서에 시트 목록이 없습니다.")?.push(
+    let list = wb.child_mut("sheets").ok_or("양식 통합 문서에 시트 목록이 없습니다.")?;
+    list.children.retain(|n| !matches!(n, Node::Element(e) if e.local() == "sheet"));
+    // The first sheet keeps the template's ids (sheetId 3, rId1 -> sheet1.xml) so the original-tool parity holds.
+    for (i, (sheet_name, _)) in sheets.iter().enumerate() {
+        list.push(
+            Element::new("sheet")
+                .with_attr("name", sheet_name)
+                .with_attr("sheetId", i + 3)
+                .with_attr(&format!("{r_prefix}:id"), sheet_rel(i + 1)),
+        );
+    }
+    list.push(
         Element::new("sheet")
             .with_attr("name", "작성 안내")
             .with_attr("sheetId", 90)
@@ -1462,70 +1552,96 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
         calc.set_attr("fullCalcOnLoad", "1");
     }
     let mut rels = part("xl/_rels/workbook.xml.rels")?;
-    rels.children.retain(|n| !matches!(n, Node::Element(e) if e.attr("Target") == Some("worksheets/sheet2.xml")));
+    rels.children
+        .retain(|n| !matches!(n, Node::Element(e) if e.attr("Target").is_some_and(|t| t.starts_with("worksheets/"))));
+    let mut ct = part("[Content_Types].xml")?;
+    ct.children.retain(
+        |n| !matches!(n, Node::Element(e) if e.attr("PartName").is_some_and(|t| t.starts_with("/xl/worksheets/"))),
+    );
+    let mut replaced: Vec<(String, Vec<u8>)> = Vec::new();
+    for (i, (_, ws)) in sheets.iter_mut().enumerate() {
+        let n = i + 1;
+        print_setup(ws);
+        if let Some(view) = ws.child_mut("sheetViews").and_then(|v| v.child_mut("sheetView"))
+            && i > 0
+        {
+            view.remove_attr("tabSelected");
+        }
+        let prefix = ws
+            .attrs
+            .iter()
+            .find(|(k, v)| k.starts_with("xmlns:") && v == REL_NS)
+            .map(|(k, _)| k.trim_start_matches("xmlns:").to_string());
+        let prefix = match prefix {
+            Some(p) => p,
+            None => {
+                ws.set_attr("xmlns:r", REL_NS);
+                "r".into()
+            }
+        };
+        ws.child_mut("pageSetup").expect("pageSetup").set_attr(&format!("{prefix}:id"), "rPrinter");
+        let sheet_rels = Element::new("Relationships")
+            .with_attr("xmlns", "http://schemas.openxmlformats.org/package/2006/relationships")
+            .with_child(
+                Element::new("Relationship")
+                    .with_attr("Id", "rPrinter")
+                    .with_attr("Type", format!("{REL_NS}/printerSettings"))
+                    .with_attr("Target", format!("../printerSettings/printerSettings{n}.bin")),
+            );
+        rels.push(
+            Element::new("Relationship")
+                .with_attr("Id", sheet_rel(n))
+                .with_attr("Type", format!("{REL_NS}/worksheet"))
+                .with_attr("Target", format!("worksheets/sheet{n}.xml")),
+        );
+        ct.push(
+            Element::new("Override")
+                .with_attr("PartName", format!("/xl/worksheets/sheet{n}.xml"))
+                .with_attr("ContentType", WORKSHEET_TYPE),
+        );
+        replaced.push((format!("xl/printerSettings/printerSettings{n}.bin"), PRINTER_SETTINGS.to_vec()));
+        replaced.push((format!("xl/worksheets/_rels/sheet{n}.xml.rels"), xml::write(&sheet_rels)));
+        replaced.push((format!("xl/worksheets/sheet{n}.xml"), xml::write(ws)));
+    }
     rels.push(
         Element::new("Relationship")
             .with_attr("Id", "rGuide")
             .with_attr("Type", format!("{REL_NS}/worksheet"))
             .with_attr("Target", "worksheets/guide.xml"),
     );
-    let mut ct = part("[Content_Types].xml")?;
-    ct.children.retain(|n| !matches!(n, Node::Element(e) if e.attr("PartName") == Some("/xl/worksheets/sheet2.xml")));
     ct.push(
         Element::new("Override")
             .with_attr("PartName", "/xl/worksheets/guide.xml")
             .with_attr("ContentType", WORKSHEET_TYPE),
     );
-
     ct.push(
         Element::new("Default")
             .with_attr("Extension", "bin")
             .with_attr("ContentType", "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings"),
     );
-    let sheet_prefix = sheet
-        .attrs
-        .iter()
-        .find(|(k, v)| k.starts_with("xmlns:") && v == REL_NS)
-        .map(|(k, _)| k.trim_start_matches("xmlns:").to_string());
-    let sheet_prefix = match sheet_prefix {
-        Some(p) => p,
-        None => {
-            sheet.set_attr("xmlns:r", REL_NS);
-            "r".into()
-        }
-    };
-    sheet.child_mut("pageSetup").expect("pageSetup").set_attr(&format!("{sheet_prefix}:id"), "rPrinter");
-    let sheet_rels = Element::new("Relationships")
-        .with_attr("xmlns", "http://schemas.openxmlformats.org/package/2006/relationships")
-        .with_child(
-            Element::new("Relationship")
-                .with_attr("Id", "rPrinter")
-                .with_attr("Type", format!("{REL_NS}/printerSettings"))
-                .with_attr("Target", "../printerSettings/printerSettings1.bin"),
-        );
-
-    let replaced: Vec<(&str, Vec<u8>)> = vec![
-        ("xl/printerSettings/printerSettings1.bin", PRINTER_SETTINGS.to_vec()),
-        ("xl/worksheets/_rels/sheet1.xml.rels", xml::write(&sheet_rels)),
-        ("xl/worksheets/sheet1.xml", xml::write(&sheet)),
-        ("xl/styles.xml", xml::write(&styles)),
-        ("docProps/app.xml", app_properties(name)),
-        ("xl/workbook.xml", xml::write(&wb)),
-        ("xl/_rels/workbook.xml.rels", xml::write(&rels)),
-        ("[Content_Types].xml", xml::write(&ct)),
-        ("xl/worksheets/guide.xml", xml::write(&guide)),
-    ];
+    let names: Vec<&str> = sheets.iter().map(|(n, _)| n.as_str()).collect();
+    replaced.extend([
+        ("xl/styles.xml".to_string(), xml::write(&styles)),
+        ("docProps/app.xml".to_string(), app_properties(&names)),
+        ("xl/workbook.xml".to_string(), xml::write(&wb)),
+        ("xl/_rels/workbook.xml.rels".to_string(), xml::write(&rels)),
+        ("[Content_Types].xml".to_string(), xml::write(&ct)),
+        ("xl/worksheets/guide.xml".to_string(), xml::write(&guide)),
+    ]);
     let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     for (name, bytes) in &parts {
-        if name == "xl/worksheets/sheet2.xml" || replaced.iter().any(|(n, _)| n == name) {
+        if name.starts_with("xl/worksheets/")
+            || name.starts_with("xl/printerSettings/")
+            || replaced.iter().any(|(n, _)| n == name)
+        {
             continue;
         }
         out.start_file(name.as_str(), opts).map_err(|e| e.to_string())?;
         out.write_all(bytes).map_err(|e| e.to_string())?;
     }
     for (name, bytes) in &replaced {
-        out.start_file(*name, opts).map_err(|e| e.to_string())?;
+        out.start_file(name.as_str(), opts).map_err(|e| e.to_string())?;
         out.write_all(bytes).map_err(|e| e.to_string())?;
     }
     Ok(out.finish().map_err(|e| e.to_string())?.into_inner())

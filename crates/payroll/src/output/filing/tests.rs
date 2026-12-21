@@ -16,6 +16,36 @@ fn sheet(bytes: &[u8]) -> Element {
     preview::part(bytes, "xl/worksheets/sheet1.xml").unwrap()
 }
 
+/// 결과 시트(이름 순서는 엑셀과 같음)
+fn sheets(bytes: &[u8]) -> Sheets {
+    preview::preview(bytes).unwrap()
+}
+
+/// 첫 결과 시트(급여가 있으면 급여 시트)의 표
+fn preview(bytes: &[u8]) -> Result<Preview, String> {
+    Ok(preview::preview(bytes)?.swap_remove(0).1)
+}
+
+/// 다른 소득 시트 표에서 양식 열(c, 13~24)의 칸 번호. 견본은 월 열 없이 A열(월) 다음 B열부터다.
+fn oc(c: usize) -> usize {
+    c - SALARY_LAST_COL
+}
+
+fn names(bytes: &[u8]) -> Vec<String> {
+    sheets(bytes).into_iter().map(|(n, _)| n).collect()
+}
+
+/// 이름이 `name`인 결과 시트의 표
+fn tab(bytes: &[u8], name: &str) -> Preview {
+    sheets(bytes).into_iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{name} 시트 없음")).1
+}
+
+/// 이름이 `name`인 결과 시트의 XML
+fn sheet_named(bytes: &[u8], name: &str) -> Element {
+    let i = sheets(bytes).iter().position(|(n, _)| n == name).unwrap_or_else(|| panic!("{name} 시트 없음"));
+    preview::part(bytes, &format!("xl/worksheets/sheet{}.xml", i + 1)).unwrap()
+}
+
 fn read<'a>(sheet: &'a Element, address: &str) -> &'a Element {
     sheet.descendants("c").into_iter().find(|c| c.attr("r") == Some(address)).unwrap()
 }
@@ -86,8 +116,12 @@ fn changed_salary_and_all_income_types_share_one_block_and_formulas_skip_red_row
     }
     let bytes = review_bytes(&cur, &old).unwrap();
     let p = preview(&bytes).unwrap();
+    let o = tab(&bytes, OTHER_SHEET);
     let ws = sheet(&bytes);
-    assert!(ws.descendants("mergeCell").iter().any(|m| m.attr("ref") == Some("A10:A11")));
+    let other = sheet_named(&bytes, OTHER_SHEET);
+    for w in [&ws, &other] {
+        assert!(w.descendants("mergeCell").iter().any(|m| m.attr("ref") == Some("A10:A11")));
+    }
     let guide = preview::part(&bytes, "xl/worksheets/guide.xml").unwrap().text();
     assert!(guide.contains("104 H22 · 12월 환급"));
     assert!(guide.contains("H25·H26 확인"));
@@ -95,9 +129,11 @@ fn changed_salary_and_all_income_types_share_one_block_and_formulas_skip_red_row
     assert_eq!(p[10][0].0, "");
     assert!(p[9][1].0.is_empty(), "unchanged headcount must not be repeated");
     for c in [3, 5, 6, 8, 14, 18, 22] {
-        assert_eq!(p[9][c - 1], (num(cur.v[4][c].unwrap()), true));
-        assert_eq!(p[10][c - 1], (shown(old.v[4][c].unwrap()), false));
-        let red = read(&ws, &format!("{}10", col(c)));
+        let (grid, i, w, a) =
+            if c <= SALARY_LAST_COL { (&p, c - 1, &ws, col(c)) } else { (&o, oc(c), &other, col(oc(c) + 1)) };
+        assert_eq!(grid[9][i], (num(cur.v[4][c].unwrap()), true));
+        assert_eq!(grid[10][i], (shown(old.v[4][c].unwrap()), false));
+        let red = read(w, &format!("{a}10"));
         assert!(red.attr("t").is_none(), "빨간 정정값도 숫자");
         assert_eq!(red.child("v").unwrap().text(), cur.v[4][c].unwrap().to_string());
     }
@@ -105,6 +141,7 @@ fn changed_salary_and_all_income_types_share_one_block_and_formulas_skip_red_row
     assert_eq!(formula(&ws, "C15"), "SUM(C7:C9,C11:C13)");
     assert_eq!(formula(&ws, "D15"), "C15-L15");
     assert_eq!(formula(&ws, "C24"), "IF(COUNT(C15,C22)=2,SUM(C15,C22),\"\")");
+    assert_eq!(formula(&other, "C15"), "IF(COUNT(C7:C9,C11:C13)=6,SUM(C7:C9,C11:C13),\"\")", "N열 수식이 C열로");
     assert_eq!(p[13][2], ("93,650,000".into(), true));
     assert_eq!(p[14][2], ("92,650,000".into(), false));
     let filed = read(&ws, "C24").child("v").unwrap().text();
@@ -112,6 +149,7 @@ fn changed_salary_and_all_income_types_share_one_block_and_formulas_skip_red_row
     assert_eq!(p[22][2], (num(cur.annual(3)), true));
     assert_eq!(p[23][2], (num(old.annual(3)), false));
     assert!(ws.descendants("mergeCell").iter().any(|m| m.attr("ref") == Some("A23:A24")));
+    assert_eq!(o.len(), 24, "다른 소득 시트는 총계(24행)에서 끝난다");
 }
 
 #[test]
@@ -125,6 +163,7 @@ fn partial_preview_never_counts_missing_as_zero_and_keeps_prior_separate() {
     l.net[3] = [None; 2];
     l.v[2][3] = Some(0);
     let b = review_bytes(&l, &l).unwrap();
+    assert_eq!(names(&b), ["반기별"]);
     let p = preview(&b).unwrap();
     let guide = preview::part(&b, "xl/worksheets/guide.xml").unwrap().text();
     assert!(guide.contains("월별 급여대장 11개") && guide.contains("미입력 3월"));
@@ -146,11 +185,15 @@ fn partial_preview_never_counts_missing_as_zero_and_keeps_prior_separate() {
     let ws = sheet(&bytes);
     assert_eq!(p[3][2], ("80,000,000".into(), true));
     assert_eq!(p[4][2].0, shown(l.v[0][3].unwrap()));
-    assert_eq!(p[11][12].0, "5");
-    assert_eq!(p[11][14], ("99,999,999".into(), true));
-    assert_eq!(p[12][14].0, shown(l.v[5][14].unwrap()));
-    assert!(ws.descendants("mergeCell").iter().any(|m| m.attr("ref") == Some("M12:M13")));
-    assert_eq!(formula(&ws, "C14"), "IF(COUNT(C8:C11,C13:C13)=5,SUM(C8:C11,C13:C13),\"\")");
+    assert_eq!(formula(&ws, "C13"), "IF(COUNT(C8:C12)=5,SUM(C8:C12),\"\")", "다른 시트의 정정은 급여 행을 밀지 않는다");
+    // 일용직은 급여(익월지급)와 행이 달라 제 월 열이 A열이다. 급여의 4행 정정은 이 시트에 줄을 넣지 않는다.
+    let o = tab(&bytes, OTHER_SHEET);
+    let other = sheet_named(&bytes, OTHER_SHEET);
+    assert_eq!(o[10][0].0, "5");
+    assert_eq!(o[10][2], ("99,999,999".into(), true));
+    assert_eq!(o[11][2].0, shown(l.v[5][14].unwrap()));
+    assert!(other.descendants("mergeCell").iter().any(|m| m.attr("ref") == Some("A11:A12")));
+    assert_eq!(read(&other, "A1").text(), l.employer, "업체명");
 }
 
 #[test]
@@ -176,8 +219,8 @@ fn retirement_rows_match_people_not_positions_and_show_added_people_in_red() {
     cur.exits.insert(0, extra);
     cur.exits.retain(|x| x.month != Some(12));
     let bytes = review_bytes(&cur, &old).unwrap();
-    let p = preview(&bytes).unwrap();
-    let ws = sheet(&bytes);
+    let p = tab(&bytes, EXIT_SHEET);
+    let ws = sheet_named(&bytes, EXIT_SHEET);
     let n = exit_name(&p);
     let matched = p.iter().position(|r| r[n].0 == "가상이").unwrap();
     assert_eq!(p[matched][n + 2], ("1,200,000".into(), true));
@@ -252,19 +295,15 @@ fn without_payroll_only_the_received_income_shows() {
     }
     l.exits.clear();
     assert!(!l.has_salary());
-    let all = preview(&review_bytes(&full, &full).unwrap()).unwrap();
-    let p = preview(&review_bytes(&l, &l).unwrap()).unwrap();
-    assert_eq!(p[0].len(), all[0].len() - (SALARY_LAST_COL - 1));
-    assert_eq!(p.len(), all.len() - 6);
+    let bytes = review_bytes(&l, &l).unwrap();
+    assert_eq!(names(&bytes), [OTHER_SHEET]);
+    let p = preview(&bytes).unwrap();
     let text: Vec<&str> = p.iter().flatten().map(|(t, _)| t.as_str()).collect();
     assert!(!text.contains(&"급여대장") && !text.contains(&"연말") && text.contains(&"일용직"));
     assert_eq!(p[20][0].0, "총계");
-    let daily = all[4].iter().position(|(t, _)| t == "일용직").unwrap();
-    let here = p[4].iter().position(|(t, _)| t == "일용직").unwrap();
-    for r in 6..21 {
-        assert_eq!(p[r][here..], all[r][daily..], "row {}", r + 1);
-    }
-    let guide = preview::part(&review_bytes(&l, &l).unwrap(), "xl/worksheets/guide.xml").unwrap().text();
+    assert_eq!(p.len(), 21);
+    assert_eq!(p, tab(&review_bytes(&full, &full).unwrap(), OTHER_SHEET));
+    let guide = preview::part(&bytes, "xl/worksheets/guide.xml").unwrap().text();
     assert!(guide.contains("급여대장 받지 않음") && !guide.contains("연말 대조"), "{guide}");
     l.deferred = true;
     assert_eq!(preview(&review_bytes(&l, &l).unwrap()).unwrap(), p);
@@ -280,24 +319,18 @@ fn income_confirmed_empty_stays_out_of_the_result() {
         }
     }
     l.day_records = 0;
-    let all = preview(&review_bytes(&full, &full).unwrap()).unwrap();
-    let p = preview(&review_bytes(&l, &l).unwrap()).unwrap();
+    let all = tab(&review_bytes(&full, &full).unwrap(), OTHER_SHEET);
+    let p = tab(&review_bytes(&l, &l).unwrap(), OTHER_SHEET);
     assert_eq!(p[0].len(), all[0].len() - 4);
     let text: Vec<&str> = p.iter().flatten().map(|(t, _)| t.as_str()).collect();
     assert!(!text.contains(&"일용직") && text.contains(&"기타소득"));
-    let centered = |l: &Ledger| {
-        let ws = preview::part(&review_bytes(l, l).unwrap(), "xl/worksheets/sheet1.xml").unwrap();
-        assert!(ws.child("colBreaks").is_some());
-        ws.child("printOptions").and_then(|p| p.attr("horizontalCentered")) == Some("1")
-    };
-    assert!(centered(&full));
     for m in 0..=12 {
-        for c in 21..25 {
+        for c in 17..25 {
             l.v[m][c] = Some(0);
         }
     }
-    l.other_records = 0;
-    assert!(!centered(&l), "사업소득만 남은 두 번째 쪽은 왼쪽에 붙인다");
+    (l.biz_records, l.other_records) = (0, 0);
+    assert_eq!(names(&review_bytes(&l, &l).unwrap()), ["반기별"], "다른 소득이 모두 비면 그 시트는 없다");
 }
 #[cfg(windows)]
 #[test]
@@ -326,6 +359,7 @@ fn saving_over_a_file_open_in_excel_says_to_close_it() {
 fn print_salary_on_page_one_other_income_next_and_exits_last() {
     let mut l = sample();
     let bytes = review_bytes(&l, &l).unwrap();
+    assert_eq!(names(&bytes), ["반기별", OTHER_SHEET]);
     let ws = sheet(&bytes);
     let heights: Vec<(u32, Option<&str>)> =
         ws.child("sheetData").unwrap().children_named("row").map(|r| (row_no(r), r.attr("ht"))).collect();
@@ -334,9 +368,14 @@ fn print_salary_on_page_one_other_income_next_and_exits_last() {
         assert_eq!(ht(n), Some("33"), "{n}행");
     }
     assert_eq!(ht(5), None);
-    let setup = ws.child("pageSetup").unwrap();
-    assert_eq!(setup.attr("scale"), Some("66"), "줄을 넓혀도 배율은 그대로");
-    assert!(ws.child("rowBreaks").is_none());
+    for (name, _) in sheets(&bytes) {
+        let w = sheet_named(&bytes, &name);
+        let setup = w.child("pageSetup").unwrap();
+        assert_eq!(setup.attr("scale"), Some("66"), "{name}: 줄을 넓혀도 배율은 그대로");
+        assert_eq!(setup.attr("orientation"), Some("landscape"));
+        assert!(w.child("rowBreaks").is_none() && w.child("colBreaks").is_none(), "시트마다 한 쪽");
+        assert!(w.descendants("pane").len() == 1, "{name}: A열 틀 고정");
+    }
 
     l.exits.push(Exit {
         code: "9".into(),
@@ -347,49 +386,36 @@ fn print_salary_on_page_one_other_income_next_and_exits_last() {
         retirement: Some([1_000_000, 0, 0]),
     });
     let bytes = review_bytes(&l, &l).unwrap();
-    let ws = sheet(&bytes);
-    let setup = ws.child("pageSetup").unwrap();
-    assert_eq!(setup.attr("pageOrder"), Some("overThenDown"));
-    assert_eq!(setup.attr("scale"), Some("66"));
-    assert!(ws.child("rowBreaks").is_none(), "퇴직소득은 표 아래가 아니라 오른쪽");
-    // 1쪽 A~L, 2쪽 일용직·사업·기타소득, 3쪽 퇴직소득(Y~AD, 월 열을 넣었으면 그만큼 오른쪽)
-    let title = exit_letter(&ws, "월");
-    let first = col_index(&format!("{title}1"));
-    let breaks: Vec<String> =
-        ws.child("colBreaks").unwrap().children_named("brk").map(|b| b.attr("id").unwrap().to_string()).collect();
-    assert_eq!(breaks, ["12".to_string(), (first - 1).to_string()]);
-    assert_eq!(read(&ws, &format!("{title}4")).text(), "퇴직소득");
-    let names: Vec<&str> = ws
-        .children
-        .iter()
-        .filter_map(|n| match n {
-            Node::Element(e) => Some(e.local()),
-            _ => None,
+    assert_eq!(names(&bytes), ["반기별", OTHER_SHEET, EXIT_SHEET]);
+    let ws = sheet_named(&bytes, EXIT_SHEET);
+    assert!(ws.descendants("pane").is_empty(), "퇴직소득은 틀 고정 없음");
+    assert_eq!(read(&ws, "A1").text(), l.employer);
+    assert_eq!(read(&ws, "A4").text(), "퇴직소득");
+    assert_eq!(exit_letter(&ws, "퇴직지방세"), "F");
+    assert_eq!(ws.child("pageSetup").unwrap().attr("scale"), Some("66"));
+    let p = tab(&bytes, EXIT_SHEET);
+    let person = p.iter().position(|r| r[1].0 == "퇴사자").unwrap();
+    assert_eq!(person, 5, "6행부터 적는다");
+    assert_eq!(p[person][0].0, "3");
+    assert_eq!(p[person][3].0, "1,000,000");
+    let book = preview::part(&bytes, "xl/workbook.xml").unwrap();
+    assert!(book.descendants("definedName").is_empty(), "반복 열·인쇄 영역 없음");
+    let selected: Vec<_> = (1..=3)
+        .map(|n| {
+            let w = preview::part(&bytes, &format!("xl/worksheets/sheet{n}.xml")).unwrap();
+            w.descendants("sheetView")[0].attr("tabSelected").is_some()
         })
         .collect();
-    let at = |n: &str| names.iter().position(|x| *x == n).unwrap();
-    assert!(at("pageSetup") < at("colBreaks"));
-    let p = preview(&bytes).unwrap();
-    let n = exit_name(&p);
-    let person = p.iter().position(|r| r[n].0 == "퇴사자").unwrap();
-    assert_eq!(person, 5, "6행부터 적는다");
-    assert_eq!(p[person][n - 1].0, "3");
-    assert_eq!(p[person][n + 2].0, "1,000,000");
+    assert_eq!(selected, [true, false, false]);
 
-    // 다른 소득이 없으면 2쪽이 바로 퇴직소득이다.
+    // 다른 소득이 없으면 급여와 퇴직소득 두 시트다.
     for m in 0..=12 {
         for c in 13..=24 {
             l.v[m][c] = None;
         }
     }
     (l.day_records, l.biz_records, l.other_records) = (0, 0, 0);
-    let bytes = review_bytes(&l, &l).unwrap();
-    let ws = sheet(&bytes);
-    let breaks: Vec<&str> = ws.child("colBreaks").unwrap().children_named("brk").filter_map(|b| b.attr("id")).collect();
-    assert_eq!(breaks, ["12"]);
-    // 엑셀은 반복 열을 모든 쪽에 붙인다. 퇴직소득 쪽에는 A열(월)이 필요 없다.
-    let book = preview::part(&bytes, "xl/workbook.xml").unwrap();
-    assert!(book.descendants("definedName").iter().all(|n| n.attr("name") != Some("_xlnm.Print_Titles")));
+    assert_eq!(names(&review_bytes(&l, &l).unwrap()), ["반기별", EXIT_SHEET]);
 }
 #[test]
 fn result_carries_the_office_printer_tray_setting() {
@@ -405,6 +431,12 @@ fn result_carries_the_office_printer_tray_setting() {
     assert_eq!(sheet(&bytes).child("pageSetup").unwrap().attr("r:id"), Some("rPrinter"));
     let ct = preview::part(&bytes, "[Content_Types].xml").unwrap();
     assert!(ct.children_named("Default").any(|d| d.attr("Extension") == Some("bin")));
+    let names = names(&bytes);
+    for n in 1..=names.len() {
+        let rels = preview::part(&bytes, &format!("xl/worksheets/_rels/sheet{n}.xml.rels")).unwrap();
+        let target = rels.child("Relationship").unwrap().attr("Target").map(String::from);
+        assert_eq!(target, Some(format!("../printerSettings/printerSettings{n}.bin")));
+    }
     let tray = i16::from_le_bytes([PRINTER_SETTINGS[88], PRINTER_SETTINGS[89]]);
     assert_eq!(tray, 257, "DEVMODE dmDefaultSource");
 }
@@ -438,10 +470,12 @@ fn changed_headcounts_and_taxes_are_marked_red_like_amounts() {
     }
     let bytes = review_bytes(&cur, &old).unwrap();
     let p = preview(&bytes).unwrap();
+    let o = tab(&bytes, OTHER_SHEET);
     for c in cols {
-        assert_eq!(p[9][c - 1], (num(cur.v[4][c].unwrap()), true), "{}열 4월", col(c));
-        assert_eq!(p[10][c - 1].0, shown(old.v[4][c].unwrap_or(0)), "{}열 4월", col(c));
-        assert!(p[13][c - 1].1, "{}열 상반기 계", col(c));
+        let (grid, i) = if c <= SALARY_LAST_COL { (&p, c - 1) } else { (&o, oc(c)) };
+        assert_eq!(grid[9][i], (num(cur.v[4][c].unwrap()), true), "{}열 4월", col(c));
+        assert_eq!(grid[10][i].0, shown(old.v[4][c].unwrap_or(0)), "{}열 4월", col(c));
+        assert!(grid[13][i].1, "{}열 상반기 계", col(c));
     }
 }
 
@@ -483,11 +517,14 @@ fn every_kind_of_correction_gets_a_red_line() {
         std::fs::write(path, &bytes).unwrap();
     }
     let p = preview(&bytes).unwrap();
+    let o = tab(&bytes, OTHER_SHEET);
     let row = |label: &str| p.iter().position(|r| r[0].0 == label).unwrap();
     let april = row("4");
+    let at = |c: usize| if c <= SALARY_LAST_COL { (&p, c - 1) } else { (&o, oc(c)) };
     for &c in &changed {
-        assert_eq!(p[april][c - 1], (shown(cur.v[4][c].unwrap()), true), "4월 {}열 빨간 정정값", col(c));
-        assert_eq!(p[april + 1][c - 1], (shown(old.v[4][c].unwrap()), false), "4월 {}열 당초값", col(c));
+        let (grid, i) = at(c);
+        assert_eq!(grid[april][i], (shown(cur.v[4][c].unwrap()), true), "4월 {}열 빨간 정정값", col(c));
+        assert_eq!(grid[april + 1][i], (shown(old.v[4][c].unwrap()), false), "4월 {}열 당초값", col(c));
     }
     let may = row("5");
     assert_eq!(p[may][2], ("-".into(), true), "0으로 정정");
@@ -496,19 +533,25 @@ fn every_kind_of_correction_gets_a_red_line() {
     assert_eq!(p[august][4], ("(50,000)".into(), true), "음수는 괄호");
     let half = p.iter().position(|r| r[0].0 == "계").unwrap();
     for &c in &changed {
-        assert!(p[half][c - 1].1, "상반기 계 {}열", col(c));
+        let (grid, i) = at(c);
+        let half = if c <= SALARY_LAST_COL { half } else { o.iter().position(|r| r[0].0 == "계").unwrap() };
+        assert!(grid[half][i].1, "상반기 계 {}열", col(c));
     }
     let total = row("총계");
     assert!(p[total][2].1 && !p[total + 1][2].1, "총계 급여");
-    let n = exit_name(&p);
-    let kept = p.iter().position(|r| r[n].0 == "가상이").unwrap();
-    assert_eq!(p[kept][n + 2], ("1,200,000".into(), true));
-    assert_eq!(p[kept + 1][n + 2], ("1,000,000".into(), false));
-    let removed = p.iter().position(|r| r[n].0 == "가상사").unwrap();
-    assert_eq!(p[removed][n + 2], ("-".into(), true), "빠진 사람");
-    let added = p.iter().position(|r| r[n] == ("추가가상".into(), true)).unwrap();
-    assert_eq!(p[added][n + 2], ("10,000".into(), true), "새로 생긴 사람");
-    assert!(!p.iter().flatten().any(|(t, _)| t == "없음" || t == "추가"), "글자를 넣지 않는다");
+    let x = tab(&bytes, EXIT_SHEET);
+    let kept = x.iter().position(|r| r[1].0 == "가상이").unwrap();
+    assert_eq!(x[kept][3], ("1,200,000".into(), true));
+    assert_eq!(x[kept + 1][3], ("1,000,000".into(), false));
+    let removed = x.iter().position(|r| r[1].0 == "가상사").unwrap();
+    assert_eq!(x[removed][3], ("-".into(), true), "빠진 사람");
+    let added = x.iter().position(|r| r[1] == ("추가가상".into(), true)).unwrap();
+    assert_eq!(x[added][3], ("10,000".into(), true), "새로 생긴 사람");
+    for grid in [&p, &o, &x] {
+        assert!(!grid.iter().flatten().any(|(t, _)| t == "없음" || t == "추가"), "글자를 넣지 않는다");
+    }
+    // 시트마다 제 정정만 윗줄로 넣는다: 퇴직소득 시트에 급여 4월 윗줄이 없다.
+    assert_eq!(x[5][1].0, "가상이");
     let scale = |b: &[u8]| sheet(b).child("pageSetup").unwrap().attr("scale").map(String::from);
     assert_eq!(scale(&bytes).as_deref(), Some("66"), "정정이 많아도 배율은 같다");
     assert_eq!(scale(&review_bytes(&old, &old).unwrap()).as_deref(), Some("66"));

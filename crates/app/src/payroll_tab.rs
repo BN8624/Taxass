@@ -5,7 +5,7 @@ use crate::payroll_link::{self, Event, Wehago};
 use crate::{paths, style};
 use eframe::egui::{self, Color32, RichText};
 use payroll::filing::{Batch, Book, Change, Entry, Office, Period, Status, Store, Version};
-use payroll::output::{Preview, save_review};
+use payroll::output::{Preview, Sheets, save_review};
 use payroll::{Ledger, MONTHLY, Sheet, TYPES};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -102,7 +102,9 @@ impl Retry {
 
 struct Rendered {
     version: payroll::filing::Review,
-    cells: Preview,
+    cells: Sheets,
+    /// 보고 있는 결과 시트(엑셀 시트 순서)
+    sheet: usize,
     checked: bool,
 }
 
@@ -314,7 +316,7 @@ impl PayrollTab {
             return Ok(());
         }
         let (version, cells) = book.review(&self.employer)?;
-        self.preview = Some(Rendered { version, cells, checked: false });
+        self.preview = Some(Rendered { version, cells, sheet: 0, checked: false });
         Ok(())
     }
 
@@ -998,7 +1000,20 @@ impl PayrollTab {
                 }
             });
         }
-        draw_preview(ui, &rendered.cells, self.zoom);
+        // 결과 엑셀처럼 값이 있는 시트만 탭으로 보인다.
+        if rendered.cells.len() > 1 {
+            ui.horizontal(|ui| {
+                for (i, (name, rows)) in rendered.cells.iter().enumerate() {
+                    let red = rows.iter().flatten().any(|(_, red)| *red);
+                    let label = if red { format!("{name} (정정)") } else { name.clone() };
+                    ui.selectable_value(&mut rendered.sheet, i, label);
+                }
+            });
+        }
+        let sheet = rendered.sheet.min(rendered.cells.len().saturating_sub(1));
+        if let Some((name, rows)) = rendered.cells.get(sheet) {
+            draw_preview(ui, name, rows, self.zoom);
+        }
         if let Some(cmd) = action {
             let r = self.change(cmd);
             self.notify(r);
@@ -1006,7 +1021,7 @@ impl PayrollTab {
     }
 }
 
-fn draw_preview(ui: &mut egui::Ui, rows: &Preview, zoom: f32) {
+fn draw_preview(ui: &mut egui::Ui, sheet: &str, rows: &Preview, zoom: f32) {
     // Excel 셀 텍스트를 그대로 한 시트로 보여 준다. 숫자를 줄이거나 끝자리를 생략하지 않는다.
     let font = egui::FontId::proportional(13. * zoom);
     let mut widths = vec![42. * zoom; rows.iter().map(Vec::len).max().unwrap_or(0)];
@@ -1022,7 +1037,7 @@ fn draw_preview(ui: &mut egui::Ui, rows: &Preview, zoom: f32) {
         }
     }
     let width: f32 = widths.iter().sum();
-    egui::ScrollArea::both().id_salt("payroll_excel").auto_shrink([false; 2]).show(ui, |ui| {
+    egui::ScrollArea::both().id_salt(("payroll_excel", sheet)).auto_shrink([false; 2]).show(ui, |ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let lines: Vec<_> =
             heights.iter().map(|h| ui.allocate_exact_size(egui::vec2(width, *h), egui::Sense::hover()).0).collect();

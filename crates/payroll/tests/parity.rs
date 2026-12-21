@@ -132,6 +132,62 @@ fn value(cells: &std::collections::BTreeMap<String, (String, String)>, a: &str) 
 }
 
 const SHEET: &str = "xl/worksheets/sheet1.xml";
+const OTHER: &str = "일용·사업·기타";
+const EXITS_SHEET: &str = "퇴직소득";
+
+type Cells = std::collections::BTreeMap<String, (String, String)>;
+
+fn sheet_names(bytes: &[u8]) -> Vec<String> {
+    payroll::xml::parse(part(bytes, "xl/workbook.xml").as_bytes())
+        .unwrap()
+        .descendants("sheet")
+        .into_iter()
+        .filter_map(|s| s.attr("name").map(String::from))
+        .filter(|n| n != "작성 안내")
+        .collect()
+}
+
+/// 이름이 `name`인 결과 시트 파일
+fn sheet_path(bytes: &[u8], name: &str) -> String {
+    let i = sheet_names(bytes).iter().position(|n| n == name).unwrap_or_else(|| panic!("{name} 시트 없음"));
+    format!("xl/worksheets/sheet{}.xml", i + 1)
+}
+
+/// 급여 시트에 다른 소득 시트를 원래 열(M열부터)로 되돌려 붙인 칸. 다른 소득 시트의 A열이 급여 A열과 같으면
+/// 그 A열은 급여 월 이름표라 빼고 B열부터가 M열이다. 다르면 A열이 첫 묶음 앞 월 열(M열)이다.
+fn joined_cells(bytes: &[u8]) -> Cells {
+    let names = sheet_names(bytes);
+    let salary = names
+        .iter()
+        .position(|n| n == "반기별" || n == "월별")
+        .map(|i| cells(bytes, &format!("xl/worksheets/sheet{}.xml", i + 1)));
+    let mut out = salary.clone().unwrap_or_default();
+    let Some(i) = names.iter().position(|n| n == OTHER) else { return out };
+    let other = cells(bytes, &format!("xl/worksheets/sheet{}.xml", i + 1));
+    let labels = |m: &Cells| (7..=18).map(|r| value(m, &format!("A{r}"))).collect::<Vec<_>>();
+    let keep_a = salary.as_ref().is_none_or(|s| labels(s) == labels(&other));
+    let shift = if keep_a { 11 } else { 12 };
+    let re = regex::Regex::new(r"\b(\$?)([A-Z]{1,3})(\$?)(\d+)\b").unwrap();
+    let moved = |s: &str| {
+        re.replace_all(s, |c: &regex::Captures| {
+            let i = payroll::source::col_index(&c[2]);
+            format!("{}{}{}{}", &c[1], payroll::source::col_name(i + shift), &c[3], &c[4])
+        })
+        .into_owned()
+    };
+    for (a, (f, v)) in other {
+        if keep_a && payroll::source::col_index(&a) == 1 {
+            continue;
+        }
+        out.insert(moved(&a), (moved(&f), v));
+    }
+    out
+}
+
+/// 퇴직소득 시트의 칸(A열 월, B열 성명, C열 인원수, D~F열 금액)
+fn exit_cells(bytes: &[u8]) -> Cells {
+    cells(bytes, &sheet_path(bytes, EXITS_SHEET))
+}
 
 /// 중도퇴사자 목록의 열 문자(월·성명·인원수·퇴직소득·퇴직소득세·퇴직지방세). 표 오른쪽, 4행 제목, 5행 머리글, 6행부터 사람.
 fn exit_cols(cells: &std::collections::BTreeMap<String, (String, String)>) -> Vec<String> {
@@ -177,25 +233,26 @@ fn employer_name_in_a1() {
 
 #[test]
 fn one_result_sheet_per_filing_cycle() {
-    // 반기 신고(기본): 반기별 시트 한 장과 작성 안내
+    // 반기 신고(기본): 반기별(급여)·다른 소득 시트와 작성 안내. 값이 있는 시트만 만든다.
     let half = ledger("full");
     assert!(half.semiannual);
     let half_bytes = payroll::workbook_bytes(&half).unwrap();
-    let wb = part(&half_bytes, "xl/workbook.xml");
-    assert!(wb.contains(r#"name="반기별""#) && !wb.contains(r#"name="월별""#), "{wb}");
+    assert_eq!(sheet_names(&half_bytes), ["반기별", OTHER]);
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(half_bytes.clone())).unwrap();
-    assert!(z.by_name("xl/worksheets/sheet2.xml").is_err());
+    assert!(z.by_name("xl/worksheets/sheet3.xml").is_err());
     assert!(
-        part(&half_bytes, "docProps/app.xml").contains("<vt:lpstr>반기별</vt:lpstr><vt:lpstr>작성 안내</vt:lpstr>")
+        part(&half_bytes, "docProps/app.xml")
+            .contains("<vt:lpstr>반기별</vt:lpstr><vt:lpstr>일용·사업·기타</vt:lpstr><vt:lpstr>작성 안내</vt:lpstr>")
     );
+    assert_eq!(sheet_names(&payroll::workbook_bytes(&ledger("payroll_only")).unwrap()), ["반기별"]);
 
     // 월별 신고: 반기 소계 없이 1~12월(7~18행), 총계 19행, 연말 대조 20~25행
     let mut monthly = ledger("full");
     monthly.semiannual = false;
     let month_bytes = payroll::workbook_bytes(&monthly).unwrap();
     assert!(part(&month_bytes, "xl/workbook.xml").contains(r#"name="월별""#));
-    let h = cells(&half_bytes, SHEET);
-    let m = cells(&month_bytes, SHEET);
+    let h = joined_cells(&half_bytes);
+    let m = joined_cells(&month_bytes);
     for c in ["B", "C", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "Q", "R", "U", "V", "W", "X"] {
         for month in 1..=12 {
             let half_row = if month <= 6 { month + 6 } else { month + 7 };
@@ -231,7 +288,7 @@ fn one_result_sheet_per_filing_cycle() {
 
 #[test]
 fn print_on_one_or_two_landscape_pages() {
-    // 급여만 있어도 A4 가로 한 페이지, 배율은 다른 결과와 같은 66%다.
+    // 결과 시트마다 A4 가로 한 쪽, 배율은 모두 66%다. 쪽 나누기와 반복 열은 쓰지 않는다.
     let only = payroll::workbook_bytes(&ledger("payroll_only")).unwrap();
     let text = part(&only, SHEET);
     assert!(!text.contains("fitToPage"));
@@ -239,18 +296,16 @@ fn print_on_one_or_two_landscape_pages() {
     assert!(!text.contains("colBreaks"));
     assert!(!part(&only, "xl/workbook.xml").contains("Print_Titles"));
 
-    // 다른 소득이 있으면 급여(A~L)와 그 밖(M~X) 두 페이지, A열 반복, 고정 배율
     for semiannual in [true, false] {
         let mut l = ledger("full");
         l.semiannual = semiannual;
         let full = payroll::workbook_bytes(&l).unwrap();
-        let text = part(&full, SHEET);
-        assert!(!text.contains("fitToPage"));
-        assert!(text.contains(r#"<brk id="12" max="1048575" man="1" />"#));
-        let scale: i64 = text.split(r#"scale=""#).nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
-        assert_eq!(scale, 66);
-        let name = if semiannual { "반기별" } else { "월별" };
-        assert!(part(&full, "xl/workbook.xml").contains(&format!(r#"localSheetId="0">'{name}'!$A:$A</definedName>"#)));
+        for name in sheet_names(&full) {
+            let text = part(&full, &sheet_path(&full, &name));
+            assert!(!text.contains("fitToPage") && !text.contains("colBreaks"), "{name}");
+            assert!(text.contains(r#"orientation="landscape""#) && text.contains(r#"scale="66""#), "{name}");
+        }
+        assert!(!part(&full, "xl/workbook.xml").contains("definedName"));
     }
 }
 
@@ -367,12 +422,13 @@ fn exit_list_with_month_and_half_totals_and_retirement_pay() {
     let l = full_with(vec![exits, retirement]);
 
     let bytes = payroll::workbook_bytes(&l).unwrap();
-    let c = cells(&bytes, SHEET);
-    // 표 오른쪽(다른 소득 다음) Y열부터: 4행 제목, 5행 머리글, 6행부터 퇴사월(줄마다)·성명·퇴직금·퇴직소득세·퇴직지방소득세.
+    assert_eq!(sheet_names(&bytes), ["반기별", OTHER, EXITS_SHEET]);
+    let c = exit_cells(&bytes);
+    // 퇴직소득 시트 A열부터: 4행 제목, 5행 머리글, 6행부터 퇴사월(줄마다)·성명·퇴직금·퇴직소득세·퇴직지방소득세.
     // 월계·반기 계는 성명 열 이름표와 인원수 열 인원.
     let x = exit_cols(&c);
-    assert_eq!(x, ["Y", "Z", "AA", "AB", "AC", "AD"]);
-    assert_eq!(value(&c, "Y4"), "퇴직소득");
+    assert_eq!(x, ["A", "B", "C", "D", "E", "F"]);
+    assert_eq!(value(&c, "A4"), "퇴직소득");
     let header: Vec<String> = x.iter().map(|a| value(&c, &format!("{a}5"))).collect();
     assert_eq!(header, ["월", "성명", "인원수", "퇴직소득", "퇴직소득세", "퇴직지방세"]);
     let row = |r: usize| -> Vec<String> { x.iter().map(|a| value(&c, &format!("{a}{r}"))).collect() };
@@ -389,13 +445,14 @@ fn exit_list_with_month_and_half_totals_and_retirement_pay() {
     for (r, want) in expect {
         assert_eq!(row(r), want, "{r}행");
     }
-    assert!(row(14).iter().all(String::is_empty) && !c.contains_key("Y28") && !c.contains_key("B30"));
-    assert_eq!(c["AB11"].0, "SUM(AB9,AB10)");
-    assert_eq!(c["AB12"].0, "SUM(AB8,AB9,AB10)");
-    let text = part(&bytes, SHEET);
-    assert!(text.contains(r#"<dimension ref="A1:AD27" />"#));
+    assert!(row(14).iter().all(String::is_empty));
+    assert_eq!(c["D11"].0, "SUM(D9,D10)");
+    assert_eq!(c["D12"].0, "SUM(D8,D9,D10)");
+    let text = part(&bytes, &sheet_path(&bytes, EXITS_SHEET));
+    assert!(text.contains(r#"<dimension ref="A1:F13" />"#));
     // 금액 칸은 값이 없어도 회계 서식
-    assert!(text.contains(r#"<c r="AB8" s="4" />"#), "{}", &text[text.find(r#"r="AB8""#).unwrap() - 5..][..60]);
+    assert!(text.contains(r#"<c r="D8" s="4" />"#), "{}", &text[text.find(r#"r="D8""#).unwrap() - 5..][..60]);
+    assert!(!part(&bytes, SHEET).contains("퇴직소득"), "급여 시트에는 퇴직소득 목록이 없다");
 
     // 다르면 알린다: 목록에만 있는 사원, 급여대장에 없는 사원, 목록에 없는 퇴직소득
     let notes = l.review_notes([22, 23]).join("\n");
@@ -407,7 +464,7 @@ fn exit_list_with_month_and_half_totals_and_retirement_pay() {
     // 월별 신고: 반기 계 없이 같은 자리(4행 제목, 5행 머리글, 6행부터)
     let mut monthly = l.clone();
     monthly.semiannual = false;
-    let c = cells(&payroll::workbook_bytes(&monthly).unwrap(), SHEET);
+    let c = exit_cells(&payroll::workbook_bytes(&monthly).unwrap());
     let x = exit_cols(&c);
     assert_eq!(value(&c, &format!("{}4", x[0])), "퇴직소득");
     let lines: Vec<(String, String)> =
@@ -428,7 +485,7 @@ fn deferred_pay_exit_list_halves_follow_the_salary_table() {
     ]);
     let mut l = full_with(vec![prior_december(), exits]);
     l.deferred = true;
-    let c = cells(&payroll::workbook_bytes(&l).unwrap(), SHEET);
+    let c = exit_cells(&payroll::workbook_bytes(&l).unwrap());
     let x = exit_cols(&c);
     let lines: Vec<[String; 3]> = (6..=13).map(|r| [0, 1, 2].map(|i| value(&c, &format!("{}{r}", x[i])))).collect();
     let want = [
@@ -461,7 +518,7 @@ fn inferred_exit_missing_from_list_is_reported() {
         "{notes}"
     );
     assert_eq!(notes.matches("중도퇴사자 목록").count(), 1, "{notes}");
-    let c = cells(&payroll::workbook_bytes(&l).unwrap(), SHEET);
+    let c = exit_cells(&payroll::workbook_bytes(&l).unwrap());
     let x = exit_cols(&c);
     let col = |i: usize| -> Vec<String> { (6..=9).map(|r| value(&c, &format!("{}{r}", x[i]))).collect() };
     assert_eq!(col(0), ["5", "", "8", ""]);
@@ -486,11 +543,14 @@ fn zero_headcounts_show_dash_like_amounts() {
     assert!(xfs[fourth..].starts_with(r#"<xf numFmtId="176""#), "{}", &xfs[fourth..fourth + 80]);
     // 결과의 회계 서식은 음수를 괄호로 감싼다.
     assert!(styles.contains(r#"<numFmt numFmtId="176" formatCode="_-* #,##0_)_-;_-* (#,##0)_-;"#), "{styles}");
-    let sheet = part(&bytes, SHEET);
-    for col in ["B", "G", "M", "Q", "U"] {
-        for r in 7..=21 {
-            let at = sheet.find(&format!(r#"<c r="{col}{r}""#)).unwrap_or_else(|| panic!("{col}{r}"));
-            assert!(sheet[at..].split('>').next().unwrap().contains(r#"s="3""#), "{col}{r}");
+    // 다른 소득 시트는 A열(월) 다음 B열부터가 원래 M열이다.
+    let other = part(&bytes, &sheet_path(&bytes, OTHER));
+    for (sheet, cols) in [(part(&bytes, SHEET), ["B", "G"].as_slice()), (other, ["B", "F", "J"].as_slice())] {
+        for col in cols {
+            for r in 7..=21 {
+                let at = sheet.find(&format!(r#"<c r="{col}{r}""#)).unwrap_or_else(|| panic!("{col}{r}"));
+                assert!(sheet[at..].split('>').next().unwrap().contains(r#"s="3""#), "{col}{r}");
+            }
         }
     }
 }
@@ -515,7 +575,7 @@ fn deferred_pay_lays_out_salary_by_attribution_month() {
 
     l.deferred = true;
     let bytes = payroll::workbook_bytes(&l).unwrap();
-    let c = cells(&bytes, SHEET);
+    let c = joined_cells(&bytes);
     // 급여(A~L): 4행 전년 12월, 7~11행 1~5월, 12행 계, 13~18행 6~11월, 19행 계, 20행 12월, 21행 총계
     assert_eq!(value(&c, "A4"), "12");
     assert_eq!(value(&c, "C4"), l.v[0][3].unwrap().to_string());
@@ -550,13 +610,12 @@ fn deferred_pay_lays_out_salary_by_attribution_month() {
     assert_eq!(value(&c, "N12"), l.v[6][13].unwrap().to_string());
     assert_eq!(c["N13"].0, "IF(COUNT(N7:N12)=6,SUM(N7:N12),\"\")");
     assert_eq!(c["Y21"].0, "IF(COUNT(Y13,Y20)=2,SUM(Y13,Y20),\"\")");
-    let sheet = part(&bytes, SHEET);
-    assert!(sheet.contains(r#"<mergeCell ref="M5:M6" />"#));
-    assert!(sheet.contains(r#"<mergeCell ref="N5:O5" />"#));
-    assert!(sheet.contains(r#"<dimension ref="A1:Y27" />"#));
-    assert!(sheet.contains(r#"<brk id="12""#));
-    // 두 번째 쪽은 M열이 월을 보여 주므로 A열을 되풀이하지 않는다.
-    assert!(!part(&bytes, "xl/workbook.xml").contains("Print_Titles"));
+    // 다른 소득 시트는 제 월 열이 A열이다(급여 A열의 월과 행이 달라 급여 이름표는 두지 않는다).
+    let sheet = part(&bytes, &sheet_path(&bytes, OTHER));
+    assert!(sheet.contains(r#"<mergeCell ref="A5:A6" />"#));
+    assert!(sheet.contains(r#"<mergeCell ref="B5:C5" />"#));
+    assert!(sheet.contains(r#"<dimension ref="A1:M21" />"#));
+    assert!(sheet.contains(r#"<c r="A1" t="inlineStr"><is><t>가상상사</t></is></c>"#), "업체명");
     let guide = payroll::guide_lines(&l);
     assert!(guide.iter().any(|(k, v)| k == "지급 시기" && v.contains("4행 전년도 12월")), "{guide:?}");
     assert!(guide.iter().any(|(k, v)| k == "입력 내역" && v.contains("월별 급여대장 12개 + 2023년 12월")), "{guide:?}");
@@ -642,7 +701,7 @@ fn business_income_is_counted_by_attribution_month_with_halves_cut_at_the_filing
     assert!(l.paid_later[1].is_none(), "기타소득은 귀속과 지급이 같다");
 
     let bytes = payroll::workbook_bytes(&l).unwrap();
-    let c = cells(&bytes, SHEET);
+    let c = joined_cells(&bytes);
     // 사업소득 앞(Q)에 월 열: 4행 전년도, 1~6, 계, 7~11, 계, 12, 총계. 기타소득 앞(V)은 양식 배치.
     assert_eq!(value(&c, "M5"), "일용직");
     let q: Vec<String> = (4..=21).filter(|&r| r != 6).map(|r| value(&c, &format!("Q{r}"))).collect();
@@ -665,18 +724,18 @@ fn business_income_is_counted_by_attribution_month_with_halves_cut_at_the_filing
     assert_eq!(c["S21"].0, "IF(COUNT(S13,S19,S20)=3,SUM(S13,S19,S20),\"\")");
     assert_eq!(value(&c, "S21"), "4000000");
     assert_eq!(c["X13"].0, "IF(COUNT(X7:X12)=6,SUM(X7:X12),\"\")");
-    let sheet = part(&bytes, SHEET);
-    assert!(sheet.contains(r#"<mergeCell ref="Q5:Q6" />"#));
-    assert!(sheet.contains(r#"<mergeCell ref="V5:V6" />"#));
-    assert!(part(&bytes, "xl/workbook.xml").contains("Print_Titles"));
+    // 다른 소득 시트에서는 A열(급여 월) 다음 B열부터가 원래 M열이다: Q → F, V → K
+    let sheet = part(&bytes, &sheet_path(&bytes, OTHER));
+    assert!(sheet.contains(r#"<mergeCell ref="F5:F6" />"#));
+    assert!(sheet.contains(r#"<mergeCell ref="K5:K6" />"#));
     let guide = payroll::guide_lines(&l);
     let line = |key: &str, text: &str| guide.iter().any(|(k, v)| k == key && v.contains(text));
     assert!(line("사업소득 귀속월", "4건"), "{guide:?}");
-    assert!(line("사업소득 귀속월", "R~U열"), "{guide:?}");
+    assert!(line("사업소득 귀속월", "일용·사업·기타 시트 사업소득(G~J열)"), "{guide:?}");
     assert!(line("사업소득 귀속월", "상반기 신고는 4행과 13행, 하반기 신고는 19행"), "{guide:?}");
     assert!(line("사업소득 귀속월", "다음 해 1월 지급분 1건"), "{guide:?}");
     assert!(!guide.iter().any(|(k, v)| k == payroll::CHECK_KEY && v.contains("반기가 다릅니다")), "{guide:?}");
-    assert!(line("월 열", "Q열은 사업소득(4행 전년도, 1~6, 계, 7~11, 계, 12, 총계)"), "{guide:?}");
+    assert!(line("월 열", "F열은 사업소득(4행 전년도, 1~6, 계, 7~11, 계, 12, 총계)"), "{guide:?}");
     // 인원도 귀속월별로 센다(귀속과 지급이 같은 자료는 원본 문구 그대로).
     assert!(line("일용직·사업소득", "귀속월별로 소득자를"), "{guide:?}");
     assert!(line("연인원", "각 귀속월에 포함"), "{guide:?}");
@@ -685,7 +744,7 @@ fn business_income_is_counted_by_attribution_month_with_halves_cut_at_the_filing
     let mut later = deferred_business();
     let date = later.need(1, "지급년월일").unwrap();
     set_cell(&mut later, 4, date, "2024-07-10");
-    let c = cells(&payroll::workbook_bytes(&with_business(later)).unwrap(), SHEET);
+    let c = joined_cells(&payroll::workbook_bytes(&with_business(later)).unwrap());
     assert_eq!((value(&c, "Q12"), value(&c, "Q13")), ("계".into(), "6".into()));
     assert_eq!(
         (value(&c, "S12"), value(&c, "S13"), value(&c, "S19")),
@@ -712,7 +771,7 @@ fn business_income_is_counted_by_attribution_month_with_halves_cut_at_the_filing
     // 월별 신고는 무조건 귀속월 1~12(7~18행, 19행 총계). 전년도 이전 귀속분은 넣지 않고 알린다.
     l.semiannual = false;
     let bytes = payroll::workbook_bytes(&l).unwrap();
-    let c = cells(&bytes, SHEET);
+    let c = joined_cells(&bytes);
     assert_eq!(value(&c, "Q5"), "사업소득");
     assert!(!c.contains_key("R4") && !c.contains_key("A4"), "월별 표에는 4행이 없다");
     assert_eq!((value(&c, "R7"), value(&c, "R11"), value(&c, "R12")), ("0".into(), "2000000".into(), "500000".into()));
