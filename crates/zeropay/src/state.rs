@@ -23,6 +23,27 @@ pub struct Shop {
     pub id: Uuid,
     pub name: String,
     pub secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portal_key: Option<PortalKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortalKey {
+    pub business: String,
+    pub store: String,
+}
+
+impl Shop {
+    pub fn verified_portal_key(&self, reply: &str) -> Result<PortalKey> {
+        if let Some(bound) = &self.portal_key {
+            ensure!(reply == "selected", "등록한 포털 사업장·매장을 확인하지 못했습니다.");
+            return Ok(bound.clone());
+        }
+        let json = reply.strip_prefix("bound:").context("포털 사업장·매장 연결을 확인해 주세요.")?;
+        let key: PortalKey = serde_json::from_str(json)?;
+        ensure!(!key.business.trim().is_empty() && !key.store.trim().is_empty(), "포털 식별값을 확인하지 못했습니다.");
+        Ok(key)
+    }
 }
 
 #[derive(Serialize, Deserialize, Zeroize)]
@@ -141,6 +162,7 @@ impl Job {
                     shop_name: shop.name.clone(),
                     period,
                     status: Status::Queued,
+                    source_digest: None,
                 })
             })
             .collect();
@@ -154,6 +176,8 @@ pub struct Segment {
     pub shop_name: String,
     pub period: Period,
     pub status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_digest: Option<[u8; 32]>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -193,7 +217,20 @@ impl Store {
 
     pub fn load(&self) -> Result<State> {
         match fs::read(self.root.join("state.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).context("저장된 업체와 작업을 읽지 못했습니다."),
+            Ok(bytes) => {
+                let mut state: State =
+                    serde_json::from_slice(&bytes).context("저장된 업체와 작업을 읽지 못했습니다.")?;
+                if let Some(job) = &mut state.job
+                    && job.output.is_none()
+                {
+                    for segment in &mut job.segments {
+                        if matches!(segment.status, Status::File(_)) && segment.source_digest.is_none() {
+                            segment.status = Status::Queued;
+                        }
+                    }
+                }
+                Ok(state)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
             Err(error) => Err(error.into()),
         }
@@ -274,7 +311,7 @@ mod tests {
     fn saved_job_resumes_only_unfinished_periods() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path().to_owned())?;
-        let shop = Shop { id: Uuid::new_v4(), name: "테스트 매장".into(), secret: None };
+        let shop = Shop { id: Uuid::new_v4(), name: "테스트 매장".into(), secret: None, portal_key: None };
         let mut job = Job::new(
             Period { from: date("2026-01-01"), to: date("2026-06-30") },
             dir.path().to_owned(),
@@ -285,6 +322,44 @@ mod tests {
         let saved = store.load()?.job.unwrap();
         assert!(saved.segments[0].status.done());
         assert!(matches!(saved.segments[1].status, Status::Queued));
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_resume_requeues_only_files_without_receipts() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path().to_owned())?;
+        let shop = Shop { id: Uuid::nil(), name: String::new(), secret: None, portal_key: None };
+        let period = Period::from_months("2026-01", "2026-09")?;
+        let mut job = Job::new(period, dir.path().into(), std::slice::from_ref(&shop))?;
+        job.segments[0].status = Status::File("old.xls".into());
+        job.segments[1].status = Status::Empty;
+        job.segments[2].status = Status::File("checked.xls".into());
+        job.segments[2].source_digest = Some([7; 32]);
+        store.save(&State { shops: vec![shop], job: Some(job) })?;
+        let restored = store.load()?.job.unwrap();
+        assert!(matches!(restored.segments[0].status, Status::Queued));
+        assert!(matches!(restored.segments[1].status, Status::Empty));
+        assert!(matches!(restored.segments[2].status, Status::File(_)));
+        assert_eq!(restored.segments[2].source_digest, Some([7; 32]));
+        Ok(())
+    }
+
+    #[test]
+    fn old_registration_needs_confirmation_and_keeps_the_portal_pair_after_reload() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path().into())?;
+        let mut shop: Shop = serde_json::from_value(serde_json::json!({"id": Uuid::nil(), "name":"", "secret":null}))?;
+        for reply in ["selected", "pending", "cancel", r#"bound:{"business":"","store":"a"}"#] {
+            assert!(shop.verified_portal_key(reply).is_err());
+            assert!(shop.portal_key.is_none());
+        }
+        shop.portal_key = Some(shop.verified_portal_key(r#"bound:{"business":"b","store":"s"}"#)?);
+        store.save(&State { shops: vec![shop], job: None })?;
+        let loaded = store.load()?.shops.remove(0);
+        let key = loaded.verified_portal_key("selected")?;
+        assert_eq!((key.business.as_str(), key.store.as_str()), ("b", "s"));
+        assert!(loaded.verified_portal_key(r#"bound:{"business":"other","store":"s"}"#).is_err());
         Ok(())
     }
 

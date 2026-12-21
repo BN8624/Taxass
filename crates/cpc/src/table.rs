@@ -1,9 +1,10 @@
-//! 엑셀 첫 시트를 머리글 + 행 표로 읽고, 결과를 엑셀로 쓴다.
+//! 건별 자료 표를 읽고 결과를 엑셀로 쓴다.
 
 use std::collections::HashMap;
+use std::io::Cursor;
 use std::path::Path;
 
-use calamine::{Data, Reader, open_workbook_auto};
+use calamine::{Data, Reader, open_workbook_auto, open_workbook_auto_from_rs};
 use rust_xlsxwriter::Workbook;
 
 use crate::parse::Cell;
@@ -21,6 +22,23 @@ static EMPTY: Cell = Cell::Empty;
 impl Table {
     pub fn cell<'a>(&self, row: &'a [Cell], col: usize) -> &'a Cell {
         row.get(col).unwrap_or(&EMPTY)
+    }
+
+    pub(crate) fn source_columns(&self) -> Result<(usize, usize), &'static str> {
+        let find = |exact: &str, parts: &[&str]| {
+            let keys = self.headers.iter().map(|h| crate::js::trim(h));
+            keys.clone()
+                .position(|k| k == exact)
+                .or_else(|| keys.clone().position(|k| parts.iter().any(|p| k.contains(p))))
+        };
+        let date = find("전표일자", &["일자", "날짜"])
+            .ok_or("날짜 열을 찾을 수 없습니다. 필요 열 이름: 전표일자 또는 일자/날짜 포함")?;
+        let amount = find("합계", &["합계", "금액"])
+            .ok_or("금액 열을 찾을 수 없습니다. 필요 열 이름: 합계 또는 합계/금액 포함")?;
+        if date == amount {
+            return Err("날짜와 금액을 구분하는 두 열이 필요합니다.");
+        }
+        Ok((date, amount))
     }
 
     /// 머리글 이름은 SheetJS `sheet_to_json`과 같게 붙인다: 빈 칸은 `__EMPTY`, 중복은 `_1`, `_2`…
@@ -89,6 +107,28 @@ pub fn read_first_sheet(path: &Path) -> Result<Table, String> {
     let range = wb.worksheet_range(&name).map_err(|e| format!("시트를 읽을 수 없습니다: {e}"))?;
     let grid = range.rows().map(|r| r.iter().map(to_cell).collect()).collect();
     Ok(Table::from_grid(grid))
+}
+
+pub(crate) fn source_sheet(bytes: &[u8]) -> Result<Table, String> {
+    let mut book =
+        open_workbook_auto_from_rs(Cursor::new(bytes)).map_err(|e| format!("엑셀 파일을 열 수 없습니다: {e}"))?;
+    let names = book.sheet_names();
+    let single = names.len() == 1;
+    let mut found = None;
+    for name in names {
+        let range = book.worksheet_range(&name).map_err(|e| format!("시트를 읽을 수 없습니다: {e}"))?;
+        let mut rows = range.rows().map(|r| r.iter().map(to_cell).collect());
+        let mut table = Table::from_grid(rows.next().into_iter().collect());
+        if !single && table.source_columns().is_err() {
+            continue;
+        }
+        if let Some((prev, _)) = found {
+            return Err(format!("자료 시트가 둘 이상입니다({prev}, {name}). 한 시트만 담은 원본을 선택하세요."));
+        }
+        table.rows = rows.filter(|r: &Vec<Cell>| r.iter().any(|c| !c.is_empty())).collect();
+        found = Some((name, table));
+    }
+    found.map(|(_, table)| table).ok_or_else(|| "날짜·금액 열이 있는 자료 시트를 찾을 수 없습니다.".into())
 }
 
 /// 결과를 `매출자료 & 매입자료` 시트 하나짜리 엑셀로 저장한다.

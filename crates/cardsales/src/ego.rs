@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-use crate::browser::{FetchRequest, FetchResult, JobOutput};
+use crate::browser::{AccountId, FetchRequest, FetchResult, JobOutput};
 use crate::site::MerchantGroup;
 
 const JOB_SCRIPT: &str = include_str!("ego_job.js");
@@ -25,6 +25,20 @@ struct Job<'a> {
     base: &'a str,
     requests: &'a [FetchRequest],
     finish: bool,
+    pin: Option<&'a Pin>,
+}
+
+#[derive(Serialize)]
+struct Pin {
+    page: PageKey,
+    identity: AccountId,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PageKey {
+    space_id: u64,
+    label: String,
 }
 
 #[derive(Deserialize, Debug)]
@@ -32,6 +46,7 @@ struct Job<'a> {
 enum Message {
     NotLoggedIn,
     Session {
+        page: PageKey,
         #[serde(rename = "memberId")]
         member_id: Option<String>,
         groups: Vec<MerchantGroup>,
@@ -48,17 +63,25 @@ enum Message {
 pub struct Ego {
     exe: PathBuf,
     base: String,
+    pin: Option<Pin>,
 }
 
 impl Ego {
     /// 사용자가 에고라이트에 미리 로그인해 둔 계정으로 요청을 실행한다 (앱은 로그인하지 않는다).
     pub fn new(exe: Option<PathBuf>, base: &str) -> Self {
-        Self { exe: exe.unwrap_or_else(|| PathBuf::from("ego-browser")), base: base.trim_end_matches('/').to_string() }
+        Self {
+            exe: exe.unwrap_or_else(|| PathBuf::from("ego-browser")),
+            base: base.trim_end_matches('/').to_string(),
+            pin: None,
+        }
     }
 
     /// 로그인된 계정을 확인한 뒤 요청들을 차례로 실행한다. 로그인돼 있지 않으면 NOT_LOGGED_IN 오류.
-    pub async fn run(&self, requests: &[FetchRequest], finish: bool) -> Result<JobOutput> {
-        let job = Job { space: SPACE_NAME, base: &self.base, requests, finish };
+    pub async fn run(&mut self, requests: &[FetchRequest], finish: bool) -> Result<JobOutput> {
+        if self.pin.is_none() && !requests.is_empty() {
+            bail!("카드매출 받기 전 로그인 확인이 필요합니다");
+        }
+        let job = Job { space: SPACE_NAME, base: &self.base, requests, finish, pin: self.pin.as_ref() };
         let mut events = EventFile::new();
         let mut value = serde_json::to_value(&job)?;
         value["events"] = serde_json::Value::String(events.path.to_string_lossy().replace('\\', "/"));
@@ -87,7 +110,7 @@ impl Ego {
         forward_lines(stdout, tx.clone());
         forward_lines(stderr, tx);
 
-        let deadline = Instant::now() + Duration::from_secs(120 + 180 * requests.len() as u64);
+        let deadline = Instant::now() + Duration::from_secs(120 + 240 * requests.len() as u64);
         let mut p = Progress { session: None, results: vec![None; requests.len()], done: false, not_logged_in: false };
         let mut other = Vec::new();
         let mut tick = tokio::time::interval(Duration::from_millis(300));
@@ -130,13 +153,22 @@ impl Ego {
             .enumerate()
             .map(|(i, r)| r.ok_or_else(|| anyhow!("{}번째 요청 결과가 없습니다", i + 1)))
             .collect::<Result<Vec<_>>>()?;
-        let (member_id, groups) = p.session.context("로그인 정보가 없습니다")?;
-        Ok(JobOutput { member_id, groups, results })
+        let (page, member_id, groups) = p.session.context("로그인 정보가 없습니다")?;
+        let output = JobOutput { member_id, groups, results };
+        if let Some(pin) = &self.pin {
+            if pin.page != page {
+                bail!("처음 확인한 에고라이트 탭이 아닙니다");
+            }
+            pin.identity.check(&output)?;
+        } else if !finish {
+            self.pin = Some(Pin { page, identity: AccountId::from_output(&output)? });
+        }
+        Ok(output)
     }
 }
 
 struct Progress {
-    session: Option<(Option<String>, Vec<MerchantGroup>)>,
+    session: Option<(PageKey, Option<String>, Vec<MerchantGroup>)>,
     results: Vec<Option<FetchResult>>,
     done: bool,
     not_logged_in: bool,
@@ -147,7 +179,7 @@ fn apply(p: &mut Progress, line: &str) -> Result<()> {
     let msg = serde_json::from_str::<Message>(line).with_context(|| format!("알 수 없는 메시지: {line}"))?;
     match msg {
         Message::NotLoggedIn => p.not_logged_in = true,
-        Message::Session { member_id, groups } => p.session = Some((member_id, groups)),
+        Message::Session { page, member_id, groups } => p.session = Some((page, member_id, groups)),
         Message::Fetched { index, status, content_type } => {
             if let Some(slot) = p.results.get_mut(index) {
                 *slot = Some(FetchResult { status, content_type });
@@ -213,7 +245,8 @@ mod tests {
     #[test]
     fn job_is_embedded_as_json() {
         let reqs = [FetchRequest::new("/page/purchase/term?a=1".into(), Path::new(r"C:\tmp\x.html"))];
-        let job = Job { space: SPACE_NAME, base: "https://www.cardsales.or.kr", requests: &reqs, finish: false };
+        let job =
+            Job { space: SPACE_NAME, base: "https://www.cardsales.or.kr", requests: &reqs, finish: false, pin: None };
         let json = serde_json::to_string(&job).unwrap();
         let script = JOB_SCRIPT.replacen("__JOB__", &json, 1);
         assert!(!script.contains("__JOB__"));
@@ -224,12 +257,14 @@ mod tests {
     #[test]
     fn parses_messages() {
         let m: Message =
-            serde_json::from_str(r#"{"type":"session","memberId":"abc","groups":[{"code":"1","codeName":"A"}]}"#)
+            serde_json::from_str(r#"{"type":"session","page":{"spaceId":1,"label":"p1"},"memberId":"abc","groups":[{"code":"1","codeName":"A"}]}"#)
                 .unwrap();
         assert!(
-            matches!(m, Message::Session { ref member_id, ref groups } if member_id.as_deref() == Some("abc") && groups[0].name == "A")
+            matches!(m, Message::Session { ref member_id, ref groups, .. } if member_id.as_deref() == Some("abc") && groups[0].name == "A")
         );
-        let m: Message = serde_json::from_str(r#"{"type":"session","memberId":null,"groups":[]}"#).unwrap();
+        let m: Message =
+            serde_json::from_str(r#"{"type":"session","page":{"spaceId":1,"label":"p1"},"memberId":null,"groups":[]}"#)
+                .unwrap();
         assert!(matches!(m, Message::Session { member_id: None, .. }));
         let m: Message =
             serde_json::from_str(r#"{"type":"fetched","index":2,"status":200,"contentType":"x"}"#).unwrap();

@@ -1208,3 +1208,98 @@ test("거래처원장: 같은 상호·기수라도 지정된 위하고 업체코
   ledgerServer(valid, "20260101", "20261231");
   assert.equal((await ledgerProbe(valid, { companyCode: "7000001" })).companyCode, "7000001");
 });
+
+test("카드매출: 받기를 시작한 탭만 사용하고 닫혔으면 다른 탭을 쓰지 않는다", async () => {
+  let tabs = [{ id: 3, lastAccessed: 4 }, { id: 8, lastAccessed: 2 }];
+  const calls = [], network = [];
+  let answer;
+  const port = { onMessage: event(), onDisconnect: event(), postMessage: (m) => answer?.(m) };
+  const base = "https://example.invalid";
+  const chrome = {
+    runtime: { connectNative: () => port, getManifest: () => ({}), onStartup: event(), onInstalled: event() },
+    tabs: { query: async () => tabs },
+    alarms: { create() {}, onAlarm: event() },
+    scripting: { async executeScript({ target, func, args }) {
+      calls.push(target.tabId);
+      const fetch = async (url, {cache}) => {
+        network.push([new URL(url).pathname, cache]);
+        if (url.endsWith("merGrpCode")) return new Response(JSON.stringify([{code:"G",codeName:"G"}]));
+        if (url.endsWith("/term")) return new Response("회원ID']= \"A\"");
+        return new Response("x");
+      };
+      const result = await vm.runInNewContext(`(${func.toString()})(...args)`, {fetch, args, btoa});
+      return [{result}];
+    } },
+  };
+  vm.runInNewContext(script("card.js"), { chrome, navigator: {userAgent: "Chrome"}, URL });
+  const send = (m) => new Promise((resolve) => { answer = resolve; port.onMessage.emit({...m, id: 1, base}); });
+  const first = await send({type:"session"});
+  assert.equal(first.tabId, 3);
+  assert.equal(first.memberId, "A");
+  tabs[1].lastAccessed = 12;
+  const res = await send({type:"fetch", tabId:first.tabId, url:"/file"});
+  assert.equal(res.tabId, 3);
+  assert.equal(calls.at(-1), 3);
+  tabs = tabs.filter(tab => tab.id !== first.tabId);
+  assert.equal((await send({type:"session", tabId:first.tabId})).type, "no_tab");
+  assert.equal((await send({type:"fetch", tabId:first.tabId, url:"/file"})).type, "no_tab");
+  assert.deepEqual(calls,[3,3]);
+  assert.deepEqual(network,[["/page/api/commonCode/merGrpCode","no-store"],["/page/purchase/term","no-store"],["/file","no-store"]]);
+});
+
+test("카드매출: 끊긴 연결의 응답을 새 연결에 전하지 않는다", async () => {
+  const channels = [];
+  let release;
+  const deferred = new Promise(resolve => { release = resolve; });
+  const base = "https://example.invalid";
+  const chrome = {
+    runtime: {connectNative() {
+      const p = {messages: [], onMessage:event(), onDisconnect:event(), postMessage(m) { this.messages.push(m); }};
+      channels.push(p); return p;
+    },getManifest:()=>({}),onStartup:event(),onInstalled:event()},
+    alarms:{create(){},onAlarm:event()}, tabs:{query:async()=>[{id:7}]},
+    scripting:{executeScript:async()=>deferred}
+  };
+  vm.runInNewContext(script("card.js"), {chrome,navigator:{userAgent:"Chrome"},URL});
+  const old = channels[0];
+  old.onMessage.emit({type:"session", id:1, base});
+  await new Promise(setImmediate);
+  old.onDisconnect.emit();
+  chrome.alarms.onAlarm.emit({name:"card-reconnect"});
+  release([{result:{loggedIn:true,memberId:"A",groups:[]}}]);
+  await new Promise(setImmediate);
+  assert.deepEqual(old.messages.map(m=>m.type), ["hello"]);
+  assert.deepEqual(channels[1].messages.map(m=>m.type), ["hello"]);
+});
+
+test("카드매출: 에고라이트도 같은 작업공간·탭의 조회 전후 계정을 확인한다", async () => {
+  const source = readFileSync(join(__dirname, "../../cardsales/src/ego_job.js"), "utf8")
+    .replace('import fs from "node:fs";','');
+  const base = "https://example.invalid";
+  const pin = {page:{spaceId:1, label:"p1"}, identity:{member:"A",group:"G"}};
+  async function run(change) {
+    let completed = false, downloads = 0;
+    const emitted = [], writes = [];
+    const page = {label:change==="tab"?"p2":"p1", url:async()=>base, info:async()=>({}), async fetch(path) {
+      if (path.endsWith("merGrpCode")) return {status:200,body:JSON.stringify([{code:change==="group"?"H":"G",codeName:"G"}])};
+      if (path.endsWith("/term")) return {status:200,body:completed && change==="missing" ? "" : `회원ID']="A"`};
+      downloads++;
+      return {status:200,headers:{}};
+    }};
+    const task={spaceId:1,pages:async()=>[page],finish:async()=>{}};
+    const script = source.replace("__JOB__",JSON.stringify({space:"card_sales", base, pin,requests:[{url:"/detail"}]}));
+    const fs={appendFileSync(_,line){
+      const m=JSON.parse(line); emitted.push(m); if(m.type==="fetched") completed=true;
+    }};
+    const run=vm.runInNewContext(`(async()=>{${script}})()`,{fs,URL,listTaskSpaces:async()=>[{id:1}],taskSpace:async()=>task});
+    try { await run; } catch(e) { writes.push(e.message); }
+    return {finished:emitted.some(m=>m.type==="done"),downloads,error:writes[0]};
+  }
+  assert.deepEqual(await run("ok"),{finished:true,downloads:1,error:undefined});
+  for(const [change,count] of [["tab",0],["group",0],["missing",1]]) {
+    const result=await run(change);
+    assert.equal(result.finished,false);
+    assert.equal(result.downloads,count);
+    assert.match(result.error,/확인|달라/);
+  }
+});

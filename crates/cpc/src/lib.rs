@@ -10,6 +10,7 @@ pub mod run;
 pub mod table;
 
 pub use run::{
-    Failure, Output, Period, PeriodSummary, Request, RunResult, TermInput, month_periods, run, run_file, term_periods,
+    Failure, Output, Period, PeriodSummary, PreparedOutput, Request, RunResult, TermInput, month_periods, prepare_file,
+    run, run_file, term_periods,
 };
 pub use table::{Table, read_first_sheet, write_output};

@@ -60,24 +60,65 @@
 
   const optionsOf = (select) => [...select.options].filter((opt) => !opt.disabled && opt.value
     && !/^(전체|선택|전체가맹점|전체매장|가맹점선택|매장선택)$/.test(text(opt)));
-  function selectStore(name) {
-    const businessSelect = document.getElementById("biz_no");
-    const storeSelect = document.getElementById("aflt_nm");
-    if (!visible(businessSelect) || !visible(storeSelect)) return "controls";
-    const businesses = optionsOf(businessSelect);
-    if (businesses.length === 1 && businessSelect.value !== businesses[0].value) {
-      setValue(businessSelect, businesses[0].value);
-      return "pending";
-    }
-    if (window.jQuery?.active > 0) return "pending";
-    const stores = optionsOf(storeSelect);
-    const matching = stores.filter((opt) => text(opt) === normalize(name));
-    if ((businesses.length > 1 || stores.length > 1) && matching.length !== 1) return "store";
-    const selected = matching[0] ?? stores[0];
-    if (selected && storeSelect.value !== selected.value) setValue(storeSelect, selected.value);
-    return "selected";
+  const selectedOption = (el) => {
+    if (!visible(el)) return null;
+    const choices = optionsOf(el).filter(opt => opt.value === el.value);
+    return choices.length === 1 ? choices[0] : null;
+  };
+  function currentStore() {
+    if (access() !== "report" || window.jQuery?.active > 0) return "pending";
+    const biz = selectedOption(document.getElementById("biz_no")), shop = selectedOption(document.getElementById("aflt_nm"));
+    if (!biz || !shop) return "pending";
+    return JSON.stringify({key:{business:biz.value, store:shop.value},
+      businessLabel:(biz.innerText || biz.textContent || "").trim(), storeLabel:(shop.innerText || shop.textContent || "").trim()});
   }
-
+  const same = (a,b) => a && b && Boolean(a.business && a.store) && a.business === b.business && a.store === b.store;
+  const selected = () => { try {return JSON.parse(currentStore());} catch {return null;} };
+  let offer = null;
+  function confirmStore(alias) {
+    const page = access();
+    if (page === "login" || page === "signed") return page;
+    if (page !== "report") return "pending";
+    if (!offer) {
+      const box = document.createElement("section"), label = document.createElement("div");
+      const accept = document.createElement("button"), cancel = document.createElement("button");
+      box.style.cssText = "position:fixed;right:12px;top:12px;z-index:2147483647;padding:12px;background:white;color:black;border:2px solid #185c48";
+      accept.type = cancel.type = "button";
+      accept.textContent = "이 사업장·매장에 연결"; cancel.textContent = "취소";
+      box.append(label, accept, cancel); document.body.append(box);
+      const current = offer = {box,label,accept,shown:null,choice:null};
+      accept.onclick = event => {
+        const live = selected();
+        if (event.isTrusted && same(current.shown?.key, live?.key)) current.choice = live.key;
+      };
+      cancel.onclick = event => { if (event.isTrusted) current.choice = "cancel"; };
+    }
+    const live = selected();
+    if (offer.choice === "cancel" || same(offer.choice, live?.key)) {
+      const result = offer.choice === "cancel" ? "cancel" : "bound:" + JSON.stringify(live.key);
+      offer.box.remove(); offer = null; return result;
+    }
+    offer.choice = null; offer.shown = live;
+    offer.label.textContent = live ? "Taxass · " + alias + "와 연결할 사업장: " + live.businessLabel +
+      " (" + live.key.business + "), 매장: " + live.storeLabel + " (" + live.key.store + "). 다르면 포털에서 바꾸세요."
+      : "Taxass · 포털에서 연결할 사업장과 매장을 먼저 선택하세요.";
+    offer.accept.disabled = !live;
+    return "pending";
+  }
+  function selectStore(binding) {
+    const page = access();
+    if (page === "login" || page === "signed") return page;
+    if (page !== "report") return "pending";
+    if (!binding?.business || !binding.store) return "store";
+    const businessSelect = document.getElementById("biz_no"), storeSelect = document.getElementById("aflt_nm");
+    if (!visible(businessSelect) || !visible(storeSelect)) return "controls";
+    if (window.jQuery?.active > 0) return "pending";
+    for (const [el,id] of [[businessSelect,binding.business],[storeSelect,binding.store]]) {
+      if (optionsOf(el).filter(opt=>opt.value===id).length!==1) return "store";
+      if (el.value!==id) { setValue(el,id); return "pending"; }
+    }
+    return same(selected()?.key,binding) ? "selected" : "store";
+  }
   const download = () => document.getElementById("btnExcel");
   const noRows = () => {
     const empty = document.getElementById("divNoResultList");
@@ -85,7 +126,12 @@
   };
   let searchState = null;
 
-  function query(from, to, name) {
+  function clearSearch() {
+    searchState?.observer?.disconnect();
+    searchState = null;
+  }
+  function query(from, to, binding, trustedClick = false) {
+    clearSearch();
     const page = access();
     if (page === "login") return "login";
     if (page !== "report") return "pending";
@@ -94,13 +140,14 @@
     const queryButton = document.getElementById("inq_btn");
     const rows = document.getElementById("recResultList");
     if (![start, end, queryButton].every(visible) || !rows) return "controls";
-    const store = selectStore(name);
+    const store = selectStore(binding);
     if (store !== "selected") return store;
-    setValue(start, from);
-    setValue(end, to);
+    if (!trustedClick) {
+      setValue(start, from);
+      setValue(end, to);
+    }
     if (start.value !== from || end.value !== to) return "controls";
 
-    searchState?.observer.disconnect();
     const current = { rowsChanged: false, from, to, business: document.getElementById("biz_no").value,
       store: document.getElementById("aflt_nm").value, request: null, response: null, observer: null };
     searchState = current;
@@ -139,7 +186,8 @@
         else if (reply.TOTAL_CNT === undefined || Number(reply.TOTAL_CNT) === 0) current.response = "empty";
       });
     });
-    try { queryButton.click(); } finally { submitting = false; }
+    if (trustedClick) queueMicrotask(() => { submitting = false; });
+    else try { queryButton.click(); } finally { submitting = false; }
     return "requested";
   }
 
@@ -163,5 +211,34 @@
     return "clicked";
   }
 
-  Object.defineProperty(window, "__zeroPayDesktop", { value: { access, signIn, query, result, save } });
+  let manual = null;
+  function manualGuard(from,to,binding) {
+    if (access() === "login") return "login";
+    if (access() !== "report") return "pending";
+    if (!manual || !same(manual.binding,binding) || manual.from !== from || manual.to !== to)
+      manual = {binding,from,to,requested:false};
+    if (manual.requested) { manual.requested = false; return result() === "ready" ? "manual-download" : "pending"; }
+    return "pending";
+  }
+  if (typeof MANUAL_MODE !== "undefined" && MANUAL_MODE) {
+    document.addEventListener("click", event => {
+      if (!event.isTrusted || access() !== "report") return;
+      const search = event.target.closest?.("#inq_btn"), excel = event.target.closest?.("#btnExcel");
+      if (!search && !excel) return;
+      const stop = () => { event.preventDefault(); event.stopImmediatePropagation(); };
+      if (!manual || !same(selected()?.key, manual.binding)
+        || document.getElementById("str_dt")?.value !== manual.from || document.getElementById("end_dt")?.value !== manual.to) {
+        stop(); clearSearch();
+        window.alert("Taxass에서 확인한 사업장·매장과 요청 기간을 선택하세요."); return;
+      }
+      if (search) {
+        if (query(manual.from,manual.to,manual.binding,true) !== "requested") stop();
+      } else {
+        stop();
+        if (result() === "ready") manual.requested = true;
+        else window.alert("현재 사업장·매장과 기간으로 다시 조회한 뒤 다운로드하세요.");
+      }
+    }, true);
+  }
+  Object.defineProperty(window, "__zeroPayDesktop", { value: { access, signIn, currentStore, confirmStore, selectStore, query, result, save, manualGuard } });
 })();

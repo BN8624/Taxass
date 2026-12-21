@@ -107,6 +107,56 @@ enum InputKind {
     Direct,
 }
 
+struct CompanyName {
+    core: String,
+    form: Option<&'static str>,
+    office: Option<&'static str>,
+}
+
+impl CompanyName {
+    fn from_label(label: &str) -> Self {
+        const MARKERS: &[(&str, &str)] = &[
+            ("주식회사", "주식회사"),
+            ("(주)", "주식회사"),
+            ("㈜", "주식회사"),
+            ("（주）", "주식회사"),
+            ("유한회사", "유한회사"),
+            ("유한책임회사", "유한책임회사"),
+            ("합자회사", "합자회사"),
+            ("합명회사", "합명회사"),
+            ("(본점)", "본점"),
+            ("（본점）", "본점"),
+            ("(지점)", "지점"),
+            ("（지점）", "지점"),
+        ];
+        let compact: String = label.split_whitespace().collect();
+        let mut core = compact.as_str();
+        let (mut form, mut office) = (None, None);
+        while let Some((rest, tag)) = MARKERS.iter().find_map(|&(marker, tag)| {
+            core.strip_prefix(marker).or_else(|| core.strip_suffix(marker)).map(|rest| (rest, tag))
+        }) {
+            let field = if matches!(tag, "본점" | "지점") { &mut office } else { &mut form };
+            if rest.is_empty() || field.replace(tag).is_some() {
+                return Self { core: compact, form: None, office: None };
+            }
+            core = rest;
+        }
+        Self { core: core.to_owned(), form, office }
+    }
+
+    fn reconcile(&mut self, other: Self) -> bool {
+        if self.core != other.core
+            || self.form.zip(other.form).is_some_and(|(a, b)| a != b)
+            || self.office.zip(other.office).is_some_and(|(a, b)| a != b)
+        {
+            return false;
+        }
+        self.form = self.form.or(other.form);
+        self.office = self.office.or(other.office);
+        true
+    }
+}
+
 /// 처리한 결과와 그때의 파일·업체·설정(재처리 필요 판정용)
 struct Processed {
     file: PathBuf,
@@ -176,7 +226,19 @@ impl Processed {
         if self.input_kind != InputKind::Manual || self.manual_checks_confirmed {
             return checks;
         }
-        // 2026-12-21 user decision: WEHAGO's manual export has no heading rows at all, so a missing period also needs consent.
+        let mut owner = CompanyName::from_label(&self.company);
+        for name in &self.query_header.companies {
+            if !owner.reconcile(CompanyName::from_label(name)) {
+                checks.push(CheckRow {
+                    check: "업체명".into(),
+                    status: "확인 필요",
+                    expected: CheckValue::Text(self.company.clone()),
+                    actual: CheckValue::Text(name.clone()),
+                    difference: CheckValue::Empty,
+                    detail: format!("원장 머리말의 업체 [{name}]와 선택한 업체 [{}]가 다릅니다.", self.company),
+                });
+            }
+        }
         let unknown = if self.query_header.unreadable {
             Some(("조회기간을 읽지 못함", "머리말만으로는"))
         } else if self.query_header.range.is_none() {
@@ -1023,6 +1085,7 @@ mod tests {
         let mut book = rust_xlsxwriter::Workbook::new();
         let note = book.add_worksheet();
         note.write_string(0, 0, "조회기간: 1999.01.01 ~ 1999.02.01").unwrap();
+        note.write_string(1, 0, "회사명: B").unwrap();
         let ws = book.add_worksheet();
         let header_row = heading.lines().count() as u32;
         for (row, line) in heading.lines().enumerate() {
@@ -1116,6 +1179,111 @@ mod tests {
             let mut p = Processed::load(input.clone(), settings.clone(), InputKind::Manual).unwrap();
             assert!(p.confirm_manual_checks(|_| panic!("금액 0이지만 매월 거래가 있음")).unwrap());
             p.export_to(&dest).unwrap();
+        }
+    }
+
+    #[test]
+    fn manual_company_mismatch_shares_one_confirmation_with_period_and_records_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("입력.xlsx");
+        let dest = dir.path().join("출력.xlsx");
+        let dates = ["2026-04-02", "2026-05-03", "2026-06-04"];
+        synthetic_ledger(&input, "회사명：\tB", &dates);
+        let settings = CompanySettings::basic("A", "기본").unwrap();
+        let mut p = Processed::load(input.clone(), settings.clone(), InputKind::Manual).unwrap();
+        std::fs::write(&dest, b"previous").unwrap();
+        assert!(
+            !p.confirm_manual_checks(|msg| {
+                assert!(
+                    msg.contains("업체") && msg.contains("A") && msg.contains("B") && msg.contains("조회기간이 없음")
+                );
+                false
+            })
+            .unwrap()
+        );
+        assert!(p.export_to(&dest).is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"previous");
+        assert!(p.confirm_manual_checks(|_| true).unwrap());
+        assert!(p.confirm_manual_checks(|_| panic!("같은 원장·업체·기간에서 두 번 확인")).unwrap());
+        p.export_to(&dest).unwrap();
+        let grids = vat::parse::read_grids(&dest).unwrap();
+        let checks = grids.iter().find(|sheet| sheet.name == "검산").unwrap();
+        let v = |s: &str| vat::parse::Value::Str(s.into());
+        assert!(checks.rows.iter().any(|row| ["업체명", "확인함", "A", "B"].iter().all(|s| row.contains(&v(s)))));
+        let period = p.result.period.unwrap();
+        p.select_period(vat::Period { kind: "확정6", ..period }).unwrap();
+        assert!(p.export_to(&dest).unwrap_err().contains("업체"));
+        let mut direct = Processed::load(input, settings, InputKind::Direct).unwrap();
+        assert!(direct.confirm_manual_checks(|_| panic!("직접 받기에는 수동 확인이 필요 없음")).unwrap());
+    }
+
+    #[test]
+    fn manual_company_only_compares_labeled_data_headers_and_legal_name_variants() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("B.xlsx");
+        let dest = dir.path().join("출력.xlsx");
+        let dates = ["2026-04-02", "2026-05-03", "2026-06-04"];
+        let settings = CompanySettings::basic("(주)A B", "기본").unwrap();
+        for (label, needs_company) in [
+            ("", false),
+            ("거래처명: B", false),
+            ("거래처 회사명: B", false),
+            ("사업장명: 주식회사 AB", false),
+            ("상호명\tAB㈜", false),
+            ("매입매출장 | 회사명: AB(주)", false),
+            ("회사명: A-B", true),
+            ("회사명: AB;C", true),
+            ("회사명: AB 지점", true),
+            ("회사명: AB\n상호: B", true),
+            ("회사명: AB 상호: B", true),
+            ("조회기간: 2026.04.01 ~ 2026.06.30 회사명: B", true),
+        ] {
+            synthetic_ledger(&input, &format!("{label}\n조회기간: 2026.04.01 ~ 2026.06.30"), &dates);
+            let mut p = Processed::load(input.clone(), settings.clone(), InputKind::Manual).unwrap();
+            if needs_company {
+                assert!(p.export_to(&dest).unwrap_err().contains("업체"), "{label}");
+                assert!(p.confirm_manual_checks(|s| s.contains("업체")).unwrap());
+            } else {
+                assert!(p.confirm_manual_checks(|m| panic!("{label}: {m}")).unwrap());
+            }
+            p.export_to(&dest).unwrap();
+        }
+    }
+
+    #[test]
+    fn manual_company_uses_explicit_header_fields_and_requires_confirmation_for_conflicting_qualifiers() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input.xlsx");
+        let output = dir.path().join("output.xlsx");
+        let dates = ["2026-04-02", "2026-05-03", "2026-06-04"];
+        for (selected, label, ask) in [
+            ("A", "A  주소: X", false),
+            ("A", "A (본점)", false),
+            ("A(지점)", "A", false),
+            ("A", "유한회사 A", false),
+            ("A", "A 유한책임회사", false),
+            ("합자회사 A", "A", false),
+            ("A 합명회사", "A", false),
+            ("유한책임회사 A(본점)", "A (본점) 유한책임회사", false),
+            ("A", "B  소재지： A", true),
+            ("A(본점)", "A(지점)", true),
+            ("주식회사 A", "A 유한회사", true),
+            ("A", "A 주소 B", true),
+            ("AB", "A(지점)B", true),
+            ("A", "주식회사 A\n상호: A 유한회사", true),
+        ] {
+            synthetic_ledger(&input, &format!("상호: {label}\n조회기간: 2026.04.01 ~ 2026.06.30"), &dates);
+            let settings = CompanySettings::basic(selected, "기본").unwrap();
+            let mut p = Processed::load(input.clone(), settings, InputKind::Manual).unwrap();
+            if ask {
+                std::fs::write(&output, b"previous").unwrap();
+                assert!(p.export_to(&output).unwrap_err().contains("업체"), "{selected} / {label}");
+                assert_eq!(std::fs::read(&output).unwrap(), b"previous");
+                assert!(p.confirm_manual_checks(|msg| msg.contains("업체")).unwrap());
+            } else {
+                assert!(p.confirm_manual_checks(|m| panic!("{selected} / {label}: {m}")).unwrap());
+            }
+            p.export_to(&output).unwrap();
         }
     }
 

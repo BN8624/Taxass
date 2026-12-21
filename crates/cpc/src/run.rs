@@ -2,8 +2,10 @@
 //! 원본 `runProc`의 처리 순서와 로그 문구를 그대로 따른다.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, NaiveDate};
+use sha2::{Digest, Sha256};
 
 use crate::distribute::{self, DistError, Options, Slot};
 use crate::js::{self, Rand, group};
@@ -173,9 +175,35 @@ impl Failure {
     }
 }
 
-pub struct RunResult {
+pub struct RunResult<T = Output> {
     pub logs: Vec<String>,
-    pub outcome: Result<Output, Failure>,
+    pub outcome: Result<T, Failure>,
+}
+
+impl<T> RunResult<T> {
+    fn map<U>(self, f: impl FnOnce(T) -> U) -> RunResult<U> {
+        RunResult { logs: self.logs, outcome: self.outcome.map(f) }
+    }
+}
+
+pub struct PreparedOutput {
+    pub output: Output,
+    source: PathBuf,
+    digest: [u8; 32],
+}
+
+impl PreparedOutput {
+    pub fn source(&self) -> &Path {
+        &self.source
+    }
+
+    pub fn write_if_current(&self, target: &Path) -> Result<(), String> {
+        let bytes = std::fs::read(&self.source).map_err(|e| format!("원본을 다시 확인할 수 없습니다: {e}"))?;
+        if <[u8; 32]>::from(Sha256::digest(&bytes)) != self.digest {
+            return Err("계산 후 원본 파일이 바뀌었습니다. 다시 산출한 뒤 저장하세요.".into());
+        }
+        crate::table::write_output(target, &self.output)
+    }
 }
 
 const CANCELLED: &str = "취소";
@@ -222,13 +250,23 @@ pub fn run(req: &Request, table: &Table, cancelled: &dyn Fn() -> bool) -> RunRes
     RunResult { logs, outcome }
 }
 
-/// 엑셀 파일을 읽어 처리한다. 금액 입력이 없으면 파일을 읽기 전에 멈춘다(원본과 같은 순서).
-pub fn run_file(req: &Request, path: &std::path::Path, cancelled: &dyn Fn() -> bool) -> RunResult {
+pub fn run_file(req: &Request, path: &Path, cancelled: &dyn Fn() -> bool) -> RunResult {
+    prepare_file(req, path, cancelled).map(|p| p.output)
+}
+
+pub fn prepare_file(req: &Request, path: &Path, cancelled: &dyn Fn() -> bool) -> RunResult<PreparedOutput> {
     if req.total() <= 0 {
-        return run(req, &Table::default(), cancelled);
+        return RunResult {
+            logs: Vec::new(), outcome: Err(Failure::Input("배분할 금액을 입력해주세요.".into()))
+        };
     }
-    match crate::table::read_first_sheet(path) {
-        Ok(table) => run(req, &table, cancelled),
+    let input = std::fs::read(path)
+        .map_err(|e| format!("엑셀 파일을 열 수 없습니다: {e}"))
+        .and_then(|bytes| Ok((crate::table::source_sheet(&bytes)?, <[u8; 32]>::from(Sha256::digest(&bytes)))));
+    match input {
+        Ok((table, digest)) => {
+            run(req, &table, cancelled).map(|output| PreparedOutput { output, source: path.into(), digest })
+        }
         Err(msg) => RunResult {
             logs: vec![
                 format!("🚀 [시작] {} / 총액: {}원", if req.taxable { "과세" } else { "면세" }, group(req.total())),
@@ -252,14 +290,7 @@ fn process(
         return Err("엑셀 데이터 없음".into());
     }
 
-    let find = |exact: &str, parts: &[&str]| {
-        let keys = table.headers.iter().map(|h| js::trim(h));
-        keys.clone().position(|k| k == exact).or_else(|| keys.clone().position(|k| parts.iter().any(|p| k.contains(p))))
-    };
-    let date_col = find("전표일자", &["일자", "날짜"])
-        .ok_or("날짜 열을 찾을 수 없습니다. 필요 열 이름: 전표일자 또는 일자/날짜 포함")?;
-    let amount_col =
-        find("합계", &["합계", "금액"]).ok_or("금액 열을 찾을 수 없습니다. 필요 열 이름: 합계 또는 합계/금액 포함")?;
+    let (date_col, amount_col) = table.source_columns()?;
     logs.push(format!("🔍 인식 열 -> 날짜: [{}], 금액: [{}]", table.headers[date_col], table.headers[amount_col]));
 
     let order = parse::detect_date_order(table.rows.iter().map(|r| table.cell(r, date_col)));

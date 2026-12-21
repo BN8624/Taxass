@@ -81,10 +81,18 @@ impl Drop for WorkDir {
 
 pub async fn fetch(job: &FetchJob, log: &(dyn Fn(String) + Sync)) -> Result<FetchOutput> {
     let yesterday = chrono::Local::now().date_naive().pred_opt().context("날짜 계산 실패")?;
+    fetch_using(Browser::new(job.browser, &job.site_url), job, log, yesterday).await
+}
+
+pub(crate) async fn fetch_using(
+    mut browser: Browser,
+    job: &FetchJob,
+    log: &(dyn Fn(String) + Sync),
+    yesterday: chrono::NaiveDate,
+) -> Result<FetchOutput> {
     let ranges = month_ranges(job.from, job.to, yesterday)?;
     std::fs::create_dir_all(&job.out).with_context(|| format!("{} 폴더를 만들 수 없습니다", job.out.display()))?;
 
-    let browser = Browser::new(job.browser, &job.site_url);
     let work = WorkDir::new()?;
 
     // 1) 브라우저에 로그인돼 있는 계정 확인 (로그인은 사용자가 미리 해 둔다)
@@ -129,13 +137,26 @@ pub async fn fetch(job: &FetchJob, log: &(dyn Fn(String) + Sync)) -> Result<Fetc
     }
     let excel_results = browser.run(&excel_reqs, true).await?.results;
 
+    let path = output_path(&job.out, account.label(), &ranges);
+    let rows = save_reconciled_details(&path, &month_days, &excel_reqs, &excel_results, &excel_month, log)?;
+    Ok(FetchOutput { account, path, rows })
+}
+
+fn save_reconciled_details(
+    path: &Path,
+    month_days: &[(MonthRange, Vec<DaySummary>)],
+    excel_reqs: &[FetchRequest],
+    excel_results: &[FetchResult],
+    excel_month: &[usize],
+    log: &dyn Fn(String),
+) -> Result<usize> {
     if excel_results.len() != excel_reqs.len() {
         bail!("요청한 상세 엑셀 중 일부가 도착하지 않았습니다");
     }
 
     // 4) 읽어서 한 파일로 합치기
     let mut per_month: Vec<Vec<sheet::Record>> = vec![Vec::new(); month_days.len()];
-    for ((req, res), &mi) in excel_reqs.iter().zip(&excel_results).zip(&excel_month) {
+    for ((req, res), &mi) in excel_reqs.iter().zip(excel_results).zip(excel_month) {
         ensure_ok(res, &format!("{} 엑셀", month_days[mi].0.month.label()))?;
         let bytes = std::fs::read(&req.save_as).context("엑셀 파일을 읽을 수 없습니다")?;
         site::check_xls(&bytes)?;
@@ -152,9 +173,14 @@ pub async fn fetch(job: &FetchJob, log: &(dyn Fn(String) + Sync)) -> Result<Fetc
         all.extend(records);
     }
 
-    let path = output_path(&job.out, account.label(), &ranges);
-    sheet::write_xlsx(&path, &all)?;
-    Ok(FetchOutput { account, path, rows: all.len() })
+    sheet::write_xlsx(path, &all)?;
+    let held = all.iter().filter(|r| matches!(r.approval_no, sheet::Approval::Held { .. })).count();
+    if held != 0 {
+        log(format!(
+            "승인번호 {held}건은 표시 서식을 확인할 수 없어 비워 두었습니다. '승인번호 확인' 시트를 확인하세요."
+        ));
+    }
+    Ok(all.len())
 }
 
 fn term_windows(ranges: &[MonthRange]) -> Vec<(usize, chrono::NaiveDate, chrono::NaiveDate)> {
@@ -231,6 +257,27 @@ fn safe_file_part(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_detail_amount_preserves_previous_monthly_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.xlsx");
+        let input = dir.path().join("detail.xls");
+        let m = Month { year: 2026, month: 1 };
+        let range = month_ranges(m, m, m.last_day()).unwrap()[0];
+        let days = [(range, vec![DaySummary { date: "20260102".into(), count: 1, amount: 1000 }])];
+        let requests = [FetchRequest::new(String::new(), &input)];
+        let results = [FetchResult { status: 200, content_type: String::new() }];
+        let save = || save_reconciled_details(&out, &days, &requests, &results, &[0], &|_| {});
+        std::fs::write(&out, b"previous").unwrap();
+        std::fs::write(&input, include_bytes!("../tests/fixtures/synthetic-missing-fee.xls")).unwrap();
+        let err = save().unwrap_err().to_string();
+        assert!(err.contains("수수료합계(B)") && err.contains("5행"), "{err}");
+        assert_eq!(std::fs::read(&out).unwrap(), b"previous");
+        std::fs::write(&input, include_bytes!("../tests/fixtures/synthetic-guides-and-detail.xls")).unwrap();
+        assert_eq!(save().unwrap(), 1);
+        assert!(std::fs::read(&out).unwrap().starts_with(b"PK"));
+    }
 
     #[test]
     fn month_with_31_purchase_days_has_no_unqueried_or_repeated_date() {
