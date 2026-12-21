@@ -34,8 +34,33 @@ const COL_PAY_DATE: &str = "지급예정일";
 /// 사이트 .xls 파일 내용을 Record 목록으로 바꾼다.
 pub fn parse_site_xls(bytes: &[u8]) -> Result<Vec<Record>> {
     let mut wb = Xls::new(Cursor::new(bytes)).context("사이트 엑셀을 열 수 없습니다")?;
-    let range = wb.worksheet_range_at(0).ok_or_else(|| anyhow!("사이트 엑셀에 시트가 없습니다"))??;
-    records_from_range(&range)
+    let mut detail = None;
+    let mut incomplete = None;
+    for name in wb.sheet_names() {
+        let range = wb.worksheet_range(&name)?;
+        let Some(idx) = header_index(&range) else { continue };
+        let labels: Vec<_> = range.rows().nth(idx).unwrap().iter().map(cell_text).collect();
+        if REQUIRED.iter().all(|col| labels.iter().any(|label| label == col)) {
+            if detail.replace(range).is_some() {
+                bail!("카드 상세 자료 시트가 둘 이상입니다");
+            }
+        } else {
+            let col = |name: &str| labels.iter().position(|s| s == name);
+            let looks_like_records = range.rows().skip(idx + 1).any(|row| {
+                let get = |name| col(name).and_then(|i| row.get(i));
+                get(COL_TRADE_DATE).is_some_and(|v| cell_date(v, COL_TRADE_DATE).is_ok())
+                    || get("매입일자").is_some_and(|v| cell_date(v, "매입일자").is_ok())
+                    || (get(COL_APPROVAL).is_some_and(|v| !cell_text(v).is_empty())
+                        && get(COL_AMOUNT).is_some_and(|v| !cell_text(v).is_empty()))
+            });
+            if looks_like_records {
+                let missing = REQUIRED.iter().find(|name| col(name).is_none()).unwrap();
+                bail!("상세 자료 시트에 '{missing}' 열이 없습니다");
+            }
+            incomplete = Some(range);
+        }
+    }
+    records_from_range(&detail.or(incomplete).context("사이트 엑셀에 카드 상세 자료 시트가 없습니다")?)
 }
 
 fn cell_text(d: &Data) -> String {
@@ -47,21 +72,26 @@ fn cell_text(d: &Data) -> String {
     }
 }
 
-fn cell_number(d: &Data, what: &str) -> Result<f64> {
-    match d {
-        Data::Float(f) => Ok(*f),
-        Data::Int(i) => Ok(*i as f64),
-        Data::Empty => Ok(0.0),
+fn required_number(d: &Data, column: &str, row: usize) -> Result<f64> {
+    let number = match d {
+        Data::Float(f) => Some(*f),
+        Data::Int(i) => Some(*i as f64),
         Data::String(s) => {
-            let t: String = s.chars().filter(|c| !matches!(c, ',' | ' ')).collect();
-            if t.is_empty() || t == "-" {
-                Ok(0.0)
-            } else {
-                t.parse().map_err(|_| anyhow!("{what} 값을 숫자로 읽을 수 없습니다: {s}"))
-            }
+            let t = s.trim();
+            let unsigned = t.strip_prefix(['-', '+']).unwrap_or(t);
+            let integer = unsigned.split('.').next().unwrap_or("");
+            let mut groups = integer.split(',');
+            let first = groups.next().unwrap_or("");
+            let grouped_correctly = !t.contains(',')
+                || ((1..=3).contains(&first.len())
+                    && first.bytes().all(|b| b.is_ascii_digit())
+                    && groups.all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
+                    && !unsigned[integer.len()..].contains(','));
+            if grouped_correctly { t.replace(',', "").parse::<f64>().ok() } else { None }
         }
-        other => bail!("{what} 값을 숫자로 읽을 수 없습니다: {other}"),
-    }
+        _ => None,
+    };
+    number.filter(|n| n.is_finite()).with_context(|| format!("상세 엑셀 {row}행 '{column}' 금액을 확인하세요"))
 }
 
 /// "20261103" 또는 "2026-11-03" → "2026-11-03".
@@ -84,12 +114,40 @@ fn cell_date(value: &Data, column: &str) -> Result<chrono::NaiveDate> {
     .with_context(|| format!("상세 엑셀의 '{column}' 값을 날짜로 읽을 수 없습니다"))
 }
 
+const REQUIRED: [&str; 10] = [
+    COL_TRADE_DATE,
+    "매입일자",
+    COL_APPROVAL,
+    COL_CARD_CO,
+    COL_CARD_NO,
+    COL_CARD_TYPE,
+    COL_AMOUNT,
+    COL_FEE,
+    COL_PAYOUT,
+    COL_PAY_DATE,
+];
+
+fn header_index(range: &Range<Data>) -> Option<usize> {
+    let mut best = None;
+    let mut best_count = 0;
+    for (idx, row) in range.rows().enumerate() {
+        let labels: Vec<_> = row.iter().map(cell_text).collect();
+        let has = |name: &str| labels.iter().any(|s| s == name);
+        let n = REQUIRED.iter().filter(|s| has(s)).count();
+        if n == REQUIRED.len() {
+            return Some(idx);
+        }
+        if n > best_count && (n >= REQUIRED.len() - 1 || (has(COL_APPROVAL) && has(COL_PAY_DATE))) {
+            best = Some(idx);
+            best_count = n;
+        }
+    }
+    best
+}
+
 pub fn records_from_range(range: &Range<Data>) -> Result<Vec<Record>> {
     let rows: Vec<&[Data]> = range.rows().collect();
-    let header_idx = rows
-        .iter()
-        .position(|r| r.iter().any(|c| cell_text(c) == COL_APPROVAL) && r.iter().any(|c| cell_text(c) == COL_PAY_DATE))
-        .ok_or_else(|| anyhow!("사이트 엑셀에서 헤더 줄을 찾지 못했습니다"))?;
+    let header_idx = header_index(range).context("사이트 엑셀에서 헤더 줄을 찾지 못했습니다")?;
     let header: Vec<String> = rows[header_idx].iter().map(cell_text).collect();
     let col = |name: &str| -> Result<usize> {
         header.iter().position(|h| h == name).ok_or_else(|| anyhow!("사이트 엑셀에 '{name}' 열이 없습니다"))
@@ -101,14 +159,16 @@ pub fn records_from_range(range: &Range<Data>) -> Result<Vec<Record>> {
     let c_purchase = col("매입일자")?;
     let empty = Data::Empty;
     let mut out = Vec::new();
-    for row in &rows[header_idx + 1..] {
+    let first_row = range.start().map_or(0, |(r, _)| r as usize);
+    for (index, row) in rows.iter().enumerate().skip(header_idx + 1) {
+        let source_row = first_row + index + 1;
         let get = |i: usize| row.get(i).unwrap_or(&empty);
         if cell_text(get(c_appr)).is_empty() && cell_text(get(c_trade)).is_empty() {
             continue;
         }
-        let amount = cell_number(get(c_amt), COL_AMOUNT)?;
-        if cell_text(get(c_amt)).is_empty() || amount.fract() != 0.0 || amount.abs() >= (1u64 << 53) as f64 {
-            bail!("상세 엑셀의 매입금액을 원 단위로 확인할 수 없습니다");
+        let amount = required_number(get(c_amt), COL_AMOUNT, source_row)?;
+        if amount.fract() != 0.0 || amount.abs() >= (1u64 << 53) as f64 {
+            bail!("상세 엑셀 {source_row}행의 매입금액을 원 단위로 확인할 수 없습니다");
         }
         out.push(Record {
             purchase_date: cell_date(get(c_purchase), "매입일자")?,
@@ -118,8 +178,8 @@ pub fn records_from_range(range: &Range<Data>) -> Result<Vec<Record>> {
             card_no: cell_text(get(c_no)),
             card_type: cell_text(get(c_type)),
             sales_amount: amount,
-            fee: cell_number(get(c_fee), COL_FEE)?,
-            payout: cell_number(get(c_pay), COL_PAYOUT)?,
+            fee: required_number(get(c_fee), COL_FEE, source_row)?,
+            payout: required_number(get(c_pay), COL_PAYOUT, source_row)?,
             pay_date: cell_date(get(c_pdate), COL_PAY_DATE)?.to_string(),
         });
     }
@@ -323,6 +383,46 @@ mod tests {
                 assert!(records_from_range(&range).unwrap_err().to_string().contains(name));
             }
         }
+    }
+
+    #[test]
+    fn required_amounts_reject_blanks_and_non_numbers_by_source_row() {
+        for (col, name) in [(8, COL_AMOUNT), (13, COL_FEE), (15, COL_PAYOUT)] {
+            for value in [
+                Data::Empty,
+                Data::String(" ".into()),
+                Data::String("-".into()),
+                Data::String("x".into()),
+                Data::String("NaN".into()),
+            ] {
+                let mut grid = site_range();
+                grid.set_value((3, col), value);
+                let error = records_from_range(&grid).unwrap_err().to_string();
+                assert!(error.contains(name) && error.contains("4행"), "{error}");
+            }
+        }
+        for zero in [Data::Int(0), Data::String("0".into())] {
+            let mut grid = site_range();
+            grid.set_value((3, 13), zero.clone());
+            grid.set_value((3, 15), zero);
+            let rows = records_from_range(&grid).unwrap();
+            assert_eq!((rows[0].fee, rows[0].payout), (0.0, 0.0));
+            assert_eq!((rows[1].fee, rows[1].payout), (-140.0, -12060.0));
+        }
+    }
+
+    #[test]
+    fn detail_xls_accepts_guides_but_not_two_data_sheets() {
+        let one = parse_site_xls(include_bytes!("../tests/fixtures/synthetic-guides-and-detail.xls")).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!((one[0].sales_amount, one[0].fee, one[0].payout), (1000.0, 0.0, 1000.0));
+        assert!(parse_site_xls(include_bytes!("../tests/fixtures/synthetic-two-details.xls")).is_err());
+        assert!(
+            parse_site_xls(include_bytes!("../tests/fixtures/synthetic-malformed-extra.xls"))
+                .unwrap_err()
+                .to_string()
+                .contains(COL_PAYOUT)
+        );
     }
 
     #[test]

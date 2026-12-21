@@ -107,6 +107,18 @@ enum InputKind {
     Direct,
 }
 
+fn company_key(name: &str) -> String {
+    let compact: String = name.split_whitespace().collect();
+    for affix in ["주식회사", "(주)", "㈜", "（주）"] {
+        if let Some(core) = compact.strip_prefix(affix).or_else(|| compact.strip_suffix(affix))
+            && !core.is_empty()
+        {
+            return core.to_owned();
+        }
+    }
+    compact
+}
+
 /// 처리한 결과와 그때의 파일·업체·설정(재처리 필요 판정용)
 struct Processed {
     file: PathBuf,
@@ -176,7 +188,19 @@ impl Processed {
         if self.input_kind != InputKind::Manual || self.manual_checks_confirmed {
             return checks;
         }
-        // 2026-12-21 user decision: WEHAGO's manual export has no heading rows at all, so a missing period also needs consent.
+        let selected = company_key(&self.company);
+        for name in &self.query_header.companies {
+            if company_key(name) != selected {
+                checks.push(CheckRow {
+                    check: "업체명".into(),
+                    status: "확인 필요",
+                    expected: CheckValue::Text(self.company.clone()),
+                    actual: CheckValue::Text(name.clone()),
+                    difference: CheckValue::Empty,
+                    detail: format!("원장 머리말의 업체 [{name}]와 선택한 업체 [{}]가 다릅니다.", self.company),
+                });
+            }
+        }
         let unknown = if self.query_header.unreadable {
             Some(("조회기간을 읽지 못함", "머리말만으로는"))
         } else if self.query_header.range.is_none() {
@@ -1023,6 +1047,7 @@ mod tests {
         let mut book = rust_xlsxwriter::Workbook::new();
         let note = book.add_worksheet();
         note.write_string(0, 0, "조회기간: 1999.01.01 ~ 1999.02.01").unwrap();
+        note.write_string(1, 0, "회사명: B").unwrap();
         let ws = book.add_worksheet();
         let header_row = heading.lines().count() as u32;
         for (row, line) in heading.lines().enumerate() {
@@ -1115,6 +1140,74 @@ mod tests {
             synthetic_ledger(&input, heading, &dates);
             let mut p = Processed::load(input.clone(), settings.clone(), InputKind::Manual).unwrap();
             assert!(p.confirm_manual_checks(|_| panic!("금액 0이지만 매월 거래가 있음")).unwrap());
+            p.export_to(&dest).unwrap();
+        }
+    }
+
+    #[test]
+    fn manual_company_mismatch_shares_one_confirmation_with_period_and_records_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("입력.xlsx");
+        let dest = dir.path().join("출력.xlsx");
+        let dates = ["2026-04-02", "2026-05-03", "2026-06-04"];
+        synthetic_ledger(&input, "회사명：\tB", &dates);
+        let settings = CompanySettings::basic("A", "기본").unwrap();
+        let mut p = Processed::load(input.clone(), settings.clone(), InputKind::Manual).unwrap();
+        std::fs::write(&dest, b"previous").unwrap();
+        assert!(
+            !p.confirm_manual_checks(|msg| {
+                assert!(
+                    msg.contains("업체") && msg.contains("A") && msg.contains("B") && msg.contains("조회기간이 없음")
+                );
+                false
+            })
+            .unwrap()
+        );
+        assert!(p.export_to(&dest).is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"previous");
+        assert!(p.confirm_manual_checks(|_| true).unwrap());
+        assert!(p.confirm_manual_checks(|_| panic!("같은 원장·업체·기간에서 두 번 확인")).unwrap());
+        p.export_to(&dest).unwrap();
+        let grids = vat::parse::read_grids(&dest).unwrap();
+        let checks = grids.iter().find(|sheet| sheet.name == "검산").unwrap();
+        let v = |s: &str| vat::parse::Value::Str(s.into());
+        assert!(checks.rows.iter().any(|row| ["업체명", "확인함", "A", "B"].iter().all(|s| row.contains(&v(s)))));
+        let period = p.result.period.unwrap();
+        p.select_period(vat::Period { kind: "확정6", ..period }).unwrap();
+        assert!(p.export_to(&dest).unwrap_err().contains("업체"));
+        let mut direct = Processed::load(input, settings, InputKind::Direct).unwrap();
+        assert!(direct.confirm_manual_checks(|_| panic!("직접 받기에는 수동 확인이 필요 없음")).unwrap());
+    }
+
+    #[test]
+    fn manual_company_only_compares_labeled_data_headers_and_legal_name_variants() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("B.xlsx");
+        let dest = dir.path().join("출력.xlsx");
+        let dates = ["2026-04-02", "2026-05-03", "2026-06-04"];
+        let settings = CompanySettings::basic("(주)A B", "기본").unwrap();
+        for (label, needs_company) in [
+            ("", false),
+            ("거래처명: B", false),
+            ("거래처 회사명: B", false),
+            ("사업장명: 주식회사 AB", false),
+            ("상호명\tAB㈜", false),
+            ("매입매출장 | 회사명: AB(주)", false),
+            ("회사명: A-B", true),
+            ("회사명: AB;C", true),
+            ("회사명: AB 지점", true),
+            ("회사명: AB\n상호: B", true),
+            ("회사명: AB 상호: B", true),
+            ("조회기간: 2026.04.01 ~ 2026.06.30 회사명: B", true),
+        ] {
+            synthetic_ledger(&input, &format!("{label}\n조회기간: 2026.04.01 ~ 2026.06.30"), &dates);
+            let mut p = Processed::load(input.clone(), settings.clone(), InputKind::Manual).unwrap();
+            if needs_company {
+                assert!(p.export_to(&dest).unwrap_err().contains("업체"), "{label}");
+                assert!(p.confirm_manual_checks(|s| s.contains("업체")).unwrap());
+            } else {
+                assert!(p.confirm_manual_checks(|m| panic!("{label}: {m}")).unwrap());
+            }
             p.export_to(&dest).unwrap();
         }
     }

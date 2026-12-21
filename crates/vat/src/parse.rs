@@ -426,6 +426,42 @@ pub type QueryRange = (NaiveDate, NaiveDate);
 pub struct QueryHeader {
     pub range: Option<QueryRange>,
     pub unreadable: bool,
+    pub companies: Vec<String>,
+}
+
+fn collect_header_companies(parts: &[String], companies: &mut Vec<String>) {
+    static OWNER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?:^\s*|[|;·]\s*|\s+)(?:회사명|사업장명|업체명|상호\s*\(법인명\)|상호명?|법인명)(?:\s*[:：]\s*|\s+|$)",
+        )
+        .unwrap()
+    });
+    static NEXT_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?:^|[\s|;·]+)(?:회사명|사업장명|업체명|상호명?|법인명|조회\s*기간|기간|사업자등록번호|대표자)\s*[:：]",
+        )
+        .unwrap()
+    });
+    for (i, part) in parts.iter().enumerate() {
+        for line in part.lines() {
+            for label in OWNER.find_iter(line) {
+                let prefix = line[..label.start()].trim();
+                if !prefix.is_empty()
+                    && !label.as_str().starts_with(['|', ';', '·'])
+                    && !prefix.contains([':', '：'])
+                    && prefix != "매입매출장"
+                {
+                    continue;
+                }
+                let inline = line[label.end()..].trim();
+                let value = if inline.is_empty() { parts.get(i + 1).map_or("", String::as_str) } else { inline };
+                let name = NEXT_FIELD.find(value).map_or(value, |field| &value[..field.start()]).trim();
+                if !name.is_empty() && !companies.iter().any(|n| n == name) {
+                    companies.push(name.to_owned());
+                }
+            }
+        }
+    }
 }
 
 fn query_header(rows: &[Vec<Value>]) -> Result<QueryHeader, String> {
@@ -452,6 +488,7 @@ fn query_header(rows: &[Vec<Value>]) -> Result<QueryHeader, String> {
                 _ => clean_text(v),
             })
             .collect();
+        collect_header_companies(&parts, &mut header.companies);
         for (i, part) in parts.iter().enumerate() {
             for label in LABEL.find_iter(part) {
                 let tail = [&part[label.end()..], &parts[i + 1..].join(" ")].join(" ");

@@ -11,6 +11,7 @@ use chrono::NaiveDate;
 use encoding_rs::{EUC_KR, UTF_16BE, UTF_16LE};
 use rust_xlsxwriter::{Color, Format, Workbook, Worksheet};
 use scraper::{Html, Selector};
+use sha2::{Digest, Sha256};
 
 use crate::state::{Job, Period, Status, output_path};
 
@@ -67,8 +68,7 @@ fn read_text(bytes: &[u8]) -> Result<String> {
         .into_owned())
 }
 
-fn read_rows(path: &Path) -> Result<Vec<Vec<Data>>> {
-    let bytes = fs::read(path)?;
+fn read_rows(bytes: &[u8]) -> Result<Vec<Vec<Data>>> {
     if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
         let mut book = open_workbook_auto_from_rs(Cursor::new(bytes))?;
         let mut found = None;
@@ -87,7 +87,7 @@ fn read_rows(path: &Path) -> Result<Vec<Vec<Data>>> {
         return found.map(|(_, rows)| rows).context("엑셀 파일에서 결제내역 표를 찾지 못했습니다.");
     }
 
-    let text = read_text(&bytes)?;
+    let text = read_text(bytes)?;
     if text.trim_start().starts_with('<') {
         let page = Html::parse_document(&text);
         let table = Selector::parse("table").expect("static selector");
@@ -135,8 +135,8 @@ fn read_rows(path: &Path) -> Result<Vec<Vec<Data>>> {
     bail!("다운로드 파일에서 결제내역 열을 찾지 못했습니다.")
 }
 
-fn read(path: &Path, period: Option<Period>) -> Result<Table> {
-    let mut rows = read_rows(path)?;
+fn read_bytes(bytes: &[u8], period: Option<Period>) -> Result<Table> {
+    let mut rows = read_rows(bytes)?;
     let header_row = recognizable(&rows).context("결제내역 열을 확인할 수 없습니다.")?;
     if let Some(period) = period {
         for cell in rows[..header_row].iter().flatten().map(label) {
@@ -180,10 +180,28 @@ fn read(path: &Path, period: Option<Period>) -> Result<Table> {
         .collect();
     ensure!(!rows.is_empty(), "다운로드 파일에 결제내역 행이 없습니다. 조회 결과를 확인해 주세요.");
     let date_col = date_column(&headers).context("거래일 열을 찾지 못했습니다.")?;
+    let amount_col = ["결제(취소)금액", "결제금액", "거래금액", "승인금액", "금액"]
+        .iter()
+        .find_map(|alias| headers.iter().position(|h| key(h) == *alias))
+        .context("필수 결제금액 열을 찾지 못했습니다.")?;
+    let status_col = headers.iter().position(|h| matches!(key(h).as_str(), "결제상태" | "거래상태"));
     for row in &mut rows {
         if let Some(period) = period {
             let date = row.get(date_col).and_then(transaction_date).context("거래일을 읽을 수 없습니다.")?;
             ensure!((period.from..=period.to).contains(&date), "요청한 기간 밖의 거래가 들어 있습니다.");
+        }
+        let excluded = status_col.and_then(|i| row.get(i)).is_some_and(|cell| key(&label(cell)) == "환불");
+        if !excluded {
+            let cell = row.get_mut(amount_col).context("필수 결제금액 칸이 없습니다.")?;
+            match cell {
+                Data::Int(_) => {}
+                Data::Float(number) if number.is_finite() => {}
+                Data::String(text) => {
+                    let number = parse_money(text).context("필수 결제금액이 비어 있거나 숫자가 아닙니다.")?;
+                    *cell = Data::Float(number);
+                }
+                _ => bail!("필수 결제금액이 비어 있거나 숫자가 아닙니다."),
+            }
         }
         for (i, value) in row.iter_mut().enumerate() {
             let header = key(&headers[i]);
@@ -199,8 +217,33 @@ fn read(path: &Path, period: Option<Period>) -> Result<Table> {
     Ok(Table { headers, rows })
 }
 
-pub fn validate_period(path: &Path, period: Period) -> Result<()> {
-    read(path, Some(period)).map(|_| ())
+fn parse_money(text: &str) -> Option<f64> {
+    let text = text.trim();
+    if text.contains(',') {
+        let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+        let whole = unsigned.split('.').next()?;
+        let mut groups = whole.split(',');
+        let first = groups.next()?;
+        if !(1..=3).contains(&first.len())
+            || !first.bytes().all(|b| b.is_ascii_digit())
+            || !groups.all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
+            || unsigned.split_once('.').is_some_and(|(_, fraction)| !fraction.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+    }
+    text.replace(',', "").parse::<f64>().ok().filter(|value| value.is_finite())
+}
+
+pub fn validate_period(path: &Path, period: Period) -> Result<[u8; 32]> {
+    let bytes = fs::read(path)?;
+    read_bytes(&bytes, Some(period))?;
+    Ok(Sha256::digest(&bytes).into())
+}
+
+#[cfg(test)]
+fn read(path: &Path, period: Option<Period>) -> Result<Table> {
+    read_bytes(&fs::read(path)?, period)
 }
 
 fn write_cell(sheet: &mut Worksheet, row: u32, col: u16, cell: &Data, date: &Format) -> Result<()> {
@@ -225,6 +268,17 @@ fn write_cell(sheet: &mut Worksheet, row: u32, col: u16, cell: &Data, date: &For
     Ok(())
 }
 
+#[derive(Debug)]
+pub struct SourceChanged(pub usize);
+
+impl std::fmt::Display for SourceChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}번째 구간 원본이 바뀌었거나 읽을 수 없습니다. 해당 구간을 다시 받으세요.", self.0 + 1)
+    }
+}
+
+impl std::error::Error for SourceChanged {}
+
 pub fn merge(job: &Job) -> Result<PathBuf> {
     ensure!(job.segments.iter().all(|segment| segment.status.done()), "처리되지 않은 조회 구간이 있습니다.");
     let mut headers = vec!["상호".to_string()];
@@ -232,7 +286,12 @@ pub fn merge(job: &Job) -> Result<PathBuf> {
     let mut excluded_refunds = vec![0; job.segments.len()];
     for (index, segment) in job.segments.iter().enumerate() {
         if let Status::File(path) = &segment.status {
-            let table = read(path, Some(segment.period)).with_context(|| {
+            let bytes = fs::read(path).context(SourceChanged(index))?;
+            let receipt = segment.source_digest.context(SourceChanged(index))?;
+            if <[u8; 32]>::from(Sha256::digest(&bytes)) != receipt {
+                return Err(SourceChanged(index).into());
+            }
+            let table = read_bytes(&bytes, Some(segment.period)).with_context(|| {
                 format!("{} {} ~ {} 원본 파일 확인 실패", segment.shop_name, segment.period.from, segment.period.to)
             })?;
             let mapping: Vec<_> = table
@@ -321,6 +380,12 @@ mod tests {
     use crate::state::{Period, Shop};
     use uuid::Uuid;
 
+    fn witness(job: &mut Job, index: usize, path: &Path) -> Result<()> {
+        job.segments[index].source_digest = Some(Sha256::digest(fs::read(path)?).into());
+        job.segments[index].status = Status::File(path.to_owned());
+        Ok(())
+    }
+
     #[test]
     fn merges_both_shops_by_header_and_keeps_transaction_types() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -337,10 +402,10 @@ mod tests {
         sheet.write_string(1, 1, "000001")?;
         sheet.write_string(1, 2, "2026-03-01")?;
         book.save(&xlsx)?;
-        job.segments[0].status = Status::File(xlsx);
+        witness(&mut job, 0, &xlsx)?;
         job.segments[1].status = Status::Empty;
         job.segments[2].status = Status::Empty;
-        job.segments[3].status = Status::File(csv);
+        witness(&mut job, 3, &csv)?;
         let result = merge(&job)?;
         let mut book = calamine::open_workbook_auto(result)?;
         let result = book.worksheet_range("결제내역")?;
@@ -367,7 +432,7 @@ mod tests {
             &csv,
             "거래일시,결제상태,결제(취소)금액\n2026-01-05 10:00:00,결제완료,5000\n2026-02-07 11:00:00,환불,3000\n",
         )?;
-        job.segments[0].status = Status::File(csv);
+        witness(&mut job, 0, &csv)?;
         let result = merge(&job)?;
         let mut book = calamine::open_workbook_auto(result)?;
         let result = book.worksheet_range("결제내역")?;
@@ -375,6 +440,50 @@ mod tests {
         assert_eq!(result[(1, 2)], Data::String("결제완료".into()));
         assert_eq!(result[(1, 3)], Data::Float(5000.0));
         assert_eq!(book.worksheet_range("조회 범위")?[(1, 4)], Data::String("환불 1건 제외".into()));
+        Ok(())
+    }
+
+    #[test]
+    fn required_payment_amount_is_numeric_or_export_is_refused() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let period = Period::from_months("2026-01", "2026-01")?;
+        let shop = Shop { id: Uuid::nil(), name: String::new(), secret: None };
+        let mut job = Job::new(period, dir.path().into(), &[shop])?;
+        let path = dir.path().join("segment.csv");
+        let header = "거래일,수수료,결제(취소)금액";
+        fs::write(&path, format!("{header}\n2026-01-02,,0\n2026-01-03,,-100\n"))?;
+        witness(&mut job, 0, &path)?;
+        let output = merge(&job)?;
+        let old = fs::read(&output)?;
+        let rows = calamine::open_workbook_auto(&output)?.worksheet_range("결제내역")?;
+        assert_eq!(rows[(1, 3)], Data::Float(0.0));
+        assert_eq!(rows[(2, 3)], Data::Float(-100.0));
+        for body in ["2026-01-02,,", "2026-01-02,", "2026-01-02,,-", "2026-01-02,,?", "2026-01-02,,NaN"] {
+            fs::write(&path, format!("{header}\n{body}\n"))?;
+            assert!(validate_period(&path, period).is_err(), "{body}");
+            witness(&mut job, 0, &path)?;
+            assert!(merge(&job).is_err());
+            assert_eq!(fs::read(&output)?, old);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn replaced_segment_with_same_period_cannot_overwrite_output() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let period = Period::from_months("2026-01", "2026-01")?;
+        let shop = Shop { id: Uuid::nil(), name: String::new(), secret: None };
+        let mut job = Job::new(period, dir.path().into(), &[shop])?;
+        let path = dir.path().join("segment.csv");
+        fs::write(&path, "거래일,결제금액\n2026-01-02,10\n")?;
+        job.segments[0].source_digest = Some(validate_period(&path, period)?);
+        job.segments[0].status = Status::File(path.clone());
+        let output = merge(&job)?;
+        let old = fs::read(&output)?;
+        fs::write(&path, "거래일,결제금액\n2026-01-02,20\n")?;
+        let err = merge(&job).expect_err("교체된 구간은 저장하지 않아야 합니다");
+        assert_eq!(err.downcast_ref::<SourceChanged>().map(|failure| failure.0), Some(0));
+        assert_eq!(fs::read(&output)?, old);
         Ok(())
     }
 
@@ -424,7 +533,7 @@ mod tests {
             sheet.write_string(1, 0, "2026-01-03")?;
             sheet.write_number(1, 1, amount)?;
             wb.save(&path)?;
-            job.segments[0].status = Status::File(path.clone());
+            witness(&mut job, 0, &path)?;
             if name == "매출A" {
                 assert!(merge(&job).is_ok());
             } else {
@@ -444,7 +553,6 @@ mod tests {
         let shop = Shop { id: Uuid::new_v4(), name: "가상".into(), secret: None };
         let mut job = Job::new(period, dir.path().into(), &[shop])?;
         let source = dir.path().join("sample.xls");
-        job.segments[0].status = Status::File(source.clone());
         let table = |amount| {
             format!(
                 "<table><tr><th>거래일</th><th>결제금액</th></tr><tr><td>2026-01-03</td><td>{amount}</td></tr></table>"
@@ -452,6 +560,7 @@ mod tests {
         };
         let guide = "<table><tr><td>안내</td></tr></table>";
         fs::write(&source, format!("<html>{guide}<table><tr><td>{}</td></tr></table></html>", table(1000)))?;
+        witness(&mut job, 0, &source)?;
         let output = merge(&job)?;
         let saved = fs::read(&output)?;
         let mut book = calamine::open_workbook_auto(&output)?;
@@ -460,6 +569,7 @@ mod tests {
         assert_eq!(rows[(1, 2)], Data::Float(1000.0));
         fs::write(&source, format!("<html>{guide}{}{}</html>", table(1000), table(2000)))?;
         assert!(validate_period(&source, period).is_err());
+        witness(&mut job, 0, &source)?;
         assert!(merge(&job).is_err());
         assert_eq!(fs::read(output)?, saved);
         Ok(())
@@ -506,7 +616,7 @@ mod tests {
         assert!(validate_period(source, Period { to: "2026-12-08".parse()?, ..period }).is_err());
         let shop = Shop { id: Uuid::new_v4(), name: "검증용 상호".into(), secret: None };
         let mut job = Job::new(period, dir.path().into(), &[shop])?;
-        job.segments[0].status = Status::File(source.to_owned());
+        witness(&mut job, 0, source)?;
         let combined = merge(&job)?;
         let mut book = calamine::open_workbook_auto(combined)?;
         let result = book.worksheet_range("결제내역")?;

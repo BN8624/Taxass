@@ -81,7 +81,7 @@
 | 부가세-C1-01 | 받는 중 앱에서 업체 변경 | 완료 결과 적용 안 함 | 같음 | 창 | `completed_download_uses_only_the_approved_company_settings`(앱 선택 변경만), `no_local_company_means_no_direct_download` |
 | 부가세-C1-02 | 위하고 상호와 Taxass 업체 이름 다름 | 받기 전 사용자 확인 | 같음 | 창 | 시험 없음 |
 | 부가세-C1-03 | 인사 메인화면, 주소와 제목의 기수 다름 | 막힘 | 같음 | 로그 | ext `부가세: 연도만 표시하는 인사 탭`, ext `거래처원장·부가세: 주소의 기수와 제목의 기수가` |
-| 부가세-C1-04 | 수동 파일 머리말의 회사명이 선택 업체와 다름 | 대조 안 함, 선택 업체로 처리 | 사용자 확인(상호 표기 차이가 있어 막지 않음) | 창 | 시험 없음 |
+| 부가세-C1-04 | 수동 파일 머리말의 회사명이 선택 업체와 다름 | 수동 자료 머리말의 명시적 업체명 불일치는 기간과 함께 한 번 확인. 공백·법인 표기 차이와 업체명 없음은 추가 확인 없음 | 같음 | 창·파일 | `manual_company_mismatch_shares_one_confirmation_with_period_and_records_it`, `manual_company_only_compares_labeled_data_headers_and_legal_name_variants` |
 | 부가세-C2-01 | 서버 실패 | 막힘, 파일 없음 | 같음 | 로그 | ext `부가세 매입매출장을 받다 서버가 막히면` |
 | 부가세-C4-01 | 수동 조회기간이 과세기간보다 짧음, 서로 다른 기간 둘, 시작이 끝보다 늦음 | 막힘. 같은 기간 반복은 통과 | 같음 | 창 | `manual_period_compares_full_days_and_only_the_transaction_sheet_heading` |
 | 부가세-C4-02 | 기간 이름표는 있으나 날짜를 못 읽음, 머리말 없음 | 사용자 확인(출처·기간마다 한 번, 검산 시트에 기록) | 같음 | 창·파일 | `unreadable_manual_heading_requires_one_confirmation_for_the_same_source_and_period`, `manual_ledger_without_a_period_heading_asks_once_before_saving` |
@@ -140,11 +140,11 @@
 | 카드-C4-04 | 일별 요약과 상세의 순액·매입일 다름 | 막힘 | 같음 | 로그 | `monthly_total_does_not_hide_wrong_purchase_days_or_daily_amounts`. 시험 없음: 순액은 같고 건수만 다름 |
 | 카드-C6-01 | 상세 열 없음 | 막힘 | 같음 | 로그 | `missing_column_is_an_error` |
 | 카드-C6-02 | HTML 서식이 섞인 요약 표 | 날 안 빠뜨림 | 같음 | 로그 | `handles_html_formatting_without_silently_dropping_days`. 시험 없음: 읽은 날짜 값 |
-| 카드-C6-03 | 수수료·지급금액 빈칸 또는 `-` | 0으로 저장 | 막힘(빈칸과 0 구분, 실제 표기 `미확인`) | 파일 | 시험 없음 |
+| 카드-C6-03 | 수수료·지급금액 빈칸 또는 `-` | 필수 금액이 비거나 숫자가 아니면 행·열을 알리고 차단, 기존 출력 보존. 0·음수는 통과 | 같음 | 로그·파일 | `required_amounts_reject_blanks_and_non_numbers_by_source_row`, `invalid_detail_amount_preserves_previous_monthly_export` |
 | 카드-C7-01 | 날짜형·글자 날짜, 지급예정일 빈칸·`-` | 같은 날짜 / 그 달 막힘 | 같음 | 파일 | `biff_date_cells_and_site_text_round_trip_to_final_xlsx`, `invalid_or_missing_dates_stop_transaction_import` |
 | 카드-C7-02 | 승인번호가 숫자 칸, 앞자리 0 | 앞 0 빠짐 | 원래 글자 그대로 | 파일 | 시험 없음 |
 | 카드-C7-03 | 보류 행의 지급예정일 | `미확인`(HANDOFF 6) | 미정 | 파일 | 시험 없음 |
-| 카드-C8-01 | 상세 엑셀에 자료 시트 둘 | 첫 시트만 읽음 | 막힘. 자료+안내 탭은 통과 | 로그 | 시험 없음 |
+| 카드-C8-01 | 상세 엑셀에 자료 시트 둘 | 자료 표 둘은 차단. 자료와 안내는 순서와 무관하게 통과 | 같음 | 로그 | `detail_xls_accepts_guides_but_not_two_data_sheets` |
 
 ## 제로페이 — `crates/zeropay`, `zeropay_tab`
 
@@ -161,10 +161,10 @@
 | 제로-C4-02 | 끊긴 작업 재개 | 끝난 구간 건너뜀 | 같음 | 파일 | `saved_job_resumes_only_unfinished_periods`(상태 복원만). 시험 없음: 재개 뒤 합친 결과 |
 | 제로-C4-03 | 파일 조회기간·거래일이 요청 기간 밖 | 막힘 | 같음 | 로그 | `reads_portal_xls_and_rejects_the_wrong_export_period`, `checks_approval_and_use_dates`, `separates_export_columns_and_checks_transaction_dates` |
 | 제로-C4-04 | 거르고 나니 거래 행 없음 | 막힘 | 같음 | 로그 | `rejects_missing_transactions_after_filtering`(유효 행이 전혀 없을 때만). 시험 없음: 일부 행만 빠짐 |
-| 제로-C6-01 | 금액 칸이 숫자로 안 읽힘 | 글자로 저장 | 막힘 | 파일 | 시험 없음 |
+| 제로-C6-01 | 금액 칸이 숫자로 안 읽힘 | 필수 결제금액이 없거나 숫자가 아니면 차단. 0·음수는 통과 | 같음 | 로그·파일 | `required_payment_amount_is_numeric_or_export_is_refused` |
 | 제로-C7-01 | 거래일 칸이 날짜형 | 같은 날짜 | 같음 | 파일 | 시험 없음 |
 | 제로-C8-01 | 결제내역 시트 둘, HTML 결제 표 둘 | 막힘, 이전 결과 보존 | 같음 | 로그 | `merge_does_not_lose_or_double_count_a_second_transaction_sheet`, `html_merge_requires_one_transaction_table_and_preserves_previous_output` |
-| 제로-C9-01 | 받은 구간 파일을 같은 기간의 다른 파일로 교체 | 합칠 때 다시 읽어 교체본을 합침 | 막힘 | 로그 | 시험 없음 |
+| 제로-C9-01 | 받은 구간 파일을 같은 기간의 다른 파일로 교체 | 받은 파일과 다르면 합치지 않음. 지문 없는 옛 파일 구간만 다시 받음 | 같음 | 로그·파일 | `replaced_segment_with_same_period_cannot_overwrite_output`, `legacy_resume_requeues_only_files_without_receipts` |
 | 제로-C10-01 | 결제상태 `환불` 행 | 빼고 조회 범위 시트에 건수 | 같음 | 파일 | `leaves_refund_rows_out_of_the_merged_sheet` |
 | 제로-C10-02 | 부분환불 행 | `환불`과 글자가 다르면 남김 | 미정(실제 표기와 회계 처리 `미확인`) | 파일 | 시험 없음 |
 
@@ -180,8 +180,8 @@
 | 건별-04 | 배분 목표 0, 배분할 자료 없음 | '데이터 없음'으로 끝 | 같음 | 로그 | `empty_and_zero_return_early`. 시험 없음: 원천 금액이 0인 행 |
 | 건별-05 | 상한·하한 충돌 | 막힘 | 같음 | 창 | `conflicting_limits_are_rejected` |
 | 건별-06 | 여러 연도 섞임, 날짜 못 읽는 행 | 최빈 연도만 남기고 제외 건수·제외율을 로그에 | 같음 | 로그 | `matches_original_end_to_end`(로그까지 비교), `mode_year_boundaries`. 시험 없음: 최빈 연도가 동률 |
-| 건별-07 | 자료 시트 둘 | 첫 시트만 읽음 | 막힘. 자료+안내 탭은 통과 | 창 | 시험 없음 |
-| 건별-08 | 저장 창이 열린 사이 원본 교체 | 저장 경로가 원본과 같은지만 봄 | 막힘 | 창 | 시험 없음 |
+| 건별-07 | 자료 시트 둘 | 자료 표 둘은 차단. 자료와 안내는 순서와 무관하게 통과 | 같음 | 창 | `only_one_data_sheet_is_used_regardless_of_guide_position` |
+| 건별-08 | 저장 창이 열린 사이 원본 교체 | 저장 선택 후 원본이 바뀌면 기존 출력 보존·저장 차단 | 같음 | 창 | `replacing_source_while_save_dialog_is_open_preserves_existing_target` |
 
 ## 확장 공통 — `crates/payroll/extension`, `payroll_link`
 
@@ -198,7 +198,6 @@
 
 ## 고칠 것 (현재 ≠ 목표)
 
-- 막아야 함: 카드-C1-02, 카드-C6-03, 카드-C8-01, 제로-C1-02, 제로-C6-01, 제로-C9-01, 건별-07, 건별-08
-- 확인을 받아야 함: 부가세-C1-04
+- 막아야 함: 카드-C1-02, 제로-C1-02
 - 값을 바꿔야 함: 카드-C7-02
 - 목표 미정: 부가세-C6-04, 원장-C5-03, 카드-C7-03, 제로-C10-02

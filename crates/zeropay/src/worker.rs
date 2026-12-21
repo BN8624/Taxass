@@ -28,7 +28,7 @@ pub enum Event {
     SecureLogin(Uuid),
     Credentials(Uuid, Login),
     Downloaded(Uuid, Option<PathBuf>, bool),
-    Checked(Uuid, PathBuf, Result<()>),
+    Checked(Uuid, PathBuf, Result<[u8; 32]>),
     Merged(Uuid, Result<PathBuf>),
     Exit,
 }
@@ -228,7 +228,7 @@ impl App {
             }
             Event::Checked(key, path, result) if self.portal.as_ref().is_some_and(|portal| portal.key == key) => {
                 match result {
-                    Ok(()) => self.complete_segment(event_loop, Status::File(path)),
+                    Ok(digest) => self.record_segment(event_loop, Status::File(path), Some(digest)),
                     Err(error) => {
                         self.complete_segment(event_loop, Status::Review(format!("다운로드 파일 확인 실패. {error:#}")))
                     }
@@ -236,6 +236,15 @@ impl App {
             }
             Event::Merged(id, result) if self.state.job.as_ref().is_some_and(|job| job.id == id) => {
                 self.merging = false;
+                if let Err(error) = &result
+                    && let Some(report::SourceChanged(index)) = error.downcast_ref()
+                {
+                    let mut state = self.state.clone();
+                    let segment = &mut state.job.as_mut().unwrap().segments[*index];
+                    segment.status = Status::Review(error.to_string());
+                    segment.source_digest = None;
+                    self.save(state)?;
+                }
                 let path = result?;
                 let mut state = self.state.clone();
                 state.job.as_mut().unwrap().output = Some(path);
@@ -582,10 +591,21 @@ impl App {
     }
 
     fn complete_segment(&mut self, event_loop: &EventLoopWindowTarget<Event>, status: Status) -> Result<()> {
+        self.record_segment(event_loop, status, None)
+    }
+
+    fn record_segment(
+        &mut self,
+        event_loop: &EventLoopWindowTarget<Event>,
+        status: Status,
+        digest: Option<[u8; 32]>,
+    ) -> Result<()> {
         let index = self.portal_index().context("활성 조회 구간이 없습니다.")?;
         let mut state = self.state.clone();
         let done = status.done();
-        state.job.as_mut().unwrap().segments[index].status = status;
+        let segment = &mut state.job.as_mut().unwrap().segments[index];
+        segment.status = status;
+        segment.source_digest = digest;
         self.save(state)?;
         let manual = self.portal.as_ref().is_some_and(|p| matches!(p.mode, Mode::Manual { .. }));
         if manual || !done {

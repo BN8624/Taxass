@@ -245,3 +245,39 @@ fn cancel_is_reported() {
     assert_eq!(result.outcome, Err(Failure::Cancelled));
     assert_eq!(result.logs.last().map(String::as_str), Some("🛑 중단됨."));
 }
+
+#[test]
+fn only_one_data_sheet_is_used_regardless_of_guide_position() {
+    use cpc::Period;
+    use rust_xlsxwriter::Workbook;
+    let path = std::env::temp_dir().join(format!("cpc-sheets-{}.xlsx", std::process::id()));
+    let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(fixtures().join("cases.json")).unwrap()).unwrap();
+    let mut req = request(&cases[0]);
+    req.taxable = false;
+    req.periods = vec![Period { start_month: 1, end_month: 1, amount: 10_000 }];
+    for tabs in [&["거래1", "거래2"][..], &["안내", "거래1"], &["거래1", "안내"]] {
+        let mut book = Workbook::new();
+        for tab in tabs {
+            let ws = book.add_worksheet();
+            ws.set_name(*tab).unwrap();
+            if *tab == "안내" {
+                ws.write_string(0, 0, "파일 안내").unwrap();
+                ws.write_row(1, 0, ["예시 날짜", "예시 금액"]).unwrap();
+            } else {
+                ws.write_row(0, 0, ["거래일자", "결제금액"]).unwrap();
+                ws.write_string(1, 0, if *tab == "거래1" { "2024-01-07" } else { "2024-01-13" }).unwrap();
+                ws.write_number(1, 1, 10000).unwrap();
+            }
+        }
+        book.save(&path).unwrap();
+        let result = cpc::run_file(&req, &path, &|| false);
+        if tabs.contains(&"거래2") {
+            assert!(matches!(result.outcome, Err(Failure::Error(ref m)) if m.contains("거래1") && m.contains("거래2")));
+        } else {
+            let out = result.outcome.unwrap();
+            assert_eq!((out.count, out.sum), (1, 10_000));
+            assert_eq!((&out.rows[0][2], &out.rows[0][11]), (&OutCell::Int(7), &OutCell::Int(10_000)));
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}

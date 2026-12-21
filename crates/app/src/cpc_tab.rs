@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
-use cpc::{Failure, Output, Request, RunResult, TermInput};
+use cpc::{Failure, PreparedOutput, Request, RunResult, TermInput};
 use eframe::egui::{self, Color32, RichText};
 
 use crate::cpc_presets::{Preset, PresetStore};
@@ -58,8 +58,7 @@ impl TermFields {
 
 struct Job {
     cancel: Arc<AtomicBool>,
-    rx: Receiver<RunResult>,
-    source: PathBuf,
+    rx: Receiver<RunResult<PreparedOutput>>,
 }
 
 struct LogLine {
@@ -85,7 +84,7 @@ pub struct CpcTab {
     logs: Vec<LogLine>,
     job: Option<Job>,
     /// 기간별 결과를 로그에 보여 준 뒤 저장 창을 띄울 결과(남은 화면 그리기 횟수)
-    pending_save: Option<(PathBuf, Output, u8)>,
+    pending_save: Option<(PreparedOutput, u8)>,
     /// 업체별 기본값: 업체 목록은 부가세 집계의 업체 설정과 같다. 비어 있으면 업체를 고르지 않은 것.
     presets: PresetStore,
     companies: Vec<String>,
@@ -150,6 +149,18 @@ fn is_excel(path: &Path) -> bool {
 
 fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn save_after_choosing(prepared: &PreparedOutput, choose: impl FnOnce() -> Option<PathBuf>) -> Result<bool, String> {
+    let Some(mut target) = choose() else { return Ok(false) };
+    if target.extension().is_none() {
+        target.set_extension("xlsx");
+    }
+    if crate::paths::same_file(&target, prepared.source()) {
+        return Err("원본 엑셀과 다른 이름으로 저장하세요. 다시 실행하면 같은 결과가 나옵니다.".into());
+    }
+    prepared.write_if_current(&target)?;
+    Ok(true)
 }
 
 fn section(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
@@ -299,24 +310,24 @@ impl CpcTab {
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         let flag = cancel.clone();
-        let path = source.clone();
+        let path = source;
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = cpc::run_file(&req, &path, &|| flag.load(Ordering::Relaxed));
+            let result = cpc::prepare_file(&req, &path, &|| flag.load(Ordering::Relaxed));
             let _ = tx.send(result);
             ctx.request_repaint();
         });
-        self.job = Some(Job { cancel, rx, source });
+        self.job = Some(Job { cancel, rx });
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
         // 저장 창은 화면을 멈추므로, 기간별 결과가 로그에 그려진 다음에 띄운다.
-        if let Some((source, out, frames)) = self.pending_save.take() {
+        if let Some((out, frames)) = self.pending_save.take() {
             if frames > 0 {
-                self.pending_save = Some((source, out, frames - 1));
+                self.pending_save = Some((out, frames - 1));
                 ctx.request_repaint();
             } else {
-                self.save(&source, &out);
+                self.save(&out);
             }
             return;
         }
@@ -330,7 +341,6 @@ impl CpcTab {
                 self.log("❌ 오류: 처리 중 예기치 않게 멈췄습니다.");
             }
             Ok(result) => {
-                let source = job.source.clone();
                 self.job = None;
                 for line in result.logs {
                     self.log(line);
@@ -338,10 +348,10 @@ impl CpcTab {
                 match result.outcome {
                     Ok(out) => {
                         self.log("📊 기간별 결과");
-                        for p in &out.periods {
+                        for p in &out.output.periods {
                             self.log(format!("   {}", p.describe()));
                         }
-                        self.pending_save = Some((source, out, 2));
+                        self.pending_save = Some((out, 2));
                         ctx.request_repaint();
                     }
                     Err(Failure::Cancelled) => {}
@@ -353,29 +363,20 @@ impl CpcTab {
         }
     }
 
-    fn save(&mut self, source: &Path, out: &Output) {
+    fn save(&mut self, prepared: &PreparedOutput) {
+        let out = &prepared.output;
         let mut dialog = rfd::FileDialog::new()
             .set_title("결과 엑셀 저장")
             .set_file_name(&out.file_name)
             .add_filter("엑셀 통합 문서", &["xlsx"]);
-        if let Some(dir) = source.parent() {
+        if let Some(dir) = prepared.source().parent() {
             dialog = dialog.set_directory(dir);
         }
-        let Some(mut target) = dialog.save_file() else {
-            self.log("저장을 취소했습니다. 다시 실행하면 같은 결과가 나옵니다.");
-            return;
-        };
-        if target.extension().is_none() {
-            target.set_extension("xlsx");
-        }
-        if crate::paths::same_file(&target, source) {
-            let msg = "원본 엑셀과 다른 이름으로 저장하세요. 다시 실행하면 같은 결과가 나옵니다.";
-            self.log(format!("❌ 오류: {msg}"));
-            alert("건별산출", msg, rfd::MessageLevel::Warning);
-            return;
-        }
-        match cpc::write_output(&target, out) {
-            Ok(()) => {
+        match save_after_choosing(prepared, || dialog.save_file()) {
+            Ok(false) => {
+                self.log("저장을 취소했습니다. 다시 실행하면 같은 결과가 나옵니다.");
+            }
+            Ok(true) => {
                 self.log("🎉 작업 성공!");
                 self.remember_preset();
                 alert(
@@ -697,5 +698,42 @@ mod tests {
         assert!(matches!(term.input(), TermInput::Off));
         term.toggle(TermMode::Whole);
         assert!(matches!(term.input(), TermInput::Whole(5_000_000)));
+    }
+
+    #[test]
+    fn replacing_source_while_save_dialog_is_open_preserves_existing_target() {
+        use cpc::parse::Cell;
+        use rust_xlsxwriter::Workbook;
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.xlsx");
+        let target = dir.path().join("target.xlsx");
+        let write_source = |date: &str| {
+            let mut book = Workbook::new();
+            let ws = book.add_worksheet();
+            ws.write_row(0, 0, ["전표일자", "합계"]).unwrap();
+            ws.write_string(1, 0, date).unwrap();
+            ws.write_number(1, 1, 10_000).unwrap();
+            book.save(&source).unwrap();
+        };
+        let mut ui = CpcTab::blank();
+        ui.term1.mode = TermMode::Whole;
+        ui.term1.whole = "10000".into();
+        ui.taxable = false;
+        write_source("2024-01-07");
+        let prepare = || cpc::prepare_file(&ui.request(&source), &source, &|| false).outcome.unwrap();
+        let original = prepare();
+        std::fs::write(&target, b"existing output").unwrap();
+        let result = save_after_choosing(&original, || {
+            write_source("2024-01-13");
+            Some(target.clone())
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"existing output");
+        let fresh = prepare();
+        assert!(save_after_choosing(&fresh, || Some(target.clone())).unwrap());
+        let back = cpc::read_first_sheet(&target).unwrap();
+        assert_eq!(back.rows.len(), 1);
+        assert_eq!(back.rows[0][2], Cell::Number(13.0));
+        assert_eq!(back.rows[0][11], Cell::Number(10_000.0));
     }
 }
