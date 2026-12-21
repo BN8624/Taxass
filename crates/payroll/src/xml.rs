@@ -15,7 +15,6 @@ pub enum Node {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Element {
-    /// 원래 이름(접두사 포함)
     pub name: String,
     pub attrs: Vec<(String, String)>,
     pub children: Vec<Node>,
@@ -162,7 +161,6 @@ fn push_text(stack: &mut [Element], text: &str) {
     }
 }
 
-/// XML 문서를 읽어 뿌리 요소를 돌려준다.
 pub fn parse(bytes: &[u8]) -> Result<Element, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "XML이 UTF-8이 아닙니다.".to_string())?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);

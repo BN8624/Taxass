@@ -64,7 +64,6 @@ pub struct Exit {
     /// 원천에 명시된 퇴사년월. 퇴직금 지급일은 퇴사일이 아니다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_month: Option<u32>,
-    /// 급여대장에서 찾은 사원의 사원코드
     pub employee: Option<String>,
     /// 퇴직소득 자료의 [퇴직금, 퇴직소득세, 퇴직지방소득세]. 자료가 없으면 None(빈칸).
     pub retirement: Option<[i64; 3]>,
@@ -156,11 +155,9 @@ pub struct PaidLater {
 /// 사업·기타소득 한 건(귀속년월, 지급일, 지급액)
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct Moved {
-    /// 귀속년월
     pub year: i32,
     pub month: u32,
     pub paid: NaiveDate,
-    /// 지급액
     pub amount: i64,
 }
 

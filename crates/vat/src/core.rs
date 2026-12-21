@@ -147,7 +147,6 @@ pub struct SummaryRow {
     pub tax: Option<Decimal>,
 }
 
-/// 검산 표의 값
 #[derive(Debug, Clone, PartialEq)]
 pub enum CheckValue {
     Empty,

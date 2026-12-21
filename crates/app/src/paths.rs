@@ -39,7 +39,6 @@ fn settings_file(name: &str) -> PathBuf {
     path
 }
 
-/// 부가세 집계 업체 설정 파일
 pub fn companies_file() -> PathBuf {
     let path = settings_file("companies.json");
     if let Some(old) =
@@ -50,7 +49,6 @@ pub fn companies_file() -> PathBuf {
     path
 }
 
-/// 건별산출 업체별 기본값 파일
 pub fn cpc_presets_file() -> PathBuf {
     settings_file("cpc_presets.json")
 }

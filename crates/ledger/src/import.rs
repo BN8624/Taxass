@@ -686,8 +686,7 @@ fn read_ledger(
         let opening = openings.remove(label.key());
         let carry = section.opening();
         let account = label.account(balance_side(&section, book)?);
-        // 위하고 거래처별 초기이월이 일부만 입력된 계정은 전기이월과 차액이 난다. 막지 않고 차액을 거래처 없는 한 줄로 두어
-        // 코드 없음 목록에 보이고 결과에 안내한다(2026-12-21 사용자 결정).
+        // 일부 거래처에만 초기이월이 입력되면 원장 전기이월과 차이가 난다.
         let gap = carry - opening.as_ref().map_or(0, |record| record.total);
         if gap != 0 {
             ensure!(

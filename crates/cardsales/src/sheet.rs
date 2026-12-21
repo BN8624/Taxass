@@ -6,7 +6,6 @@ use anyhow::{Context, Result, anyhow, bail};
 use calamine::{Data, DataType, Range, Reader, Xls};
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, IgnoreError, Workbook};
 
-/// 결과 양식 한 줄.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Record {
     pub trade_date: String,

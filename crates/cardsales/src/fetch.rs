@@ -10,7 +10,6 @@ use crate::period::{DaySummary, MAX_ROWS_PER_REQUEST, Month, MonthRange, chunk_d
 use crate::sheet;
 use crate::site::{self, MerchantGroup};
 
-/// 받기에 필요한 값.
 #[derive(Clone)]
 pub struct FetchJob {
     pub from: Month,
@@ -39,7 +38,6 @@ impl Account {
     }
 }
 
-/// 받기 결과.
 #[derive(Debug, Clone)]
 pub struct FetchOutput {
     pub account: Account,
@@ -53,7 +51,6 @@ fn company_for<'a>(companies: &'a [Company], id: Option<&str>) -> Option<&'a Com
     companies.iter().find(|c| c.id.eq_ignore_ascii_case(id))
 }
 
-/// 브라우저에 지금 로그인된 계정을 확인한다.
 pub async fn check_login(kind: BrowserKind, site_url: &str, companies: &[Company]) -> Result<Account> {
     let probe = Browser::new(kind, site_url).run(&[], true).await?;
     let group = pick_group(&probe.groups)?;

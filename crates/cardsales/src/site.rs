@@ -13,7 +13,6 @@ const DETAIL_EXCEL: &str = "/page/api/purchase/termDetailExcel";
 const DATE_CODE: &str = "PCA_DATE"; // 매입일 기준
 const OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
-/// 가맹점그룹.
 #[derive(Debug, Clone, Deserialize)]
 pub struct MerchantGroup {
     pub code: String,

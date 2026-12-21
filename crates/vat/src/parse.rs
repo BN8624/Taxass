@@ -12,7 +12,6 @@ use chrono::{NaiveDate, NaiveDateTime};
 use regex::Regex;
 use rust_decimal::Decimal;
 
-/// 엑셀 셀 하나
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Empty,
@@ -54,7 +53,6 @@ const HEADER_ALIASES: [(&str, &[&str]); 12] = [
 
 const AGGREGATE_CAPTION_ENDINGS: [&str; 5] = ["월계", "누계", "합계", "총계", "소계"];
 
-/// 읽어 들인 상세 거래 한 건
 #[derive(Debug, Clone, PartialEq)]
 pub struct Transaction {
     pub row_id: String,
@@ -319,7 +317,6 @@ fn electronic_flag(row: &[Value], columns: &ColumnMap) -> String {
     }
 }
 
-/// 시트 이름과 1행부터의 셀 격자
 pub struct SheetGrid {
     pub name: String,
     pub rows: Vec<Vec<Value>>,

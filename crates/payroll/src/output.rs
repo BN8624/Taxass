@@ -1,11 +1,4 @@
-//! 결과 엑셀을 만든다. 원본 `Output` 클래스처럼 양식(template.xlsx)의 XML에 값과 수식을 채운다.
-//!
-//! - 반기 신고: 반기별 시트. 월별 내역(7~12, 14~19행), 반기 소계(13·20행), 총계(21행), 연말 조정(22~27행)
-//! - 월별 신고: 월별 시트. 반기 소계 없이 1~12월(7~18행), 총계(19행), 연말 조정(20~25행)
-//! - 표는 귀속월 기준이다. 원천징수이행상황신고(반기면 지급 1~6월분·7~12월분)만 지급 기준이라, 반기 신고 표의
-//!   계는 묶음(급여·일용직·사업·기타소득)마다 신고에 맞춰 끊는다(`Rows`). 4행은 전년도 귀속분(계·총계 제외).
-//! - 표 아래 두 행을 비우고 중도퇴사자 목록(퇴사월·성명, 퇴직금·세액, 월계·반기 계)
-//! - 작성 안내 시트: 집계 기준과 확인 사항
+//! 원본 양식의 XML을 채운다. 신고 주기별 표와 인쇄 결정은 [PAY-D01], [PAY-D04], [PAY-D08], [PAY-D09].
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -29,9 +22,7 @@ pub const REVIEW_KEY: &str = "확인할 사원";
 pub const CHECK_KEY: &str = "확인 사항";
 
 const TEMPLATE: &[u8] = include_bytes!("../assets/template.xlsx");
-/// 사무실 프린터(KONICA MINOLTA 367SeriesPCL)에서 급지 트레이1을 고른 엑셀 인쇄 설정(DEVMODE, 급지 값 257).
-/// 사용자가 엑셀에서 트레이1로 맞춰 저장한 결과 파일(2026-12-18)에서 꺼냈다. 다른 프린터에서는 엑셀이 무시하거나
-/// 그 프린터 기본값을 쓴다. 안의 문자열은 프린터·트레이·글꼴 이름과 윈도우 계정명 "USER"뿐이다.
+/// 트레이 1용 DEVMODE는 기종 전용이다. 다른 프린터에서는 기본 급지 설정이 적용될 수 있다.
 const PRINTER_SETTINGS: &[u8] = include_bytes!("../assets/printer-konica-tray1.bin");
 const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -59,8 +50,7 @@ const COUNT_STYLE: usize = 3;
 const ACCOUNTING_FORMAT: u32 = 176;
 /// 양식이 쓰던 엑셀 기본 회계 서식(음수는 앞에 "-")
 const TEMPLATE_ACCOUNTING_FORMAT: &str = "41";
-/// 결과의 숫자 서식. 음수는 괄호로 감싼다("-"가 잘 안 보인다, 2026-12-18 사용자). 양수·0은 괄호 폭만큼
-/// 오른쪽을 비워 음수와 끝자리를 맞춘다.
+/// [PAY-D07]
 const ACCOUNTING_CODE: &str = r#"_-* #,##0_)_-;_-* (#,##0)_-;_-* "-"_)_-;_-@_-"#;
 
 /// 급여 열의 마지막(L열). 그 다음부터 일용직·사업소득·기타소득 열이다.
@@ -84,7 +74,6 @@ impl Rows {
     /// 양식 그대로(귀속월 = 지급월): 1~6, 계, 7~12, 계, 총계
     const TEMPLATE: Rows = Rows { halves: Halves::SAME_MONTH, prior: false };
 
-    /// 귀속월의 행
     fn month(self, m: usize) -> usize {
         let h = self.halves;
         if m <= h.first {
@@ -605,11 +594,7 @@ impl Writer {
         }
     }
 
-    /// 표 아래 중도퇴사자 목록. 머리글(`exit_heading`) 다음 줄부터 퇴사월(B, 줄마다)·성명(C)과
-    /// 퇴직금(E)·퇴직소득세(F)·퇴직지방소득세(G)를 적는다. 같은 달에 두 명 이상이면 월계,
-    /// 반기 신고면 급여 표의 두 반기 계(익월지급이면 1~5월·6~11월, 12월은 계 없이)마다 퇴사자가 있으면
-    /// 계를 붙인다(C열에 이름표, D열에 인원).
-    /// 마지막으로 쓴 행 번호를 돌려준다(목록이 없으면 0).
+    // [PAY-D09]
     fn exit_rows(&mut self, grid: &mut Element, ledger: &Ledger, layout: Layout) -> usize {
         if ledger.exits.is_empty() {
             return 0;
@@ -631,7 +616,6 @@ impl Writer {
         let text = |grid: &mut Element, col: &str, row: usize, value: &str| {
             *cell(grid, &format!("{col}{row}")) = text_cell(col, row, value);
         };
-        // 월은 같은 달 둘째 줄부터도 적는다. 비워 두면 아래 월계 줄과 헷갈린다(2026-12-21 사용자).
         let person = |w: &mut Writer, grid: &mut Element, row: usize, month: Option<u32>, x: &Exit| {
             w.exit_keys.insert(row, filing::ExitKey::person(x));
             match month {
@@ -720,18 +704,10 @@ fn col_points(width: f64) -> f64 {
     (width * 9.0 + 5.0).trunc() * 0.75
 }
 
-/// 6행부터 마지막 줄(총계 아래 줄·퇴직소득 목록 포함)까지의 행 높이(pt). 출력물의 숫자 위에 정정값을 손으로
-/// 적을 수 있게 기본 높이(16.5)에 글자 한 줄만큼 여유를 둔다(2026-12-18, 2026-12-21 사용자).
+// [PAY-D08]
 const ROOMY_ROW_HEIGHT: f64 = 33.0;
 
-/// 인쇄 설정. A4 가로로,
-/// - 급여 표(A~L)가 1쪽, 일용직·사업소득·기타소득 열(M~X)이 있으면 2쪽(왼쪽에 월 A열 반복),
-///   중도퇴사자 목록(머리글 B열 "월"·C열 "성명")이 있으면 그 아래를 따로 떼어 마지막 쪽에 둔다(쪽 순서는 옆으로 먼저).
-/// - 쪽을 나누지 않으면 한 페이지에 맞춘다. 엑셀은 '한 페이지에 맞춤'에서 직접 넣은
-///   페이지 나누기를 무시하므로, 나눌 때는 열 너비·행 높이로 계산한 고정 배율을 쓴다.
-///
-/// 옆으로 나눴으면 통합 문서에 넣을 인쇄 제목(A열 반복) 정의를 돌려준다.
-/// `repeat_first`면 두 번째 쪽에도 A열(월)을 되풀이한다(두 번째 쪽 첫 묶음 앞에 월 열을 넣었으면 되풀이하지 않는다).
+// 엑셀의 한 페이지 맞춤 모드는 수동 페이지 나누기를 무시한다.
 fn print_setup(
     ws: &mut Element,
     shared: &[String],
@@ -763,9 +739,6 @@ fn print_setup(
         let mut half = false;
         for row in d.elements_mut().filter(|r| r.local() == "row") {
             let n = row_no(row) as usize;
-            // 6행(인원수·금액 머리글)도 높여야 1월 위 간격이 다른 달 사이와 같다(2026-12-18 사용자).
-            // 정정 초안의 빨간 윗줄(이미 customHeight)과 그 아래 줄은 높은 줄 하나를 반씩 나눠 표 모양을 지킨다.
-            // 총계 아래 줄(계속제비·연말 등)과 퇴직소득 목록도 같은 높이로 둔다(2026-12-21 사용자).
             if n < 6 {
                 half = false;
                 continue;
@@ -824,15 +797,12 @@ fn print_setup(
                     .unwrap_or(default_height)
             };
             let split = exit_header.map_or(last + 1, |h| h + 1 - EXITS_GAP);
-            // 엑셀은 줄마다 높이를 인쇄 화소에 맞춰 올려 잡는다. 정정 초안(빨간 윗줄로 줄이 많음)에서 69%로 계산한
-            // 1쪽이 넘친 것을 보고(2026-12-18) 줄마다 0.6pt를 더 잡는다.
+            // 엑셀은 행별로 높이를 인쇄 화소 단위로 올림한다.
             let pages = |r: std::ops::Range<usize>| r.map(|n| ht(n) + 0.6).sum::<f64>();
             (pages(1..split), pages(split..last + 1))
         })
         .unwrap_or((0.0, 0.0));
-    // 배율은 어떤 결과든 66%로 같게 둔다(2026-12-18 사용자: "어떤 경우에도 배율은 일정한게 좋은데"; 2026-12-21 6행 아래 모든 줄을 넓히며 69%에서 66%로).
-    // 넘치는 만큼은 여백을 줄여 담는다(좌우 0.7인치·위아래 0.6인치에서 최소 0.25인치까지). 글꼴·줄 높이 반올림
-    // 차이로 1%를 더 잡아 계산한다. 여백을 다 줄여도 안 들어가면 그때만 배율을 낮춘다.
+    // [PAY-D08]
     let need = PRINT_SCALE as f64 / 100.0 + 0.01;
     let inches = |room: f64, used: f64, most: f64| {
         (((room - used * need) / 2.0 / 72.0).clamp(0.25, most) * 100.0).floor() / 100.0
@@ -857,8 +827,6 @@ fn print_setup(
     setup.remove_attr("fitToHeight");
     setup.set_attr("scale", scale);
     setup.set_attr("pageOrder", "overThenDown");
-    // 배율을 넉넉히 잡아 남는 폭은 가운데 맞춤으로 양쪽에 나눈다. 묶음이 숨어 두 번째 쪽이 훨씬 좁으면
-    // 가운데에 떠 보이므로(2026-12-18 사용자) 두 쪽 모두 왼쪽에 붙인다. 한 쪽으로 합치면 배율이 너무 작아진다.
     if two_pages && page2 >= page1 * 0.8 {
         if ws.child("printOptions").is_none() {
             let p = ws.position("pageMargins").expect("양식에 여백 설정이 없습니다");
@@ -884,8 +852,7 @@ fn print_setup(
     );
     ws.children.insert(after + 1, Node::Element(breaks));
     let mut names = Vec::new();
-    // 퇴직소득 쪽은 급여 열(A~G)만 쓰는데, 인쇄 범위를 하나로 두면 그 아래 2쪽 열 범위가 빈 쪽으로 한 장 더
-    // 나온다(2026-12-18 엑셀로 확인). 표와 퇴직소득을 따로 인쇄 범위로 둔다.
+    // 엑셀은 표와 퇴직소득의 인쇄 범위를 합치면 쓰지 않는 열까지 빈 쪽으로 인쇄한다.
     if let (Some(header), Some(d)) = (exit_header, ws.child("sheetData")) {
         let split = header + 1 - EXITS_GAP;
         let rows: Vec<&Element> = d.children_named("row").collect();
@@ -1035,7 +1002,6 @@ fn copy_style(grid: &mut Element, c: usize, from_row: usize, to_row: usize) {
     }
 }
 
-/// 셀에 글자를 넣는다(서식은 그대로).
 fn set_text(grid: &mut Element, address: &str, text: &str) {
     let c = cell(grid, address);
     c.remove_nodes();
@@ -1043,7 +1009,6 @@ fn set_text(grid: &mut Element, address: &str, text: &str) {
     c.push(Element::new("is").with_child(Element::new("t").with_text(text)));
 }
 
-/// 퇴직소득 목록의 열 머리글(`header` 행)과 그 한 줄 위 B열 제목 "퇴직소득"(2026-12-18 사용자 요청).
 const EXIT_LABELS: [(&str, &str); 6] =
     [("B", "월"), ("C", "성명"), ("D", "인원수"), ("E", "퇴직소득"), ("F", "퇴직소득세"), ("G", "퇴직지방세")];
 
@@ -1084,7 +1049,6 @@ fn rows_text(rows: Rows) -> String {
     parts.join(", ")
 }
 
-/// 작성 안내 시트의 줄들
 pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
     let mut lines: Vec<(String, String)> = Vec::new();
     let mut line = |k: &str, v: String| lines.push((k.to_string(), v));
@@ -1361,7 +1325,6 @@ fn app_properties(sheet: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// 결과 통합 문서(xlsx)를 만든다.
 pub fn workbook_bytes(ledger: &Ledger) -> Result<Vec<u8>, String> {
     build_bytes(ledger, None)
 }
@@ -1403,9 +1366,6 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
         xml::parse(bytes)
     };
 
-    // 결과 시트는 신고 주기에 맞는 한 장(반기별 또는 월별)이다. 양식의 두 번째 시트(sheet2)는 쓰지 않는다.
-    // 정정 초안은 당초 신고값을 바탕(검은 숫자·수식)으로 쓰고, 바뀐 칸 위 빨간 윗줄에 정정값을 적는다
-    // (2026-12-18 사용자: 수기 정정처럼 원래 신고서 위에 빨간 글씨).
     let (base, corrected) = match original.filter(|old| *old != ledger) {
         Some(old) => (old, Some(ledger)),
         None => (ledger, None),

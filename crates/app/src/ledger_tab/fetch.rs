@@ -12,7 +12,6 @@ pub(super) enum Fetch {
     Receiving { since: Instant, status: String, request: ledger::DirectReview },
 }
 
-/// 사용자가 늘 대조하는 계정. 고르는 창 맨 위에 두고 기본으로 체크한다(2026-12-21 사용자 요청). 나머지는 아래에 체크 없이 둔다.
 const MAIN_ACCOUNTS: [&str; 4] = ["외상매출금", "공사미수금", "외상매입금", "미지급금"];
 
 fn main_rank(name: &str) -> Option<usize> {

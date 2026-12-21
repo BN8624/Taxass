@@ -24,13 +24,11 @@ pub const WORKER_ARG: &str = "--zeropay-worker";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Action {
-    /// 화면 상태를 다시 보내 달라.
     Ready,
     /// 저장 폴더를 바꾼다(원본은 작업 쪽에서 폴더 선택 창을 띄웠다).
     SetFolder {
         path: PathBuf,
     },
-    /// 저장 폴더를 연다.
     Open,
     Register {
         name: String,
@@ -77,7 +75,6 @@ pub struct Model {
     pub merging: bool,
 }
 
-/// 작업 프로세스가 화면에 보내는 소식.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Update {

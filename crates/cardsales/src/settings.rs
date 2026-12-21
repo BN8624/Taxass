@@ -9,7 +9,6 @@ use crate::browser::BrowserKind;
 pub struct Settings {
     #[serde(default)]
     pub out_dir: Option<PathBuf>,
-    /// 미리 로그인해 두는 브라우저.
     #[serde(default)]
     pub browser: BrowserKind,
 }

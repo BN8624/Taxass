@@ -22,7 +22,6 @@ const FETCH_KINDS: [(&str, &str); 5] = [
     ("retirement", "퇴직소득"),
 ];
 
-/// 고른 자료를 확장 프로그램에 보낼 키로 바꾼다.
 fn fetch_kinds(chosen: &[bool; 5]) -> Vec<&'static str> {
     let mut kinds = Vec::new();
     for (on, (key, _)) in chosen.iter().zip(FETCH_KINDS) {

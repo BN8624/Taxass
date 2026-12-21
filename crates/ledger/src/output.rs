@@ -70,7 +70,6 @@ impl Report {
     }
 }
 
-/// 원장 줄의 종류
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
     Opening,

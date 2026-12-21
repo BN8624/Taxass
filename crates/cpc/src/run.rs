@@ -29,7 +29,6 @@ pub enum TermInput {
     Whole(i64),
 }
 
-/// 기수별 입력을 배분 기간 목록으로 바꾼다.
 pub fn term_periods(first: TermInput, second: TermInput) -> Vec<Period> {
     let mut out = Vec::new();
     for (input, start) in [(first, 1), (second, 7)] {
@@ -70,13 +69,10 @@ pub struct Request {
     pub min_amount: i64,
     /// 0이면 미입력
     pub max_amount: i64,
-    /// 품명
     pub item: String,
     /// 과세유형 코드(숫자 문자열)
     pub tax_code: String,
-    /// 기본계정
     pub base_account: String,
-    /// 상대계정
     pub other_account: String,
 }
 
@@ -119,7 +115,6 @@ pub const OUTPUT_SHEET: &str = "매출자료 & 매입자료";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Output {
-    /// 머리글을 뺀 데이터 행
     pub rows: Vec<Vec<OutCell>>,
     pub count: usize,
     pub sum: i64,

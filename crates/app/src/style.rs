@@ -5,7 +5,6 @@ use eframe::egui::{
     epaint::text::{FontInsert, FontPriority, InsertFontFamily},
 };
 
-// 확정 시안(2026-12-10): 밝은 파랑 바탕, 흰 메뉴·카드, 파란 강조. 홈과 도구 화면이 같은 색을 쓴다.
 pub const INK: Color32 = Color32::from_rgb(0x1A, 0x24, 0x33);
 /// 강조색(주요 버튼, 고른 메뉴·탭, 링크)
 pub const ACCENT: Color32 = Color32::from_rgb(0x2B, 0x5B, 0xD7);
@@ -16,13 +15,11 @@ pub const OK: Color32 = Color32::from_rgb(20, 120, 80);
 /// 흐린 글자(설명, 묶음 이름, 버전)
 pub const MUTED: Color32 = Color32::from_rgb(0x5A, 0x6B, 0x85);
 
-/// 화면 바탕
 pub const APP_BG: Color32 = Color32::from_rgb(0xF3, 0xF6, 0xFB);
 /// 카드·메뉴의 테두리와 구분선
 pub const LINE: Color32 = Color32::from_rgb(0xDC, 0xE3, 0xEE);
 /// 카드 안의 옅은 회청색 칸(안내, 진행 기록, 끌어 놓는 자리)
 pub const PANEL: Color32 = Color32::from_rgb(0xF6, 0xF8, 0xFC);
-/// 아이콘 선 색
 pub const ICON: Color32 = Color32::from_rgb(0x2F, 0x55, 0xB5);
 /// 왼쪽 메뉴의 보통 글자와 마우스를 올린 줄 바탕
 pub const NAV_TEXT: Color32 = Color32::from_rgb(0x33, 0x41, 0x5A);

@@ -4,7 +4,6 @@
 
 use std::path::Path;
 
-/// 확장 프로그램 파일(이름, 내용)
 pub const EXTENSION_FILES: [(&str, &str); 4] = [
     ("manifest.json", include_str!("../extension/manifest.json")),
     ("background.js", include_str!("../extension/background.js")),

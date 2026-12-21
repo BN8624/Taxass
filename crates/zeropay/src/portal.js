@@ -113,9 +113,7 @@
     });
     current.observer.observe(rows.parentElement, { childList: true, subtree: true, characterData: true });
 
-    // 2026-12 실측: 조회는 POST UI_HP_002_03_01.jct, 본문 _JSON_=encodeURIComponent(JSON) 안의 STR_DT·END_DT(YYYYMMDD)다.
-    // 빈 결과는 #divNoResultList의 style만 바뀌고, 연속 빈 조회에는 DOM 변화가 전혀 없다.
-    // 그래서 빈 달은 화면 변화가 아니라 이 기간 요청의 성공 응답(LIST 0건)으로만 인정한다.
+    // 연속 빈 조회에서는 포털의 빈 결과 표시가 그대로일 수 있다.
     const decode = (raw) => {
       try { return JSON.parse(raw); } catch {}
       try { return JSON.parse(decodeURIComponent(raw)); } catch { return null; }

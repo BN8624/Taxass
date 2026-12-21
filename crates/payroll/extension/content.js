@@ -25,7 +25,6 @@
     throw new Error(reason);
   }
 
-  // ---------- 화면 다루기 ----------
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!(e && e.offsetParent);
   const flat = (s) => s.replace(/\s/g, "");
@@ -50,11 +49,7 @@
   }
   // 위하고가 다른 달 자료를 복사할지 묻는 창(그 달 급여가 없을 때 뜬다)
   const COPY_OPEN = "자료 복사를 묻는 창이 떠 있어 키를 보내지 않았습니다.";
-  // 실제 창(2026-12-16 사용자 화면): 제목 '급여자료입력', 질문 '▪ 전월데이터를 복사하시겠습니까?',
-  // 단추 '복사후 재계산'·'아니오'·'예(enter)'. 창 안에 '복사'가 든 글이 여러 줄이라 질문 줄을 찾는다.
-  // 질문은 붙은 글귀로만 맞추고, 숨긴 요소의 글은 빼고 본다: 화면 전체를 감싼 상자의 textContent에서는 숨긴 메뉴
-  // '근로소득 이동, 복사, 삭제'와 숨긴 안내창 '…실행하시겠습니까?'가 이어져 그 상자가 창으로 잡혔다(2026-12-20).
-  // innerText는 화면 배치를 계산하므로 textContent로 먼저 거른 요소에만 쓴다. 시험의 가짜 요소에는 innerText가 없을 수 있다.
+  // 숨긴 메뉴와 안내창 질문도 textContent에 이어 붙는다.
   const COPY_QUESTION = /복사\s*하시겠|복사\s*할까/;
   const shown = (e) => e.innerText ?? e.textContent;
   const asks = (e) => COPY_QUESTION.test(e.textContent) && COPY_QUESTION.test(shown(e));
@@ -63,8 +58,7 @@
       (e) => vis(e) && asks(e) && ![...e.children].some((c) => vis(c) && asks(c)),
     );
   }
-  // 복사 창이 아닌 '예/아니오' 확인 창. 엔터가 기본 단추 '예'를 누르면 위하고에 자료가 저장될 수 있다
-  // (0원 급여 줄이 저장된 달이 있었다, 2026-12-20). 그 창의 글(단추 제외)을 돌려준다.
+  // 위하고 확인 창에서는 엔터가 저장을 승인할 수 있다.
   const YES = /^(예|네)(\(|$)/;
   const NO = /^(아니오|아니요)(\(|$)/;
   function askBox() {
@@ -308,7 +302,7 @@
     const y = Math.min(r.top + dy, r.bottom - 5);
     const tgt = document.elementFromPoint(x, y);
     if (!tgt) throw new Error("표 위치를 찾지 못했습니다.");
-    // 남은 위하고 알림창이 표를 덮으면 누르는 것이 창으로 가서 메뉴·체크가 안 된다(2026-12-18 실제 실행 기록).
+    // 알림창이 표를 덮으면 클릭이 표가 아닌 창에 전달된다.
     const box = tgt.closest("._isDialog");
     if (box) throw new Error(`표 위를 위하고 알림창이 덮고 있습니다(${flat(box.textContent).slice(0, 30)}).`);
     return { tgt, x, y };
@@ -317,8 +311,7 @@
   // ---------- 메뉴 옮겨 다니기 ----------
   const isMain = () => document.title.startsWith("메인화면");
   let mainHref = "";
-  // 위하고 메뉴 링크는 href가 javascript:void(0)이다. 그대로 누르면 크롬이 그 주소 실행을 CSP로 막고 확장 오류에
-  // 기록을 남기므로 기본 동작만 막는다. 화면 이동은 위하고의 클릭 처리가 한다(2026-12-18 실제 화면에서 확인).
+  // 위하고 메뉴의 javascript:void(0) 링크는 CSP에 막히지만 화면 이동은 클릭 핸들러가 맡는다.
   function follow(a) {
     if ((a.getAttribute("href") || "").startsWith("javascript:")) a.addEventListener("click", (e) => e.preventDefault(), { once: true });
     a.click();
@@ -358,7 +351,6 @@
     if (scope && !isMain()) halt(CHANGED);
   }
 
-  // ---------- 파일 받기 ----------
   let waiter = null;
   // 저장 경로를 배경 스크립트에 먼저 알리고, 내려받기를 일으킨 뒤 다 받을 때까지 기다린다.
   // 확장 없이 시험할 때는 저장된 파일을 알 수 없으므로 경로를 그대로 돌려준다.
@@ -395,7 +387,6 @@
       if (doneDialog && !stopped) await dialogOk("엑셀 내려받기가 완료", 5000);
     }
   }
-  // 표에서 우클릭 → 엑셀변환
   async function exportGrid(canvas, dy, path) {
     return download(
       path,
@@ -409,10 +400,7 @@
       true,
     );
   }
-  // 기간 칸 두 개를 1~12월로 채운다.
-  // 사용자 방식: 기간 칸에서 엔터만 치면 위하고가 1~12월을 채운다. 채워졌는지 화면 값으로 보고, 안 됐을 때만 숫자를 넣는다.
-  // enterOnly면 숫자를 넣지 않는다: 연말정산현황·사업소득조회·기타소득조회·퇴직금정산조회는 엔터로 채워진다
-  // (2026-12-18 실제 화면에서 확인). 일용직 화면은 엔터로 채워지지 않아 숫자를 넣어야 한다.
+  // 연말정산·사업·기타·퇴직 화면은 엔터로 연간 기간을 채운다. 일용직 화면은 직접 입력해야 한다.
   async function fullYear(i, enterOnly = false) {
     const ok = () => {
       const f = fields();
@@ -490,16 +478,13 @@
   }
   const NONE = "자료 없음(다시 조회해도 없음)";
 
-  // ---------- 자료별 순서 ----------
-  // 그 달을 불러와 귀속연월·구분(2. 급여+상여)·지급일 세 칸이 다 찼는지 본다.
-  // 위하고가 가끔 그 달을 덜 불러와 구분이 빈 채로 멈추므로 세 번까지 다시 넣어 본다.
-  // 돌려주는 값: "ok", "none"(세 번 다 구분 목록이 비어 그 달 급여가 없음), "check"(손으로 확인할 것)
+  // 월 조회 뒤 구분이 비어 있으면 위하고가 아직 급여 자료를 다 불러오지 않았을 수 있다.
   async function loadMonth(mm) {
     const ready = () => {
       const f = fields();
       return f[0].endsWith("." + mm) && f[1].startsWith("2.") && /^\d{4}\.\d{2}\.\d{2}/.test(f[2] || "");
     };
-    // 급여가 아예 없는 업체: 복사 창 없이 구분 2, 지급일 빈칸, 표 '데이터가 없습니다'로 끝난다(2026-12-16 사용자 화면).
+    // 급여가 없는 업체는 복사 창 없이 구분 2, 지급일 빈칸, 빈 표를 보인다.
     const blank = () => {
       const f = fields();
       const g = leftGrid();
@@ -602,10 +587,6 @@
     }
   }
 
-  // ---------- 위하고 서버에서 바로 받기(화면을 누르지 않음) ----------
-  // 위하고 화면이 쓰는 조회 요청을 같은 서명으로 보낸다(2026-12-20 실제 요청과 위하고 스크립트에서 확인).
-  // 키 = Base64(SHA256(wehago_s 쿠키 + 초 단위 시각)), wehago-sign = Base64(HMAC-SHA256(키, 경로+쿼리+시각+거래번호)).
-  // POST는 쿼리가 없어 경로만 서명에 들어간다. 이 길이 막히면 ApiError로 알리고 화면 방식으로 돌아간다.
   class ApiError extends Error {}
   const API = "https://api.wehago.com";
   const PAY = "/smarta/swsa0101/";
@@ -620,11 +601,7 @@
     }
   }
   const base64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
-  // 업체·기수는 시작할 때 이 탭에서 한 번 읽어 고정한다: 업체 메인화면 주소의 cNum·taxNum·taxAccounts와,
-  // 이 탭의 위하고 화면이 같은 업체·기수로 보낸 조회 주소의 ccode·user_id.
-  // 쿠키의 선택 업체(cell_company_no·h_selected_company_code)는 다른 탭에서 업체를 바꾸면 따라 바뀌므로 쓰지 않는다
-  // (2026-12-20 실제로 WEHAGO T 메인 탭 때문에 세무사무소 자신으로 바뀌어 있었다).
-  // year가 null이면(부가세) 인사 연도(ym_insa)를 가리지 않고 이 탭이 마지막으로 보낸 값을 그대로 쓴다.
+  // 선택 업체 쿠키는 다른 탭의 업체로 바뀔 수 있다.
   // 회계 화면 ym_insa는 인사 쪽 마지막 연도라 기수와 다를 수 있다.
   function companyKeys(year) {
     const hash = new URLSearchParams(location.hash.split("?")[1] || "");
@@ -649,7 +626,6 @@
       menu_type: "0",
     };
   }
-  // 연결 오류·5xx는 서명을 새로 만들어 세 번까지 보낸다(2026-12-20 실제 실행에서 한 번 연결 오류가 났다가 다시 하면 됐다).
   async function wehago(keys, path, params, post = false, attempts = 3) {
     for (let attempt = 1; ; attempt++) {
       front();
@@ -700,8 +676,7 @@
     }
   }
 
-  // 위하고가 Ctrl+G로 만드는 급여대장 엑셀과 같은 칸 배치(2026-12-20 받은 파일과 대조):
-  // 1행 기본 머리글(type 0)·'수당'·'공제'·차인지급액(type 3), 2행 수당(type 1)·공제(type 2) 항목, 사원 행, 맨 아래 '합계'.
+  // Ctrl+G 급여대장은 수당·공제별 두 줄 머리글과 마지막 합계 행을 쓴다.
   function payrollGrid(head, rows) {
     const cols = [...head].sort((a, b) => Number(a.type) - Number(b.type) || Number(a.keys) - Number(b.keys));
     const kind = (h) => String(h.type);
@@ -722,10 +697,7 @@
     return [top, sub, ...body, total];
   }
 
-  // 나머지 자료는 위하고 표를 우클릭 '엑셀변환'한 파일과 같은 칸으로 쓴다. 열·머리글·합계 규칙은 위하고 화면 스크립트의
-  // 표 정의(SWSA0113 Tab1_bottom_grid, SWYM0102 Grid0, SWBU0103 Grid1, SWET0107 Grid1, SWRE0103 Grid)에서 옮겼고
-  // 2026-12-20 실제 업체에서 화면으로 받은 파일과 칸마다 대조했다. 글자 칸은 글자, 금액 칸은 숫자,
-  // 합계 줄은 쉼표 넣은 글자(0이면 빈칸)이고 쉼표 없는 숫자 글자는 위하고처럼 숫자 칸이 된다.
+  // 위하고 우클릭 엑셀의 합계 칸은 쉼표를 넣은 문자열이고 0은 빈칸이다.
   const amount = (v) => {
     const n = v == null || v === "" ? 0 : Number(v);
     if (!Number.isFinite(n)) throw new ApiError("금액이 숫자가 아닙니다");
@@ -797,7 +769,7 @@
     const head = [0, 1, 2].map((k) => [k ? "" : "No", ["사원코드", "사원명", "정산년월"][k], ...EXIT_COLUMNS.map((c) => c[k][1])]);
     const first = [(r) => words(r.cd_emp), (r) => words(r.nm_krname), (r) => yearMonth(r.ym_settle)];
     const body = rows.flatMap((r, i) => [0, 1, 2].map((k) => [k ? "" : i + 1, first[k](r), ...EXIT_COLUMNS.map((c) => (c[k][0] ? amount(r[c[k][0]]) : ""))]));
-    // 사원코드가 빈 줄은 한 사람의 합계 줄이라 합계·인원에서 뺀다(위하고 표의 합계 줄 규칙, 2026-12-20 9줄 중 5명).
+    // 위하고 표에서 사원코드가 빈 행은 개인별 소계다.
     const counted = rows.filter((r) => words(r.cd_emp) !== "");
     const foot = [0, 1, 2].map((k) => [
       k ? "" : " ",
@@ -1122,7 +1094,6 @@
     if (!Array.isArray(v)) throw new ApiError(`${what}을(를) 읽지 못했습니다`);
     return v;
   };
-  // 화면에서 1~12월로 조회하는 것과 같은 요청(2026-12-20 화면이 보낸 요청을 기록해 맞췄다).
   const yearRange = (ctx) => ({ dt_from: ctx.year + "01", dt_to: ctx.year + "12" });
   const recentForm = (ctx, kind) => {
     if (Number(ctx.year) < 2021) throw new ApiError(`${ctx.year}년 ${kind} 표는 열 구성이 달라 화면으로 받습니다`);
@@ -1436,7 +1407,6 @@
     return range && { ...range, from: range.year + "0101" };
   }
 
-  // 매입매출장 '전체' 탭을 조회할 때 화면이 보내는 값과 같다(2026-12-20 기록). 기간만 기수 전체로 넓혔다.
   async function ledgerDirect(ctx) {
     const keys = companyKeys(null);
     ctx.status("회사 환경설정");
@@ -1500,7 +1470,7 @@
     return date;
   }
 
-  // 계정별 원장 화면이 원장 인쇄와 계정 목록에 같이 보내는 검색조건(2026-12-21 실측). 계정 목록은 GET이면 405다.
+  // 계정 목록은 GET에 405를 반환한다.
   const ledgerSearch = (from, to) => ({
     start_slip_date: from, end_slip_date: to, from_search_date: from, to_search_date: to,
     cd_details: "", gb_code: 0, gb_semok: 0, gubn_mon: 1, gubn_total: 1,

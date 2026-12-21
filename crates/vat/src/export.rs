@@ -40,7 +40,6 @@ fn fields(kind: &str) -> &'static [&'static str] {
     }
 }
 
-/// 1 → `A`
 fn letter(i: usize) -> String {
     let mut n = i;
     let mut s = Vec::new();
@@ -59,7 +58,6 @@ fn set_width(ws: &mut Worksheet, col: usize, width: f64) -> Result<(), XlsxError
     Ok(())
 }
 
-/// 셀 값
 #[derive(Debug, Clone)]
 enum V {
     Blank,
@@ -619,7 +617,6 @@ fn electronic_sheet(ws: &mut Worksheet, result: &ProcessingResult) -> Result<(),
     Ok(())
 }
 
-/// 표 시트의 한 칸 값
 fn row_value(r: &Row, field: &str) -> V {
     let t = &r.t;
     let text = |s: &str| V::Text(s.to_string());
@@ -771,7 +768,6 @@ fn row_records(result: &ProcessingResult, indexes: &[usize], headers: &[(&str, &
         .collect()
 }
 
-/// 결과 통합 문서를 메모리에서 만든다.
 pub fn workbook(result: &ProcessingResult) -> Result<Workbook, XlsxError> {
     let mut wb = Workbook::new();
     summary_sheet(wb.add_worksheet(), result)?;

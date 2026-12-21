@@ -138,9 +138,7 @@ impl Data {
             rows: v.rows.clone(),
         };
         let months: Vec<Sheet> = self.salary.range(1..).map(|(&m, v)| sheet(m, v)).collect();
-        // 급여 표 G~J열도 명단과 같은 근거로 계산한다. 다음 달 미입력은 부재와 다르다.
-        // 명단은 그 해 퇴사자 전부다. 명단이 있으면 명단에 없는 사람은 대장에서 빠져도 무급휴직으로 보고,
-        // 명단에 있는 사람은 12월까지 있어도 퇴사다(2026-12-18 지시). 명단이 없을 때만 대장으로 추정한다.
+        // 중도퇴사 명단은 한 해 전체이고, 다음 달 자료 미입력은 퇴사가 아니다.
         let listed: std::collections::HashMap<_, _> =
             l.exits.iter().filter_map(|e| Some((e.employee.as_deref()?, e.reported_month))).collect();
         let given = l.exits_given;

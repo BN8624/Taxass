@@ -27,9 +27,7 @@ impl Cell {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DateOrder {
-    /// 월/일/연
     Mdy,
-    /// 일/월/연
     Dmy,
 }
 

@@ -154,7 +154,6 @@ fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-/// 원화 금액에 쉼표
 fn won(value: i64) -> String {
     let digits = value.unsigned_abs().to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
@@ -379,7 +378,6 @@ impl LedgerTab {
             self.take_files(dropped);
         }
 
-        // 머리 줄: 설명과(결과가 있으면) 전체 원장 단추
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
             ui.label(
@@ -567,7 +565,6 @@ impl LedgerTab {
             .inner_margin(egui::Margin { left: 16, right: 16, top: 4, bottom: 12 })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                // 탭
                 ui.horizontal(|ui| {
                     let mut tab = |ui: &mut egui::Ui, view: View, text: String| {
                         let on = review.filter.view == view;
@@ -601,7 +598,6 @@ impl LedgerTab {
                         );
                     });
                 }
-                // 필터: 검색, 계정, 잔액 유형
                 ui.horizontal_wrapped(|ui| {
                     crate::ime::hangul_edit(
                         ui,
@@ -647,7 +643,6 @@ impl LedgerTab {
                 }
                 // 표가 선택(`selected`)을 고치는 동안에도 줄을 빌려 쓰도록 필드를 따로 빌린다.
                 let visible: Vec<&ResultRow> = review.report.rows.iter().filter(|r| review.filter.shows(r)).collect();
-                // 선택 줄
                 egui::Frame::new()
                     .fill(style::ACCENT_SOFT)
                     .corner_radius(8.0)

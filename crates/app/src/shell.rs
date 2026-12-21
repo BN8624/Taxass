@@ -15,7 +15,6 @@ pub enum Tool {
     Zeropay,
 }
 
-/// 왼쪽 메뉴의 묶음
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Group {
     Withholding,
@@ -41,7 +40,6 @@ impl Tool {
     /// 부가세 화면 위쪽 탭 순서.
     pub const VAT_TABS: [Tool; 4] = [Tool::Vat, Tool::Cpc, Tool::Card, Tool::Zeropay];
 
-    /// 왼쪽 메뉴와 화면 제목에 쓰는 이름
     pub fn label(self) -> &'static str {
         match self {
             Tool::Payroll => "급여·소득 집계",
@@ -53,7 +51,6 @@ impl Tool {
         }
     }
 
-    /// 런처 카드의 이름
     fn launcher_label(self) -> &'static str {
         match self {
             Tool::Ledger => "거래처 원장",
@@ -77,7 +74,6 @@ impl Tool {
     }
 }
 
-/// 지금 보이는 화면
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
     Home,
@@ -97,7 +93,6 @@ fn tile_slot(index: usize) -> (usize, usize) {
     (index / PER_ROW, index % PER_ROW)
 }
 
-/// 런처 홈. 누른 카드의 도구를 돌려준다.
 pub fn home(ui: &mut egui::Ui, version: &str) -> Option<Tool> {
     let mut picked = None;
     egui::Panel::top("home-top")
@@ -418,7 +413,6 @@ fn vat_tab(ui: &mut egui::Ui, tool: Tool, on: bool, enabled: bool) -> egui::Resp
     if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
 
-/// 도구 화면 제목
 pub fn title(ui: &mut egui::Ui, tool: Tool) {
     ui.label(egui::RichText::new(tool.label()).font(style::bold(26.0)).color(style::INK));
     ui.add_space(2.0);

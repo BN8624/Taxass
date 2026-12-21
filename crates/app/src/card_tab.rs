@@ -22,14 +22,12 @@ use crate::widgets::section;
 
 const WARN: Color32 = Color32::from_rgb(180, 83, 9);
 
-/// 작업 스레드가 화면에 보내는 소식.
 enum Event {
     Log(String),
     Checked(Result<Account, String>),
     Fetched(Result<FetchOutput, String>),
 }
 
-/// 지금 하고 있는 일.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Busy {
     Checking,
@@ -45,7 +43,6 @@ enum LoginState {
 
 /// 처음 화면을 열 때 준비하는 것들(연결 통로, 설정, 상호 목록).
 struct Ready {
-    /// 크롬·엣지 확장 프로그램과 잇는 통로.
     bridge: Arc<Bridge>,
     /// 예전에 등록해 둔 상호 목록(아이디로 상호 이름을 찾아 파일 이름에 씀).
     store: Store,
@@ -67,9 +64,7 @@ pub struct CardTab {
     show_guide: bool,
     rx: Option<Receiver<Event>>,
     login: LoginState,
-    /// 이번에 받은 파일(최근 것이 위).
     history: Vec<FetchOutput>,
-    /// 마지막 받기 결과.
     last: Option<Result<FetchOutput, String>>,
     log: Vec<String>,
     /// [사이트 열기] 결과 안내(오류면 Err).
@@ -403,7 +398,6 @@ impl CardTab {
         }
     }
 
-    /// 확장 프로그램 연결 상태와 설치 안내.
     fn extension_ui(&mut self, ui: &mut egui::Ui) {
         // 연결 상태는 작업 스레드가 알리지 않고 바뀌므로 주기적으로 다시 그린다.
         ui.ctx().request_repaint_after(Duration::from_secs(1));

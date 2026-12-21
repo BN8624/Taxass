@@ -64,6 +64,7 @@ cargo build --release -p taxass              # target/release/Taxass.exe (켜져
 - 앱 버전 표시는 `0.1.0 (커밋 7자리)`(`crates/app/build.rs`).
 - 급여 실제 자료 비교: `PAYROLL_REAL_DIR=<폴더> cargo test -p payroll --test real_data -- --include-ignored`. 실제 자료는 저장소에 없고 사용자가 올려야 한다.
 - 테스트 기대값(`crates/*/tests/fixtures`)은 예전 원본 앱(Payroll·tally·건별 html)으로 만든 고정 자료다. 원본 앱과 생성 스크립트는 지워져 다시 만들 수 없다.
+- 금액 기대값을 바꿀 때는 원본 비교 자료를 다시 생성할 수 없으므로 계산 근거를 커밋 설명에 남긴다.
 
 ---
 

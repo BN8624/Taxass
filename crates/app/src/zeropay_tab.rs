@@ -39,7 +39,6 @@ impl Preset {
     ];
 }
 
-/// 연·월
 type Ym = (i32, u32);
 
 /// 한국 시간 기준 이번 달(원본과 같음)
@@ -128,7 +127,6 @@ pub struct ZeropayTab {
     picked: BTreeSet<Uuid>,
     period: Option<(Ym, Ym)>,
     preset: Option<Preset>,
-    /// 업체 등록 창에 입력 중인 상호
     register: Option<String>,
     /// 작업을 시작하는 명령을 보내고 아직 화면 상태를 받지 못함
     awaiting: bool,
@@ -531,7 +529,6 @@ fn job_ui(ui: &mut egui::Ui, model: &Model, job: &zeropay::state::Job, actions: 
     }
 }
 
-/// 폭을 정한 왼쪽 정렬 칸
 fn fixed(ui: &mut egui::Ui, width: f32, label: egui::Label) {
     ui.allocate_ui_with_layout(egui::vec2(width, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.set_width(width);

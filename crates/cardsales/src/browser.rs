@@ -34,7 +34,6 @@ impl BrowserKind {
     }
 }
 
-/// 고른 방식의 브라우저.
 pub enum Browser {
     Ego(Ego),
     Extension(Extension),
@@ -78,7 +77,6 @@ pub struct FetchResult {
     pub content_type: String,
 }
 
-/// 브라우저 작업 한 번의 결과.
 pub struct JobOutput {
     pub member_id: Option<String>,
     pub groups: Vec<MerchantGroup>,

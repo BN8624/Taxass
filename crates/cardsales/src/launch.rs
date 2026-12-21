@@ -9,7 +9,6 @@ use anyhow::{Context, Result};
 
 use crate::browser::BrowserKind;
 
-/// 사이트를 열 브라우저
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Launcher {
     Chrome,
@@ -69,7 +68,6 @@ impl Launcher {
         registered.into_iter().chain(self.install_paths(|v: &str| std::env::var_os(v))).find(|p| p.is_file())
     }
 
-    /// 찾아 둔 실행 파일로 주소를 연다.
     pub fn open(self, exe: &std::path::Path, url: &str) -> Result<()> {
         std::process::Command::new(exe)
             .arg(url)

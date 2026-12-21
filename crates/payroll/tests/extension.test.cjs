@@ -941,7 +941,7 @@ const ALL_ACCOUNTS = "/smarta/sabk0107/acctit_list/";
 const ACCOUNT_PRINT = "/smarta/sabk0107/print/";
 const OPENING_PRINT = "/smarta/sabm0109/print_01/";
 const TRIAL = "/smarta/sacl0104/account/";
-// bsflist_01·acctit_list 모양은 2026-12-21 실제 응답과 같다(bsflist는 배열, acctit_list는 {data}).
+// bsflist_01은 배열, acctit_list는 {data}를 반환한다.
 const ACCOUNTS = [
   { cd_acctit: "10800", nm_acctit: "외상매출금", mn_amt: 5000, tot: 5000, cd_bjoh: 0 },
   { cd_acctit: "25300", nm_acctit: "미지급금", mn_amt: "3000", tot: "3000", cd_bjoh: "0" },
@@ -975,7 +975,7 @@ function ledgerServer(b, from, to, change = () => {}) {
         entry(1, to, "구입", 0, 400, 3400),
       ] },
     },
-    // 합계잔액시산표 div=1 모양(2026-12-21 실측): gubun 1·2는 분류, 3은 계정. llp 차변잔액, rrp 대변잔액.
+    // 시산표의 gubun 1·2는 분류, 3은 계정이다.
     [TRIAL]: { main_sum: {}, bigclass_rows: [], main_rows: [
       { gubun: 1, nm_name: "유 동 자 산", cd_acctit: "", llp: 9, rrp: 0 },
       { gubun: 3, nm_name: "외 상 매 출 금", cd_acctit: "10800", llp: 5500, rrp: 0, l_prc: 5700, r_prc: 200 },

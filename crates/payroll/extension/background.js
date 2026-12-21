@@ -108,7 +108,6 @@ function failJob(message) {
   send({ id, type: "failed", message });
 }
 
-// 연결이 끊겼으면 30초마다 다시 잇는다.
 chrome.alarms.create("reconnect", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener(connect);
 chrome.runtime.onStartup.addListener(connect);

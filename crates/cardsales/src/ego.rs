@@ -135,7 +135,6 @@ impl Ego {
     }
 }
 
-/// 스크립트 한 번 실행 동안 모은 소식.
 struct Progress {
     session: Option<(Option<String>, Vec<MerchantGroup>)>,
     results: Vec<Option<FetchResult>>,

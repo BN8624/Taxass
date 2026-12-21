@@ -25,7 +25,6 @@ pub fn pipe_name() -> String {
     format!(r"\\.\pipe\card_sales_bridge_{user}")
 }
 
-/// 연결된 브라우저 하나.
 #[derive(Clone)]
 struct Client {
     #[cfg_attr(not(windows), allow(dead_code))]

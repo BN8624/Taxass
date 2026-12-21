@@ -59,7 +59,6 @@
   chrome.runtime.onInstalled.addListener(connect);
   connect();
 
-  // 사이트 탭 중 가장 최근에 본 것.
   async function siteTab(base) {
     const tabs = await chrome.tabs.query({ url: base + "/*" });
     tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));

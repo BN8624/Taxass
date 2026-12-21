@@ -24,7 +24,6 @@ struct CompanyForm {
     editing: Option<String>,
     /// 저장한 뒤 바로 다시 처리할지(구분요망에서 계정 예외를 추가할 때)
     reprocess: bool,
-    /// 입력 칸 위에 보여 줄 안내
     note: String,
     name: String,
     industry: &'static str,

@@ -501,9 +501,6 @@ fn books_list_by_company_then_year_and_delete_takes_one_book_with_its_history() 
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-// ── 중도퇴사 명단 기준 판정(2026-12-18 지시) ──
-// 가상 사원: 01 가상갑은 1~12월 매달 지급 1,000·소득세 10, 02 가상을은 1~`last`월 지급 2,000·소득세 20이고
-// 마지막 달 소득세만 `last_tax`다. 지방소득세는 소득세의 1/10.
 fn salary_month(m: u32, last: u32, last_tax: i64) -> Sheet {
     let mut people: Vec<(&str, &str, i64, i64)> = vec![("01", "가상갑", 1_000, 10)];
     if m <= last {

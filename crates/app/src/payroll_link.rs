@@ -118,7 +118,6 @@ fn ledger_site(v: &Value) -> Option<LedgerSite> {
     (!accounts.is_empty()).then_some(LedgerSite { company, company_code, gisu, tab_id, from, to, accounts })
 }
 
-/// 확장 프로그램이 알려 온 것.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub enum Event {
@@ -489,7 +488,6 @@ impl Link {
         }
     }
 
-    /// 쌓인 소식을 꺼낸다.
     pub fn take_events(&self) -> Vec<Event> {
         std::mem::take(&mut self.state.lock().unwrap().events)
     }

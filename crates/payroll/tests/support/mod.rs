@@ -159,7 +159,7 @@ pub fn compare(expected: &[u8], actual: &[u8]) -> Vec<String> {
             diffs.push(format!("{sheet} 모양: 기대 {sx:?} / 실제 {sy:?}"));
         }
         let rows = |s: &Element| -> Vec<BTreeMap<String, String>> {
-            // 행 높이는 원본과 일부러 다르다: 출력물에 정정값을 손으로 적도록 월별~총계 줄을 높인다(2026-12-18).
+            // [PAY-D08]
             let rows = s.child("sheetData").map(|d| d.children_named("row").map(attrs).collect::<Vec<_>>());
             rows.unwrap_or_default()
                 .into_iter()

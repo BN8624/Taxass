@@ -6,14 +6,11 @@
 
 use crate::ledger::Ledger;
 
-/// 한 사원의 한 달 급여대장 행
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EmployeeMonth {
-    /// 지급액계
     pub gross: i64,
     /// 자가운전(보조비)
     pub vehicle: i64,
-    /// 식대
     pub meal: i64,
     /// 소득세·지방소득세
     pub tax: [i64; 2],
@@ -29,7 +26,6 @@ impl EmployeeMonth {
 pub struct Employee {
     pub code: String,
     pub name: String,
-    /// 월(1~12)
     pub months: [Option<EmployeeMonth>; 13],
     /// 원본 규칙으로 추정한 퇴사월
     pub inferred_exit: Option<u32>,
