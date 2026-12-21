@@ -1,168 +1,204 @@
 # 점검 목록
 
-병합 검수와 전체 점검에서 넣어 볼 입력과 기대 결과. 가짜 자료로만 돌린다(HANDOFF 2.1·2.4).
+병합 검수와 전체 점검에서 넣어 볼 입력, 지금 결과, 목표 결과. 가짜 자료로만 돌린다([HANDOFF 2.1](HANDOFF.md#21-자료보안)).
 
-- 기대: **막힘**(저장·마감 안 됨), **확인**(사람이 한 번 확인한 뒤 진행, 확인 기록이 결과에 남음), **통과**(정상 대조군).
-- 시험: 지금 이 동작을 지키는 시험. Rust는 함수 이름, `ext:`는 `crates/payroll/tests/extension.test.cjs`, `zp:`는 `crates/zeropay/tests/portal.test.cjs`의 시험 이름 앞부분, `사례:`는 `crates/vat/tests/fixtures/cases.json` 사례. **시험 없음**은 시험으로 옮길 것.
-- 시험 칸은 `fe3934b` 기준. 시험을 추가·삭제하면 이 표도 고친다.
+- 결과: **막힘**(저장·반영·마감 안 함), **사용자 확인**(확인하면 진행, 확인 기록이 남음), **재조회 안내**(그 자료를 반영하지 않고 다시 받거나 원천을 다시 넣게 함), **비교 불가**(결과는 내되 대조 못 한 부분을 표시), **통과**. `미확인`은 실자료로 보지 않음, `미정`은 목표를 정하지 않음.
+- 목표가 `같음`이 아닌 행이 고칠 것이다. 목록은 맨 아래.
+- 확인 위치: 파일(결과 엑셀·인쇄), 창(확인 창·화면 경고), 로그(작업 기록).
+- 시험: 그 시험이 실제로 보는 범위만 적는다. 넘는 부분은 `시험 없음:`. Rust는 함수 이름, `ext`는 `crates/payroll/tests/extension.test.cjs`, `zp`는 `crates/zeropay/tests/portal.test.cjs`의 시험 이름 앞부분, `사례`는 `crates/vat/tests/fixtures/cases.json`.
+- 기준 `edfc209`. 시험이나 동작이 바뀌면 그 행을 고친다.
 
-## 병합 검수 (바뀐 경로만)
+## 병합 검수
 
-1. diff에서 바뀐 함수가 받거나 읽는 입력을 적는다.
-2. 아래 공통 C1~C10 중 그 입력에 해당하는 것을 모두 넣어 본다. 고친 경로뿐 아니라 같은 함수를 쓰는 다른 경로도 본다.
-3. 새로 막은 입력마다 정상 대조군(같은 표의 통과 행)을 함께 돌린다. 새 차단이 정상 자료를 막으면 확인으로 낮출지 묻는다.
-4. 새 시험이 그 입력을 실제로 넣고 결과 값까지 보는지 읽는다. 앞뒤가 같은지만 보는 시험은 둘 다 틀려도 통과한다.
-5. 이 문서의 해당 행 시험 칸을 고친다. HANDOFF 3장 명령을 모두 통과시킨다.
+1. 바뀐 함수, 그 함수를 같이 쓰는 경로를 적는다.
+2. 그 경로의 행과 해당 공통 입력(C1~C10)을 넣는다. 새로 막은 입력마다 같은 기능의 통과 행을 정상 대조군으로 함께 돌린다.
+3. 새 시험이 그 입력을 넣고 결과 값까지 보는지 읽는다. 앞뒤가 같은지만 보는 시험은 둘 다 틀려도 통과한다.
+4. 그 행의 현재·시험 칸을 고친다.
+5. CI와 같은 가상 시험(fmt, clippy, `cargo test`, 두 node 시험)을 돌린다. 부가세 원본 비교는 부가세 경로가 바뀔 때만.
 
 ## 전체 점검
 
-1. HANDOFF 3장 명령과 부가세 원본 비교를 돌린다.
-2. 기능 표의 모든 행을 돌린다. 시험이 있는 행은 시험 통과로 갈음하되 4번(병합 검수)처럼 시험이 그 입력을 넣는지 한 번 읽는다. 시험 없음 행은 직접 재현한다.
-3. 최근에 바뀌지 않은 경로에도 C1~C10을 모두 넣는다. 놓친 결함은 주로 예전 경로에 새 입력 유형을 넣지 않아서 생겼다.
+언제: 배포 전, 공통 입력 처리나 계산이 바뀔 때, 여러 기능에서 비슷한 문제가 나왔을 때.
+
+1. CI와 같은 가상 시험과 부가세 원본 비교([HANDOFF 3](HANDOFF.md#3-작업-절차)). 원본 비교는 기대값 생성기가 없어 계산을 지키는 거의 유일한 장치라 늘 돌린다.
+2. 모든 행을 돌린다. 시험이 있는 부분은 시험 통과로 갈음하고, `시험 없음` 부분은 직접 재현한다.
+3. 바뀌지 않은 경로에도 C1~C10을 모두 넣는다. 놓친 결함은 주로 예전 경로에 새 입력 유형을 넣지 않아서 생겼다.
 4. 표에 없는 입력으로 틀린 결과가 저장되면 행을 추가한다.
-5. 실사이트·실자료로만 알 수 있는 것은 `미확인`으로 두고 사용자 승인 뒤 조회만 한다. 확인한 모양은 가짜 자료 시험으로 고정하고 시험 칸을 채운다. 결과는 HANDOFF 7장에 한 줄.
+5. `미확인`은 사용자 승인 뒤 조회만 한다([HANDOFF 2.4](HANDOFF.md#24-외부-사이트-위하고여신협회제로페이)). 확인한 모양은 가짜 자료 시험으로 고정하고, 관찰은 [HANDOFF 7](HANDOFF.md#7-점검변경-이력-최신이-위-그-전은-git-log), 남은 미확인은 [HANDOFF 6](HANDOFF.md#6-남은-일--미정)에 적는다.
 
-## 공통
+## 공통 입력
 
-| # | 입력 | 기대 |
+| # | 입력 | 목표 |
 |---|---|---|
-| C1 | 업체 고정: 받는 중 앱의 업체·장부 변경, 사이트 탭의 업체·기수 변경, 같은 상호의 다른 업체코드, 다른 업체 파일 | 막힘 |
-| C2 | 응답 실패·이전 화면: 요청 실패, 시간 초과, 늦게 온 예전 응답, 이전 조회 결과가 남은 화면, 로그인 화면이 온 경우 | 막힘 또는 확인. 자료 없음·완료로 보지 않음 |
-| C3 | 빈 결과: 0건은 이번 요청의 성공 응답이나 사이트의 명시적 무거래 표시가 있을 때만 | 근거 없으면 확인 |
-| C4 | 일부 기간: 요청보다 짧은 조회기간, 빠진 달·날, 요청 밖 날짜의 행, 다음 쪽이 남음, 이미 마감된 기간 | 막힘(진짜 무거래 달은 확인) |
-| C5 | 연도 섞임: 다른 연도·기수의 이월이나 파일, 합계가 우연히 같은 경우 포함 | 막힘. 연도를 넘는 기수는 통과 |
-| C6 | 빠진 칸: 필수 열·금액 키 없음, null, `#VALUE!` 같은 오류 셀 | 막힘(0으로 보지 않음). 0원·음수·쉼표 글자 숫자는 통과 |
-| C7 | 날짜형 칸: 같은 날짜를 엑셀 날짜형, 서식 없는 일련번호, 글자로 | 같은 날짜로 읽거나 막힘. 일련번호 글자로 저장하지 않음 |
-| C8 | 표 여러 개: 자료 시트·표·탭 둘 이상, 안내 탭의 예시 기간, 탭마다 다른 회사 | 막힘 또는 확인 |
-| C9 | 원천 바뀜: 처리 뒤 같은 경로 파일 교체, 저장 창이 열린 사이 교체, 다른 창의 장부 변경 | 저장·인쇄·마감 막힘 |
-| C10 | 확인받은 예외(무거래 달, 기간 못 읽음, 시산표 불일치, 제외한 행) | 결과 파일에 남음 |
+| C1 | 업체: 받는 중 앱의 업체·장부 변경, 사이트의 업체·기수·로그인 계정 변경, 같은 상호의 다른 업체코드, 다른 업체 파일 | 막힘. 상호 표기만 다르면 사용자 확인 |
+| C2 | 응답: 요청 실패, 시간 초과, 늦게 온 예전 응답, 이전 조회 결과가 남은 화면, 로그인 화면 | 막힘 또는 재조회 안내. 자료 없음·완료로 보지 않음 |
+| C3 | 빈 결과: 이번 요청의 성공 응답이나 사이트의 명시적 무거래 표시만 0건 근거 | 근거 없으면 재조회 안내 |
+| C4 | 기간: 요청보다 짧은 조회기간, 빠진 달·날, 요청 밖 날짜, 다음 쪽 남음, 마감된 기간 | 막힘. 진짜 무거래 달은 사용자 확인 |
+| C5 | 연도: 다른 연도·기수의 이월이나 파일(합계가 같아도) | 막힘. 연도를 넘는 기수는 통과 |
+| C6 | 빠진 값: 필수 열·키 없음, null, 빈칸, 오류 셀 | 막힘(0으로 보지 않음). 0원·음수·쉼표 숫자는 통과 |
+| C7 | 날짜·번호 칸: 날짜형, 일련번호, 글자, 1904 기준, 앞자리 0 | 같은 값으로 읽거나 막힘 |
+| C8 | 표 여러 개: 자료 시트·표·탭 둘 이상, 안내 탭의 예시 기간, 탭마다 다른 회사 | 자료가 둘이면 막힘. 자료+안내 탭은 통과 |
+| C9 | 원천 바뀜: 처리 뒤 같은 경로 교체, 저장 창이 열린 사이 교체, 다른 창의 장부 변경 | 막힘 |
+| C10 | 예외 기록: 확인받은 예외, 대조 못 한 부분, 뺀 행 | 결과 파일에 남음 |
 
 ## 급여 — `crates/payroll`, `payroll_tab`, 확장 급여 받기
 
-| 입력 | 기대 | 시험 |
-|---|---|---|
-| C1 결과가 오기 전 장부·업체 변경 | 늦은 결과 버림 | `late_result_is_ignored_after_book_change`, `new_site_does_not_inherit_last_company_state` |
-| C1 다른 업체·연도·종류의 원천 | 막힘 | `download_checks_annual_type_employer_and_year_before_replacing` |
-| C1 같은 상호 두 업체 | 업체코드 선택 | `duplicate_company_name_requires_choosing_the_code` |
-| C1 확장 확인 뒤 탭·업체·기수 변경 | 막힘 | ext `확인만으로는 창 이동이나 다운로드가 없고` |
-| C1 이름에 업체가 없는 일용직·사업·기타 파일을 손으로 넣음 | 확인(원천 연결 확인 창 경고, HANDOFF 6) | 시험 없음 |
-| C2 화면 방식, 응답 없이 남은 빈 표 | 확인 | ext `화면의 빈 퇴직소득 표`, ext `조회 표를 못 찾은 경우와 빈 표를 구분` |
-| C2 늦은 예전 완료, 다른 달 파일, 받는 중 새로고침 | 반영 안 함 | ext `이전 요청의 늦은 완료`, ext `다른 달의 급여대장을`, ext `받는 도중 새로고침` |
-| C2 서버 길 막힘, 탭의 업체 정보 불일치 | 화면으로 받음 | ext `서버 길이 막히거나` |
-| C3 월 구분 목록이 빔 | 그 달 지급 조회의 정상 응답까지 있어야 자료 없음 | ext `월 구분 목록` |
-| C3 서버가 `pay_right` 빈 배열 | 0원 반영(알려진 한계) | 시험 없음 |
-| C3 사원코드 빈 퇴직 행에 이름·금액 | 막힘(행 번호) | `audit_retirement_with_name_and_money_without_code_is_not_an_empty_period` |
-| C3 확인된 빈 종류 | 재조회 안 함, 결과에서 뺌 | `retry_skips_what_was_confirmed_empty_after_the_download`, `income_confirmed_empty_stays_out_of_the_result` |
-| C3 아무것도 못 받음 | 장부 유지, 재시도 | `nothing_received_keeps_the_book_and_offers_retry` |
-| C4 일부 달만 도착 | 받은 것만 반영, 나머지만 재시도 | `partial_download_applies_what_arrived_and_retries_only_the_rest` |
-| C4 빠진 달 | 0으로 안 봄. `빠진 달은 급여 없음` 체크만 0 | `partial_preview_never_counts_missing_as_zero_and_keeps_prior_separate`, `only_rows_with_unfilled_open_months_offer_the_no_data_check`, `missing_pay_needs_confirmation_and_manual_replacement_affects_one_month` |
-| C4 중간 한 달만 서버 실패 | 받은 달 재조회 안 함 | ext `2월의 명시적 빈 응답 뒤` |
-| C4 마감된 기간 | 받기에서 빠짐, 덮어쓰지 않음 | `a_closed_period_is_excluded_from_import_and_double_checked_on_receipt`, `annual_import_does_not_zero_unselected_or_overwrite_closed_rows` |
-| C5 익월지급, 전년 12월 퇴사자 | 다음 해 마감까지 분류 유지(`[PAY-D02]`) | `audit_rollover_preserves_december_listed_leaver_through_next_close` |
-| C5 익월지급인데 전년 12월 대장 없음 | 막힘 | `deferred_pay_needs_prior_december_and_semiannual_filing` |
-| C5 전년 장부 없음·삭제 | 이월 사용 전 확인, 마감된 이월 유지 | `audit_missing_previous_book_requires_verification_before_using_carry`, `removing_source_book_does_not_change_closed_carry` |
-| C6 서버 응답의 합계 키 없음·null, 사원 교체·중복 | 확인. 0원·순서 변경은 통과 | ext `서버 급여: 필수 합계 누락` |
-| C6 연말정산 세목 상세와 합계 다름 | 막힘 | `audit_mismatched_annual_settlement_total_rejects_source` |
-| C8 지원 원천 시트가 둘인 파일 | 막힘 | 시험 없음 |
-| C9 대기 파일을 넣기 전에 교체 | 장부 안 바뀜 | `changed_queued_source_never_updates_the_book_after_confirmation` |
-| C9 다른 창이 장부 변경·재생성 | 저장·인쇄·마감 막힘 | `audit_other_window_changed_the_book_so_output_is_not_current`, `audit_recreated_book_does_not_accept_previous_review` |
+| ID | 입력 | 현재 | 목표 | 위치 | 시험 |
+|---|---|---|---|---|---|
+| 급여-C1-01 | 결과가 오기 전 장부·업체 변경 | 늦은 결과 버림 | 같음 | 로그 | `late_result_is_ignored_after_book_change`, `new_site_does_not_inherit_last_company_state` |
+| 급여-C1-02 | 다른 업체·연도·종류의 원천 | 막힘, 장부 유지 | 같음 | 창 | `download_checks_annual_type_employer_and_year_before_replacing` |
+| 급여-C1-03 | 같은 상호 두 업체 | 사용자 확인(업체코드 선택) | 같음 | 창 | `duplicate_company_name_requires_choosing_the_code` |
+| 급여-C1-04 | 확장 확인 뒤 탭·업체·기수 변경 | 막힘 | 같음 | 로그 | ext `확인만으로는 창 이동이나 다운로드가 없고` |
+| 급여-C1-05 | 이름에 업체가 없는 일용직·사업·기타 파일을 손으로 넣음 | 사용자 확인(원천 연결 확인 창 경고) | 같음 | 창 | 시험 없음 |
+| 급여-C2-01 | 화면 방식, 이번 조회 응답 없이 남은 빈 표 | 재조회 안내(그 종류 미반영) | 같음 | 로그 | ext `화면의 빈 퇴직소득 표`, ext `조회 표를 못 찾은 경우와 빈 표를 구분` |
+| 급여-C2-02 | 늦은 예전 완료, 다른 달 파일, 받는 중 새로고침 | 반영 안 함 | 같음 | 로그 | ext `이전 요청의 늦은 완료`, ext `다른 달의 급여대장을`, ext `받는 도중 새로고침` |
+| 급여-C2-03 | 서버 길 막힘, 탭의 업체 정보 불일치 | 화면 방식으로 받음 | 같음 | 로그 | ext `서버 길이 막히거나` |
+| 급여-C3-01 | 월 구분 목록이 빔 | 그 달 지급 조회의 정상 응답까지 있어야 자료 없음 | 같음 | 로그 | ext `월 구분 목록` |
+| 급여-C3-02 | 서버 `pay_right`가 빈 배열 | 그 달 자료 없음, 파일 없음. 서버가 잘못 준 빈 배열과 구별 못 함(한계) | 같음 | 로그 | ext `서버에서 바로 받으면` |
+| 급여-C3-03 | 사원코드 빈 퇴직 행에 이름·금액 | 막힘(행 번호) | 같음 | 창 | `audit_retirement_with_name_and_money_without_code_is_not_an_empty_period` |
+| 급여-C3-04 | 확인된 빈 종류 | 재조회 안 함, 결과에서 뺌 | 같음 | 파일 | `retry_skips_what_was_confirmed_empty_after_the_download`, `income_confirmed_empty_stays_out_of_the_result` |
+| 급여-C3-05 | 아무것도 못 받음 | 재조회 안내, 장부 유지 | 같음 | 창 | `nothing_received_keeps_the_book_and_offers_retry` |
+| 급여-C4-01 | 일부 달만 도착 | 받은 것만 반영, 나머지 재조회 안내 | 같음 | 창 | `partial_download_applies_what_arrived_and_retries_only_the_rest` |
+| 급여-C4-02 | 빠진 달 | 0으로 안 봄. `빠진 달은 급여 없음` 체크만 0 | 같음 | 파일 | `partial_preview_never_counts_missing_as_zero_and_keeps_prior_separate`, `only_rows_with_unfilled_open_months_offer_the_no_data_check`, `missing_pay_needs_confirmation_and_manual_replacement_affects_one_month` |
+| 급여-C4-03 | 중간 한 달만 서버 실패 | 받은 달 재조회 안 함 | 같음 | 로그 | ext `2월의 명시적 빈 응답 뒤` |
+| 급여-C4-04 | 마감된 기간 | 받기에서 빠짐, 덮어쓰지 않음 | 같음 | 창 | `a_closed_period_is_excluded_from_import_and_double_checked_on_receipt`, `annual_import_does_not_zero_unselected_or_overwrite_closed_rows` |
+| 급여-C5-01 | 익월지급, 전년 12월 퇴사자 | 다음 해 마감까지 분류 유지(`[PAY-D02]`) | 같음 | 파일 | `audit_rollover_preserves_december_listed_leaver_through_next_close` |
+| 급여-C5-02 | 익월지급인데 전년 12월 대장 없음 | 막힘 | 같음 | 창 | `deferred_pay_needs_prior_december_and_semiannual_filing` |
+| 급여-C5-03 | 전년 장부 없음·삭제 | 재조회 안내(전년 원천 다시 넣기), 마감된 이월은 유지 | 같음 | 창 | `audit_missing_previous_book_requires_verification_before_using_carry`, `removing_source_book_does_not_change_closed_carry` |
+| 급여-C6-01 | 서버 응답의 합계 키 없음·null, 사원 교체·중복 | 재조회 안내(그 달 미반영). 0원·순서 변경은 통과 | 같음 | 로그 | ext `서버 급여: 필수 합계 누락` |
+| 급여-C6-02 | 연말정산 세목 상세와 합계 다름 | 막힘 | 같음 | 창 | `audit_mismatched_annual_settlement_total_rejects_source` |
+| 급여-C7-01 | 지급일이 일련번호·날짜 글자 | 같은 날짜 | 같음 | 파일 | `pay_dates` |
+| 급여-C7-02 | 귀속년월이 날짜형 칸 | 같은 연월 | 같음 | 파일 | 시험 없음(`pay_dates`는 지급일만) |
+| 급여-C8-01 | 지원 원천 시트가 둘인 파일 | 막힘 | 같음 | 창 | 시험 없음 |
+| 급여-C9-01 | 대기 파일을 넣기 전에 교체 | 막힘, 장부 안 바뀜 | 같음 | 창 | `changed_queued_source_never_updates_the_book_after_confirmation` |
+| 급여-C9-02 | 다른 창이 장부 변경·재생성 | 막힘 | 같음 | 창 | `audit_other_window_changed_the_book_so_output_is_not_current`, `audit_recreated_book_does_not_accept_previous_review` |
+| 급여-C9-03 | 받은 자료를 반영하지 않음 | 기존 장부 유지 | 같음 | 창 | `download_checks_annual_type_employer_and_year_before_replacing`. 시험 없음: 원천 파일 보존 |
 
 ## 부가세 — `crates/vat`, `vat_tab`, 확장 부가세 받기
 
-| 입력 | 기대 | 시험 |
-|---|---|---|
-| C1 받는 중 업체 변경, 완료 때 업체 다름 | 적용 안 함 | `completed_download_uses_only_the_approved_company_settings`, `no_local_company_means_no_direct_download` |
-| C1 위하고 상호와 업체 이름 다름 | 확인 | 시험 없음 |
-| C1 인사 메인화면(연도 제목), 주소와 제목의 기수 다름 | 막힘 | ext `부가세: 연도만 표시하는 인사 탭`, ext `거래처원장·부가세: 주소의 기수와 제목의 기수가` |
-| C2 서버 실패 | 파일 없이 끝, 앱에 알림 | ext `부가세 매입매출장을 받다 서버가 막히면` |
-| C4 수동 파일 조회기간이 과세기간보다 짧음, 기간 둘, 시작>끝 | 막힘 | `manual_period_compares_full_days_and_only_the_transaction_sheet_heading` |
-| C4 조회기간 이름표는 있으나 날짜를 못 읽음, 머리말 없음 | 확인(출처·기간마다 한 번, 검산 시트에 기록) | `unreadable_manual_heading_requires_one_confirmation_for_the_same_source_and_period`, `manual_ledger_without_a_period_heading_asks_once_before_saving` |
-| C4 과세기간 안 무거래 달 | 수동은 확인, 직접 받기는 정보 줄 | `manual_missing_month_does_not_export_without_consent`, `each_filing_period_flags_a_month_with_no_purchase_or_sale_without_failing_amount_checks` |
-| C5 연도를 넘는 기수 | 통과 | ext `9월말 법인은 기수 시작 연도`, 사례: `연도넘김-전자없음` |
-| C6 응답 금액 키 없음·null, 공급가액+세액≠합계 | 파일 넘기지 않음 | ext `부가세: 공급가액·세액·합계 누락` |
-| C6 수동 파일 필수 열 없음, 금액·날짜 오류 | 막힘 | `every_case_matches_original_outcome` 사례: `오류-열없음`·`오류-금액`·`오류-날짜없음`·`오류-날짜형식` |
-| C6 세목 사용 업체의 5자리 계정 | 앞 3자리 계정으로 분류 | `detailed_asset_account_keeps_source_code_and_specific_override` |
-| C6 55.수입 행의 공급가액+부가세≠합계 | 미확인(HANDOFF 6) | 시험 없음 |
-| C7 수동 파일 날짜가 엑셀 날짜형 | 같은 날짜 | 시험 없음(`dates`는 글자와 서식 없는 숫자만) |
-| C8 필수 열을 갖춘 원장 시트 둘 | 막힘 | 사례: `오류-원장두개` |
-| C9 처리 뒤 같은 경로 파일 교체 | 저장·기간 변경 막힘 | `same_path_replaced_workbook_cannot_export_or_change_period` |
-| C9 결과 뒤 업체 설정 파일 손상 | 저장 막힘 | `unreadable_settings_do_not_allow_export_of_cached_result` |
-| 신고서 대조: 다른 업체 신고서 | 막힘 | `wrong_company_blocks_even_when_all_amounts_match`, `shipped_worker_accepts_real_files_and_rejects_wrong_company` |
+| ID | 입력 | 현재 | 목표 | 위치 | 시험 |
+|---|---|---|---|---|---|
+| 부가세-C1-01 | 받는 중 앱에서 업체 변경 | 완료 결과 적용 안 함 | 같음 | 창 | `completed_download_uses_only_the_approved_company_settings`(앱 선택 변경만), `no_local_company_means_no_direct_download` |
+| 부가세-C1-02 | 위하고 상호와 Taxass 업체 이름 다름 | 받기 전 사용자 확인 | 같음 | 창 | 시험 없음 |
+| 부가세-C1-03 | 인사 메인화면, 주소와 제목의 기수 다름 | 막힘 | 같음 | 로그 | ext `부가세: 연도만 표시하는 인사 탭`, ext `거래처원장·부가세: 주소의 기수와 제목의 기수가` |
+| 부가세-C1-04 | 수동 파일 머리말의 회사명이 선택 업체와 다름 | 대조 안 함, 선택 업체로 처리 | 사용자 확인(상호 표기 차이가 있어 막지 않음) | 창 | 시험 없음 |
+| 부가세-C2-01 | 서버 실패 | 막힘, 파일 없음 | 같음 | 로그 | ext `부가세 매입매출장을 받다 서버가 막히면` |
+| 부가세-C4-01 | 수동 조회기간이 과세기간보다 짧음, 서로 다른 기간 둘, 시작이 끝보다 늦음 | 막힘. 같은 기간 반복은 통과 | 같음 | 창 | `manual_period_compares_full_days_and_only_the_transaction_sheet_heading` |
+| 부가세-C4-02 | 기간 이름표는 있으나 날짜를 못 읽음, 머리말 없음 | 사용자 확인(출처·기간마다 한 번, 검산 시트에 기록) | 같음 | 창·파일 | `unreadable_manual_heading_requires_one_confirmation_for_the_same_source_and_period`, `manual_ledger_without_a_period_heading_asks_once_before_saving` |
+| 부가세-C4-03 | 과세기간 안 무거래 달 | 수동은 사용자 확인, 직접 받기는 정보 줄 | 같음 | 창·파일 | `manual_missing_month_does_not_export_without_consent`, `each_filing_period_flags_a_month_with_no_purchase_or_sale_without_failing_amount_checks` |
+| 부가세-C5-01 | 연도를 넘는 기수 | 기간마다 원본과 같은 검산 결과(통과·실패가 섞임) | 같음 | 파일 | 사례 `연도넘김-전자없음`, ext `9월말 법인은 기수 시작 연도` |
+| 부가세-C6-01 | 응답 금액 키 없음·null, 공급가액+세액≠합계 | 막힘, 파일 안 넘김 | 같음 | 로그 | ext `부가세: 공급가액·세액·합계 누락` |
+| 부가세-C6-02 | 수동 필수 열 없음, 금액·날짜 오류 | 막힘 | 같음 | 창 | 사례 `오류-열없음`·`오류-금액`·`오류-날짜없음`·`오류-날짜형식` |
+| 부가세-C6-03 | 세목 사용 업체의 5자리 계정 | 5자리 개별 규칙 먼저, 없으면 앞 3자리 계정 | 같음 | 파일 | `detailed_asset_account_keeps_source_code_and_specific_override` |
+| 부가세-C6-04 | 55.수입 행의 공급가액+부가세≠합계 | 막힘(파일 전체) | 미정(`미확인`, HANDOFF 6) | 창 | 시험 없음 |
+| 부가세-C7-01 | 수동 파일 날짜가 엑셀 날짜형 | 같은 날짜 | 같음 | 파일 | `every_case_matches_original_outcome`(사례 원장의 날짜 칸이 날짜형, 출력 날짜까지 비교) |
+| 부가세-C8-01 | 필수 열을 갖춘 원장 시트 둘 | 막힘 | 같음 | 창 | 사례 `오류-원장두개` |
+| 부가세-C9-01 | 처리 뒤 같은 경로 파일 교체 | 저장·기간 변경 막힘 | 같음 | 창 | `same_path_replaced_workbook_cannot_export_or_change_period` |
+| 부가세-C9-02 | 결과 뒤 업체 설정 파일 손상 | 막힘 | 같음 | 창 | `unreadable_settings_do_not_allow_export_of_cached_result` |
+| 부가세-신고-01 | 신고서: 다른 업체 | 막힘 | 같음 | 창 | `wrong_company_blocks_even_when_all_amounts_match`, `shipped_worker_accepts_real_files_and_rejects_wrong_company` |
+| 부가세-신고-02 | 신고서: 다른 기간, 예정·확정 체크 없음, 회전 | 막힘 | 같음 | 창 | `wrong_period_unchecked_kind_and_rotation_are_blocked` |
+| 부가세-신고-03 | 신고서: 본지 중복, 글자 없음 | 막힘 | 같음 | 창 | `duplicate_body_and_missing_text_are_blocked` |
 
 ## 거래처 원장 — `crates/ledger`, `ledger_tab`, 확장 원장 받기
 
-| 입력 | 기대 | 시험 |
-|---|---|---|
-| C1 데이터 탭이나 반복 머리말의 회사가 다름 | 막힘 | `refuses_mixed_companies_in_either_data_workbook`, `different_companies_in_first_or_repeated_page_headers_block_both_workbooks` |
-| C1 회사명 없는 탭 | 미리보기만, 출력은 확인 | `unlabeled_tab_can_be_previewed_but_not_output_without_confirmation` |
-| C1 앱이 정한 업체코드·기수·조회기간과 파일 다름 | 막힘 | `selected_company_code_term_and_range_must_match_both_files`, ext `거래처원장: Taxass에서 정한 업체와 기수가`, ext `거래처원장: 같은 상호·기수라도` |
-| C2 원장 응답 누락·다른 업체·금액 이상·서버 실패 | 파일 쌍 넘기지 않음 | ext `거래처원장: 누락·다른 업체` |
-| C2 계정 고를 때 본 이월과 받은 이월 다름 | 재조회 | ext `거래처원장: 계정선택의 이월과` |
-| C3 기중에 생긴 계정만 선택 | 이월 비어도 통과 | ext `거래처원장: 기중에 생긴 계정만` |
-| C4 수동 원장 연중 일부 기간, 예전 초기이월 | 막힘 | `manual_partial_period_or_different_openings_cannot_produce_balances`, `a_short_manual_range_needs_more_than_a_helper_looking_ledger` |
-| C4 직접 받기 파일을 엑셀로 재입력(진행 중 기수, 짧은 첫 기수, 거래 없음) | 직접 받기와 같은 결과 | `print_export_and_direct_pair_give_identical_reviews`, `reopened_helper_fiscal_year_uses_last_posting_month_and_same_buckets`, `reopened_helper_short_first_term_uses_last_posting_month`, `reopened_helper_without_postings_uses_fiscal_end` |
-| C4 직접 받기 모양인데 업체·기수·조회 범위 다름, 구형 짧은 기수 | 막힘(구형은 다시 받기 안내) | `reimported_helper_needs_matching_company_term_and_entire_query`, `only_legacy_short_helper_reimports_need_the_new_helper` |
-| C4 초기이월 합계와 전기이월 차이 | 직접 받기만 '거래처 없음' 한 줄, 수동은 막힘 | `partial_vendor_openings_leave_the_gap_as_one_line_without_a_vendor`, `manual_partial_period_or_different_openings_cannot_produce_balances` |
-| C5 다른 연도 초기이월(합계 같음) | 막힘(직접·엑셀 모두) | `direct_rejects_prior_year_openings_even_if_the_total_matches`, `names_both_years_when_the_files_disagree` |
-| C5 9월말 기수 | 통과 | `direct_print_pair_keeps_fiscal_dates_accounts_and_closing_balances`, ext `거래처원장: 9월말 법인의 초기이월은` |
-| C6 마지막 거래 행 날짜 없음 | 소계로 보지 않음 | `missing_date_on_last_posting_is_not_a_subtotal` |
-| C6 시산표 반대 부호, 줄 없음, 0원 줄 | 불일치와 대조 못 함을 구분 | ext `거래처원장: 반대편 기말잔액은` |
-| C7 원장 날짜 칸이 엑셀 날짜형 | 같은 날짜 | 시험 없음 |
-| C8 안내 탭의 예시 기간, 데이터 탭끼리 기간 다름 | 자료 탭만 읽음, 다르면 막힘 | `direct_uses_corresponding_data_headers_not_an_example_tab`, `conflicting_declared_periods_name_both_data_tabs_and_ranges` |
-| C9 확인 뒤 원천 교체, 저장 창 사이 교체 | 막힘 | `confirm_in_preview_and_reject_an_overwritten_source`, `replacing_a_confirmed_input_while_choosing_a_filename_keeps_existing_output` |
-| C10 시산표 불일치·미확인, 이월 차액 | 엑셀 첫 시트와 인쇄 머리에 남음(`[LED-D01]`) | `coverage_survives_selected_workbook_and_print`, ext `거래처원장: 합계잔액시산표와 잔액이 다르거나` |
+| ID | 입력 | 현재 | 목표 | 위치 | 시험 |
+|---|---|---|---|---|---|
+| 원장-C1-01 | 데이터 탭이나 반복 머리말의 회사가 다름 | 막힘 | 같음 | 창 | `refuses_mixed_companies_in_either_data_workbook`, `different_companies_in_first_or_repeated_page_headers_block_both_workbooks` |
+| 원장-C1-02 | 한 탭만 회사명 없음 | 미리보기만, 출력은 사용자 확인 | 같음 | 창 | `unlabeled_tab_can_be_previewed_but_not_output_without_confirmation`, `approval_is_bound_to_the_original_pair_even_after_a_save_dialog` |
+| 원장-C1-03 | 두 파일 모두 회사 근거 없음 | 막힘 | 같음 | 창 | `a_cover_is_neither_a_data_company_nor_a_confirmation_requirement` |
+| 원장-C1-04 | 앱이 정한 업체코드·기수·조회기간과 다름 | 막힘 | 같음 | 창·로그 | `selected_company_code_term_and_range_must_match_both_files`, ext `거래처원장: Taxass에서 정한 업체와 기수가`, ext `거래처원장: 같은 상호·기수라도` |
+| 원장-C2-01 | 원장 응답 누락·다른 업체·금액 이상·서버 실패 | 막힘(파일 쌍 안 넘김) | 같음 | 로그 | ext `거래처원장: 누락·다른 업체` |
+| 원장-C2-02 | 계정 고를 때 본 이월과 받은 이월 다름 | 재조회 안내(파일 안 넘김) | 같음 | 로그 | ext `거래처원장: 계정선택의 이월과` |
+| 원장-C3-01 | 기중에 생긴 계정만 선택 | 통과(이월 빔) | 같음 | - | ext `거래처원장: 기중에 생긴 계정만` |
+| 원장-C4-01 | 수동 원장 연중 일부 기간, 예전 초기이월 | 막힘 | 같음 | 창 | `manual_partial_period_or_different_openings_cannot_produce_balances`, `a_short_manual_range_needs_more_than_a_helper_looking_ledger` |
+| 원장-C4-02 | 연초부터 중간 마감월까지 누적 원장 | 통과 | 같음 | 파일 | `year_to_date_keeps_opening_and_ignores_later_settlement` |
+| 원장-C4-03 | 직접 받기 파일 엑셀 재입력(진행 중 기수, 짧은 첫 기수, 거래 없음) | 직접 받기와 같은 결과 | 같음 | 파일 | `print_export_and_direct_pair_give_identical_reviews`, `reopened_helper_fiscal_year_uses_last_posting_month_and_same_buckets`, `reopened_helper_short_first_term_uses_last_posting_month`, `reopened_helper_without_postings_uses_fiscal_end` |
+| 원장-C4-04 | 직접 받기 모양인데 업체·기수·조회 범위 다름 / 구형 짧은 기수 | 막힘 / 재조회 안내 | 같음 | 창 | `reimported_helper_needs_matching_company_term_and_entire_query`, `only_legacy_short_helper_reimports_need_the_new_helper` |
+| 원장-C4-05 | 초기이월 합계와 전기이월 차이 | 직접 받기는 비교 불가('거래처 없음' 한 줄), 수동은 막힘 | 같음 | 파일 | `partial_vendor_openings_leave_the_gap_as_one_line_without_a_vendor`, `manual_partial_period_or_different_openings_cannot_produce_balances` |
+| 원장-C5-01 | 다른 연도 초기이월(합계 같음) | 막힘(직접·엑셀 모두) | 같음 | 창 | `direct_rejects_prior_year_openings_even_if_the_total_matches`, `names_both_years_when_the_files_disagree` |
+| 원장-C5-02 | 9월말 기수 | 통과 | 같음 | 파일 | `direct_print_pair_keeps_fiscal_dates_accounts_and_closing_balances`, ext `거래처원장: 9월말 법인의 초기이월은` |
+| 원장-C5-03 | 거래처별 이월이 틀렸으나 총액은 같음 | 통과(총액만 대조) | 미정(대조할 기준 없음) | - | 시험 없음 |
+| 원장-C6-01 | 마지막 거래 행 날짜 없음 | 소계로 보지 않음 | 같음 | 파일 | `missing_date_on_last_posting_is_not_a_subtotal` |
+| 원장-C6-02 | 시산표 반대 부호, 줄 없음, 0원 줄 | 비교 불가(불일치와 대조 못 함을 구분해 경고) | 같음 | 로그 | ext `거래처원장: 반대편 기말잔액은` |
+| 원장-C7-01 | 원장 날짜 칸이 엑셀 날짜형 | 같은 날짜 | 같음 | 파일 | 시험 없음 |
+| 원장-C8-01 | 안내 탭의 예시 기간, 데이터 탭끼리 기간 다름 | 자료 탭만 읽음 / 막힘 | 같음 | 창 | `direct_uses_corresponding_data_headers_not_an_example_tab`, `conflicting_declared_periods_name_both_data_tabs_and_ranges` |
+| 원장-C9-01 | 확인 뒤 원천 교체, 저장 창 사이 교체 | 막힘 | 같음 | 창 | `confirm_in_preview_and_reject_an_overwritten_source`, `replacing_a_confirmed_input_while_choosing_a_filename_keeps_existing_output` |
+| 원장-C10-01 | 시산표 불일치·미확인, 이월 차액 | 엑셀 첫 시트와 인쇄 머리에 남음(`[LED-D01]`) | 같음 | 파일 | `coverage_survives_selected_workbook_and_print`(라이브러리), ext `거래처원장: 합계잔액시산표와 잔액이 다르거나`(확장). 시험 없음: 확장 경고가 앱을 거쳐 결과 파일까지 |
 
 ## 카드매출 — `crates/cardsales`, `card_tab`
 
-| 입력 | 기대 | 시험 |
-|---|---|---|
-| C1 로그인 계정에 가맹점 그룹 둘 이상 | 막힘 | `picks_single_group_only` |
-| C1 받는 중 브라우저 로그인 계정이 바뀜 | 막힘 | 시험 없음 |
-| C2 로그인 화면·엉뚱한 쪽, 엑셀 대신 HTML | 막힘 | `empty_result_and_wrong_pages`, `checks_xls_magic` |
-| C3 빈 달 | 표의 유일한 행이 알려진 무거래 문구일 때만 0건(HANDOFF 4.6), 기존 파일 보존 | `empty_result_and_wrong_pages`, `empty_export_preserves_previous_file` |
-| C4 다른 달 행, 같은 날 중복, 31일 달 | 막힘 / 빠짐·중복 없음 | `daily_query_rejects_another_month_or_duplicated_day`, `month_with_31_purchase_days_has_no_unqueried_or_repeated_date` |
-| C4 다음 쪽이 남음 | 막힘 | `announced_next_page_is_not_a_complete_summary` |
-| C4 일별 요약과 상세의 건수·순액·매입일 다름 | 막힘 | `monthly_total_does_not_hide_wrong_purchase_days_or_daily_amounts` |
-| C6 상세 열 없음, HTML 서식 섞인 요약 표 | 막힘 / 날 빠뜨리지 않음 | `missing_column_is_an_error`, `handles_html_formatting_without_silently_dropping_days` |
-| C7 날짜형·글자 날짜, 지급예정일 빈칸·`-` | 같은 날짜 / 그 달 멈춤 | `biff_date_cells_and_site_text_round_trip_to_final_xlsx`, `invalid_or_missing_dates_stop_transaction_import` |
-| C7 보류 행의 지급예정일 | 미확인(HANDOFF 6) | 시험 없음 |
-| C8 상세 엑셀 시트 둘 | 막힘 | 시험 없음 |
+| ID | 입력 | 현재 | 목표 | 위치 | 시험 |
+|---|---|---|---|---|---|
+| 카드-C1-01 | 로그인 계정에 가맹점 그룹 둘 이상 | 막힘 | 같음 | 로그 | `picks_single_group_only` |
+| 카드-C1-02 | 받는 중 브라우저 로그인 계정이 바뀜 | 처음 확인한 계정으로 계속, 다시 확인 안 함 | 막힘 | 로그 | 시험 없음 |
+| 카드-C2-01 | 로그인 화면·조회 화면 아님, 엑셀 대신 HTML | 막힘 | 같음 | 로그 | `empty_result_and_wrong_pages`, `checks_xls_magic` |
+| 카드-C3-01 | 무거래 문구가 표의 유일한 행 | 0건, 기존 파일 보존 | 같음 | 파일 | `empty_result_and_wrong_pages`, `empty_export_preserves_previous_file` |
+| 카드-C3-02 | 무거래 문구와 거래 행이 함께 | 막힘 | 같음 | 로그 | 시험 없음 |
+| 카드-C4-01 | 다른 달 행, 같은 날 중복 | 막힘 | 같음 | 로그 | `daily_query_rejects_another_month_or_duplicated_day` |
+| 카드-C4-02 | 31일 달 | 빠짐·중복 없이 조회 | 같음 | 파일 | `month_with_31_purchase_days_has_no_unqueried_or_repeated_date`(조회 날짜만). 시험 없음: 최종 출력 |
+| 카드-C4-03 | 다음 쪽이 남음 | 막힘 | 같음 | 로그 | `announced_next_page_is_not_a_complete_summary` |
+| 카드-C4-04 | 일별 요약과 상세의 순액·매입일 다름 | 막힘 | 같음 | 로그 | `monthly_total_does_not_hide_wrong_purchase_days_or_daily_amounts`. 시험 없음: 순액은 같고 건수만 다름 |
+| 카드-C6-01 | 상세 열 없음 | 막힘 | 같음 | 로그 | `missing_column_is_an_error` |
+| 카드-C6-02 | HTML 서식이 섞인 요약 표 | 날 안 빠뜨림 | 같음 | 로그 | `handles_html_formatting_without_silently_dropping_days`. 시험 없음: 읽은 날짜 값 |
+| 카드-C6-03 | 수수료·지급금액 빈칸 또는 `-` | 0으로 저장 | 막힘(빈칸과 0 구분, 실제 표기 `미확인`) | 파일 | 시험 없음 |
+| 카드-C7-01 | 날짜형·글자 날짜, 지급예정일 빈칸·`-` | 같은 날짜 / 그 달 막힘 | 같음 | 파일 | `biff_date_cells_and_site_text_round_trip_to_final_xlsx`, `invalid_or_missing_dates_stop_transaction_import` |
+| 카드-C7-02 | 승인번호가 숫자 칸, 앞자리 0 | 앞 0 빠짐 | 원래 글자 그대로 | 파일 | 시험 없음 |
+| 카드-C7-03 | 보류 행의 지급예정일 | `미확인`(HANDOFF 6) | 미정 | 파일 | 시험 없음 |
+| 카드-C8-01 | 상세 엑셀에 자료 시트 둘 | 첫 시트만 읽음 | 막힘. 자료+안내 탭은 통과 | 로그 | 시험 없음 |
 
 ## 제로페이 — `crates/zeropay`, `zeropay_tab`
 
-| 입력 | 기대 | 시험 |
-|---|---|---|
-| C1 가맹점 선택 변경 | 결과 무효 | zp `actual rows render for a new query and changing stores` |
-| C2 새 조회 실패, 다른 기간 요청, 응답 전 다시 그림, `ERROR` true | 대기 | zp `failed new query leaves previous empty result`, zp `redrawn rows do not enable download`, zp `a redraw before the response`, zp `unrelated request with matching dates` |
-| C2 로그인 HTML을 내려받음 | 막힘 | `does_not_treat_html_login_as_a_transaction_export` |
-| C3 이번 기간 요청의 성공 응답 `LIST` 0건 | 빈 달 | zp `an empty reply to this period` |
-| C4 3개월 넘는 기간, 끊긴 작업 재개 | 구간마다 한 번, 끝난 구간 건너뜀 | `periods_cover_user_dates_once_with_three_month_limit`, `saved_job_resumes_only_unfinished_periods` |
-| C4 파일 거래일이 요청 기간 밖 | 막힘 | `reads_portal_xls_and_rejects_the_wrong_export_period`, `checks_approval_and_use_dates`, `separates_export_columns_and_checks_transaction_dates` |
-| C4 거르고 나니 거래 빠짐 | 막힘 | `rejects_missing_transactions_after_filtering` |
-| C7 거래일 칸이 날짜형 | 같은 날짜 | 시험 없음 |
-| C8 결제내역 시트 둘, HTML 결제 표 둘 | 막힘, 이전 결과 보존 | `merge_does_not_lose_or_double_count_a_second_transaction_sheet`, `html_merge_requires_one_transaction_table_and_preserves_previous_output` |
-| C10 `환불` 행 | 빼고 조회 범위 시트에 건수 | `leaves_refund_rows_out_of_the_merged_sheet` |
-| C10 부분환불 행 | 미확인 | 시험 없음 |
+| ID | 입력 | 현재 | 목표 | 위치 | 시험 |
+|---|---|---|---|---|---|
+| 제로-C1-01 | 받는 중 가맹점 선택 변경 | 결과 무효 | 같음 | 로그 | zp `actual rows render for a new query and changing stores` |
+| 제로-C1-02 | 요청한 매장과 화면의 유일한 매장이 다름 | 화면의 매장으로 받음 | 등록한 매장 식별값이 다르면 막힘(이름 별칭은 허용) | 로그 | 시험 없음 |
+| 제로-C2-01 | 새 조회 실패 | 대기 | 같음 | 로그 | zp `failed new query leaves previous empty result` |
+| 제로-C2-02 | 다른 기간 요청, 응답 전 다시 그림 | 대기 | 같음 | 로그 | zp `unrelated request with matching dates`, zp `a redraw before the response`, zp `redrawn rows do not enable download` |
+| 제로-C2-03 | 응답 `COMMON_HEAD.ERROR`가 true | 대기 | 같음 | 로그 | zp `an empty reply to this period`, zp `redrawn rows do not enable download` |
+| 제로-C2-04 | 로그인 HTML을 내려받음 | 막힘 | 같음 | 로그 | `does_not_treat_html_login_as_a_transaction_export` |
+| 제로-C3-01 | 이번 기간 요청의 성공 응답 `LIST` 0건, 빈 화면 | 빈 달 | 같음 | 파일 | zp `an empty reply to this period`(기간만). 시험 없음: 매장 일치 |
+| 제로-C4-01 | 3개월 넘는 기간 | 구간마다 한 번 | 같음 | 파일 | `periods_cover_user_dates_once_with_three_month_limit` |
+| 제로-C4-02 | 끊긴 작업 재개 | 끝난 구간 건너뜀 | 같음 | 파일 | `saved_job_resumes_only_unfinished_periods`(상태 복원만). 시험 없음: 재개 뒤 합친 결과 |
+| 제로-C4-03 | 파일 조회기간·거래일이 요청 기간 밖 | 막힘 | 같음 | 로그 | `reads_portal_xls_and_rejects_the_wrong_export_period`, `checks_approval_and_use_dates`, `separates_export_columns_and_checks_transaction_dates` |
+| 제로-C4-04 | 거르고 나니 거래 행 없음 | 막힘 | 같음 | 로그 | `rejects_missing_transactions_after_filtering`(유효 행이 전혀 없을 때만). 시험 없음: 일부 행만 빠짐 |
+| 제로-C6-01 | 금액 칸이 숫자로 안 읽힘 | 글자로 저장 | 막힘 | 파일 | 시험 없음 |
+| 제로-C7-01 | 거래일 칸이 날짜형 | 같은 날짜 | 같음 | 파일 | 시험 없음 |
+| 제로-C8-01 | 결제내역 시트 둘, HTML 결제 표 둘 | 막힘, 이전 결과 보존 | 같음 | 로그 | `merge_does_not_lose_or_double_count_a_second_transaction_sheet`, `html_merge_requires_one_transaction_table_and_preserves_previous_output` |
+| 제로-C9-01 | 받은 구간 파일을 같은 기간의 다른 파일로 교체 | 합칠 때 다시 읽어 교체본을 합침 | 막힘 | 로그 | 시험 없음 |
+| 제로-C10-01 | 결제상태 `환불` 행 | 빼고 조회 범위 시트에 건수 | 같음 | 파일 | `leaves_refund_rows_out_of_the_merged_sheet` |
+| 제로-C10-02 | 부분환불 행 | `환불`과 글자가 다르면 남김 | 미정(실제 표기와 회계 처리 `미확인`) | 파일 | 시험 없음 |
 
 ## 건별산출 — `crates/cpc`, `cpc_tab`
 
-| 입력 | 기대 | 시험 |
-|---|---|---|
-| C7 글자 날짜 중 한 줄 오타 | 그 줄만 제외, 나머지 날짜 순서 유지 | `impossible_day_is_not_evidence_for_reversing_the_entire_file`, `detect_date_order_boundaries` |
-| C7 날짜형, 일련번호, 1904 기준, `YYYYMMDD` 숫자 | 같은 날짜 | `excel_date_respects_the_workbook_epoch`, `parse_date_from_serial`, `numeric_yyyymmdd_is_a_calendar_date` |
-| C6 금액 `#VALUE!` | 막힘, 결과 없음 | `excel_error_is_not_a_confirmed_zero_amount`, `file_with_a_formula_error_in_the_original_amount_has_no_export` |
-| C6 금액 0, 상한 충돌 | 바로 끝 / 막힘 | `empty_and_zero_return_early`, `conflicting_limits_are_rejected` |
-| C8 시트 둘 이상 | 막힘 | 시험 없음 |
-| C9 저장 창이 열린 사이 원본 교체 | 저장 막힘 | 시험 없음 |
+파일만 읽으므로 받기·응답 입력(C1~C3)은 없다.
+
+| ID | 입력 | 현재 | 목표 | 위치 | 시험 |
+|---|---|---|---|---|---|
+| 건별-01 | 글자 날짜 중 한 줄 오타 | 그 줄만 제외, 나머지 날짜 순서 유지 | 같음 | 로그 | `impossible_day_is_not_evidence_for_reversing_the_entire_file`, `detect_date_order_boundaries`(날짜 파서만). 시험 없음: 최종 출력 |
+| 건별-02 | 날짜형 셀, 1904 기준, 일련번호, `YYYYMMDD` 숫자 | 같은 날짜 | 같음 | 파일 | `excel_date_respects_the_workbook_epoch`(셀 단위), `parse_date_from_serial`, `numeric_yyyymmdd_is_a_calendar_date`. 시험 없음: 1904 통합문서 파일 |
+| 건별-03 | 금액 칸이 오류 셀 | 막힘, 결과 없음 | 같음 | 창 | `excel_error_is_not_a_confirmed_zero_amount`(`#VALUE!` 셀), `file_with_a_formula_error_in_the_original_amount_has_no_export`(`#DIV/0!` 파일) |
+| 건별-04 | 배분 목표 0, 배분할 자료 없음 | '데이터 없음'으로 끝 | 같음 | 로그 | `empty_and_zero_return_early`. 시험 없음: 원천 금액이 0인 행 |
+| 건별-05 | 상한·하한 충돌 | 막힘 | 같음 | 창 | `conflicting_limits_are_rejected` |
+| 건별-06 | 여러 연도 섞임, 날짜 못 읽는 행 | 최빈 연도만 남기고 제외 건수·제외율을 로그에 | 같음 | 로그 | `matches_original_end_to_end`(로그까지 비교), `mode_year_boundaries`. 시험 없음: 최빈 연도가 동률 |
+| 건별-07 | 자료 시트 둘 | 첫 시트만 읽음 | 막힘. 자료+안내 탭은 통과 | 창 | 시험 없음 |
+| 건별-08 | 저장 창이 열린 사이 원본 교체 | 저장 경로가 원본과 같은지만 봄 | 막힘 | 창 | 시험 없음 |
 
 ## 확장 공통 — `crates/payroll/extension`, `payroll_link`
 
-| 입력 | 기대 | 시험 |
-|---|---|---|
-| 구버전 확장, 확인 번호 없는 명령 | 다시 불러오기 안내, 받지 않음 | `an_outdated_extension_is_told_to_reload_once_and_cannot_start_a_fetch`, ext `확인 번호 없이 받기·구버전 명령` |
-| 다른 작업의 확인으로 시작 | 받지 않음 | ext `부가세 받기는 부가세 확인 뒤에만` |
-| 앱 연결 끊김, 대기 시간 초과 | 실패로 끝, 늦은 답 무시 | ext `앱 연결이 끊기면`, ext `앱 대기 시간 초과 후`, `timeout_cancels_only_the_waiting_request_and_allows_retry` |
-| 멈추기 | 다음 요청·화면 전환 없음, 늦은 파일 무시 | ext `Taxass의 멈추기는`, ext `서버에서 받는 중 멈추면`, `stopping_a_fetch_cancels_it_and_ignores_files_that_arrive_late` |
-| 5xx·연결 오류, 4xx | 새 서명으로 재시도 / 재시도 안 함 | ext `서버 연결 오류·5xx는` |
-| 예/아니오 창이 떠 있음 | 키 안 보내고 멈춤(`[EXT-D02]`) | ext `예/아니오 확인 창이 떠 있으면`, ext `복사할지 묻는 창은` |
-| 다른 사이트 파일, 위하고의 엑셀 외 파일 | 건드리지 않음 | ext `다른 사이트의 파일과` |
+| ID | 입력 | 현재 | 목표 | 위치 | 시험 |
+|---|---|---|---|---|---|
+| 확장-01 | 구버전 확장, 확인 번호 없는 명령 | 막힘, 다시 불러오기 안내 | 같음 | 창 | `an_outdated_extension_is_told_to_reload_once_and_cannot_start_a_fetch`, ext `확인 번호 없이 받기·구버전 명령` |
+| 확장-02 | 다른 작업의 확인으로 시작 | 막힘 | 같음 | 로그 | ext `부가세 받기는 부가세 확인 뒤에만`(급여↔부가세만). 시험 없음: 원장·카드 |
+| 확장-03 | 앱 연결 끊김, 대기 시간 초과 | 실패로 끝, 늦은 답 무시 | 같음 | 로그 | ext `앱 연결이 끊기면`, ext `앱 대기 시간 초과 후`, `timeout_cancels_only_the_waiting_request_and_allows_retry` |
+| 확장-04 | 멈추기 | 다음 요청·화면 전환 없음, 늦은 파일 무시 | 같음 | 로그 | ext `Taxass의 멈추기는`, ext `서버에서 받는 중 멈추면`, `stopping_a_fetch_cancels_it_and_ignores_files_that_arrive_late` |
+| 확장-05 | 5xx·연결 오류 / 4xx | 새 서명으로 재시도 / 재시도 안 함 | 같음 | 로그 | ext `서버 연결 오류·5xx는`(4xx는 401만). 시험 없음: 다른 4xx |
+| 확장-06 | 일반 예/아니오 창이 떠 있음 | 키 안 보내고 멈춤 | 같음 | 로그 | ext `예/아니오 확인 창이 떠 있으면` |
+| 확장-07 | 전월 복사 창 | `아니오`로 닫음, 닫을 단추 없으면 멈춤(`[EXT-D02]`) | 같음 | 로그 | ext `복사할지 묻는 창은` |
+| 확장-08 | 다른 사이트 파일, 위하고의 엑셀 외 파일 | 건드리지 않음 | 같음 | - | ext `다른 사이트의 파일과` |
+
+## 고칠 것 (현재 ≠ 목표)
+
+- 막아야 함: 카드-C1-02, 카드-C6-03, 카드-C8-01, 제로-C1-02, 제로-C6-01, 제로-C9-01, 건별-07, 건별-08
+- 확인을 받아야 함: 부가세-C1-04
+- 값을 바꿔야 함: 카드-C7-02
+- 목표 미정: 부가세-C6-04, 원장-C5-03, 카드-C7-03, 제로-C10-02
