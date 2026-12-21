@@ -19,10 +19,12 @@ function setup() {
   fields.recResultList=el({parentElement:el()});
   fields.btnExcel=el();
   const wire=(from,to)=>"_JSON_="+encodeURIComponent(encodeURIComponent(JSON.stringify({STR_DT:from,END_DT:to,PAGE_NO:"1"})));
+  let endpoint="/UI_HP_002_03_01.jct", downloads=0;
+  fields.btnExcel.click=()=>downloads++;
   let requestData=wire("20260101","20260131");
   fields.inq_btn=el({click(){
     const xhr={done(cb){done=cb;return this;},fail(cb){fail=cb;return this;}};
-    fire("ajaxSend",xhr,{url:"/query",data:requestData});
+    fire("ajaxSend",xhr,{url:endpoint,data:requestData});
   }});
   const document={readyState:"complete",getElementById:k=>fields[k],addEventListener(){},querySelectorAll(){return []}};
   class Observer{constructor(cb){this.cb=cb;observers.push(this);}observe(){}disconnect(){}}
@@ -35,6 +37,9 @@ function setup() {
     freshRows(){fields.divNoResultList.shown=false;fields.recResultList.querySelectorAll=()=>[{cells:[{},{}]}];
       for(const ob of observers) ob.cb([{type:"childList",target:fields.recResultList,addedNodes:[],removedNodes:[]}]);},
     staleRange(){requestData=wire("20251201","20251231");},
+    otherEndpoint(){endpoint="/unrelated.jct";},
+    nestedEndpoint(){endpoint="/portal/reports/UI_HP_002_03_01.jct";},
+    save:()=>window.__zeroPayDesktop.save(), downloads:()=>downloads,
     result:()=>window.__zeroPayDesktop.result()
   };
 }
@@ -48,7 +53,37 @@ test("an empty reply to this period's request confirms an unchanged no-data scre
   const d=setup();d.run();d.finish(true,{COMMON_HEAD:{ERROR:false},LIST:[{}],TOTAL_CNT:1});assert.equal(d.result(),"pending");
 });
 
+const nonempty={COMMON_HEAD:{ERROR:false},LIST:[{}],TOTAL_CNT:1};
+
 test("actual rows render for a new query and changing stores invalidates the result",()=>{
-  const a=setup();a.run();a.freshRows();a.finish(true);assert.equal(a.result(),"ready");
+  const a=setup();a.run();a.finish(true, nonempty);a.freshRows();assert.equal(a.result(),"ready");
+  assert.equal(a.save(),"clicked");assert.equal(a.downloads(),1);
   a.switchStore();assert.equal(a.result(),"pending");
+});
+
+for (const [name, before, after] of [
+  ["request failed", () => {}, p => p.finish(false)],
+  ["wrong dates", p => p.staleRange(), p => p.finish(true, nonempty)],
+  ["before response", () => {}, () => {}],
+  ["unrelated endpoint with matching dates", p => p.otherEndpoint(), p => p.finish(true, nonempty)],
+  ["empty response and stale rows", () => {}, p => p.finish(true)],
+  ["invalid response", () => {}, p => p.finish(true, "not a result")],
+  ["error response", () => {}, p => p.finish(true, {...nonempty,COMMON_HEAD:{ERROR:true}})],
+]) {
+  test(`redrawn rows do not enable download: ${name}`, () => {
+    const p=setup();before(p);p.run();p.freshRows();after(p);
+    assert.equal(p.result(),"pending");assert.equal(p.save(),"pending");assert.equal(p.downloads(),0);
+  });
+}
+test("unrelated request with matching dates cannot certify an empty month",()=>{
+  const p=setup();p.otherEndpoint();p.run();p.finish(true);assert.equal(p.result(),"pending");
+});
+
+test("a redraw before the response does not count as rendering the returned rows",()=>{
+  const p=setup();p.run();p.freshRows();p.finish(true, nonempty);assert.equal(p.result(),"pending");
+  p.freshRows();assert.equal(p.result(),"ready");
+});
+
+test("the report endpoint under a path prefix accepts a successful render",()=>{
+  const p=setup();p.nestedEndpoint();p.run();p.finish(true, nonempty);p.freshRows();assert.equal(p.result(),"ready");
 });

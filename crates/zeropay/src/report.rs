@@ -92,9 +92,14 @@ fn read_rows(path: &Path) -> Result<Vec<Vec<Data>>> {
         let page = Html::parse_document(&text);
         let table = Selector::parse("table").expect("static selector");
         let row = Selector::parse("tr").expect("static selector");
+        let mut found = None;
         for table in page.select(&table) {
             let rows: Vec<Vec<Data>> = table
                 .select(&row)
+                .filter(|row| {
+                    row.ancestors().filter_map(scraper::ElementRef::wrap).find(|el| el.value().name() == "table")
+                        == Some(table)
+                })
                 .map(|row| {
                     row.children()
                         .filter_map(scraper::ElementRef::wrap)
@@ -104,10 +109,11 @@ fn read_rows(path: &Path) -> Result<Vec<Vec<Data>>> {
                 })
                 .collect();
             if recognizable(&rows).is_some() {
-                return Ok(rows);
+                ensure!(found.is_none(), "다운로드된 페이지에 결제내역 표가 여러 개 있습니다. 원본을 확인하세요.");
+                found = Some(rows);
             }
         }
-        bail!("다운로드된 페이지에서 결제내역 표를 찾지 못했습니다.");
+        return found.context("다운로드된 페이지에서 결제내역 표를 찾지 못했습니다.");
     }
 
     for delimiter in *b",\t;" {
@@ -223,7 +229,8 @@ pub fn merge(job: &Job) -> Result<PathBuf> {
     ensure!(job.segments.iter().all(|segment| segment.status.done()), "처리되지 않은 조회 구간이 있습니다.");
     let mut headers = vec!["상호".to_string()];
     let mut tables = Vec::new();
-    for segment in &job.segments {
+    let mut excluded_refunds = vec![0; job.segments.len()];
+    for (index, segment) in job.segments.iter().enumerate() {
         if let Status::File(path) = &segment.status {
             let table = read(path, Some(segment.period)).with_context(|| {
                 format!("{} {} ~ {} 원본 파일 확인 실패", segment.shop_name, segment.period.from, segment.period.to)
@@ -246,11 +253,13 @@ pub fn merge(job: &Job) -> Result<PathBuf> {
                 })
                 .collect();
             let status = table.headers.iter().position(|h| matches!(key(h).as_str(), "결제상태" | "거래상태"));
+            let original_rows = table.rows.len();
             let rows = table
                 .rows
                 .into_iter()
                 .filter(|row| status.is_none_or(|i| row.get(i).is_none_or(|cell| key(&label(cell)) != "환불")))
                 .collect::<Vec<_>>();
+            excluded_refunds[index] = original_rows - rows.len();
             tables.push((segment, rows, mapping));
         }
     }
@@ -280,7 +289,8 @@ pub fn merge(job: &Job) -> Result<PathBuf> {
 
     let coverage = book.add_worksheet();
     coverage.set_name("조회 범위")?.set_freeze_panes(1, 0)?;
-    for (col, name) in ["상호", "시작일", "종료일", "조회 결과"].iter().enumerate() {
+    for (col, name) in ["상호", "시작일", "종료일", "조회 결과", "환불 제외 내역"].iter().enumerate()
+    {
         coverage.write_string_with_format(0, col as u16, *name, &head)?.set_column_width(col as u16, 24)?;
     }
     for (i, segment) in job.segments.iter().enumerate() {
@@ -293,6 +303,9 @@ pub fn merge(job: &Job) -> Result<PathBuf> {
             3,
             if matches!(&segment.status, Status::Empty) { "내역 없음" } else { "다운로드 완료" },
         )?;
+        if matches!(&segment.status, Status::File(_)) {
+            coverage.write_string(row, 4, format!("환불 {}건 제외", excluded_refunds[i]))?;
+        }
     }
     let path = output_path(job);
     let temp = tempfile::NamedTempFile::new_in(&job.folder)?;
@@ -336,7 +349,10 @@ mod tests {
         assert_eq!(result[(2, 0)], Data::String("B 상점".into()));
         assert_eq!(result[(1, 1)], Data::Float(3100.0));
         assert_eq!(result[(2, 2)], Data::String("000002".into()));
-        assert_eq!(book.worksheet_range("조회 범위")?.height(), 5);
+        let coverage = book.worksheet_range("조회 범위")?;
+        assert_eq!(coverage.height(), 5);
+        assert_eq!(coverage[(1, 4)], Data::String("환불 0건 제외".into()));
+        assert_eq!(coverage[(2, 3)], Data::String("내역 없음".into()));
         Ok(())
     }
 
@@ -358,6 +374,7 @@ mod tests {
         assert_eq!(result.height(), 2);
         assert_eq!(result[(1, 2)], Data::String("결제완료".into()));
         assert_eq!(result[(1, 3)], Data::Float(5000.0));
+        assert_eq!(book.worksheet_range("조회 범위")?[(1, 4)], Data::String("환불 1건 제외".into()));
         Ok(())
     }
 
@@ -417,6 +434,34 @@ mod tests {
                 assert_eq!(fs::read(output_path(&job))?, old);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn html_merge_requires_one_transaction_table_and_preserves_previous_output() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let period = Period::from_months("2026-01", "2026-01")?;
+        let shop = Shop { id: Uuid::new_v4(), name: "가상".into(), secret: None };
+        let mut job = Job::new(period, dir.path().into(), &[shop])?;
+        let source = dir.path().join("sample.xls");
+        job.segments[0].status = Status::File(source.clone());
+        let table = |amount| {
+            format!(
+                "<table><tr><th>거래일</th><th>결제금액</th></tr><tr><td>2026-01-03</td><td>{amount}</td></tr></table>"
+            )
+        };
+        let guide = "<table><tr><td>안내</td></tr></table>";
+        fs::write(&source, format!("<html>{guide}<table><tr><td>{}</td></tr></table></html>", table(1000)))?;
+        let output = merge(&job)?;
+        let saved = fs::read(&output)?;
+        let mut book = calamine::open_workbook_auto(&output)?;
+        let rows = book.worksheet_range("결제내역")?;
+        assert_eq!(rows.height(), 2);
+        assert_eq!(rows[(1, 2)], Data::Float(1000.0));
+        fs::write(&source, format!("<html>{guide}{}{}</html>", table(1000), table(2000)))?;
+        assert!(validate_period(&source, period).is_err());
+        assert!(merge(&job).is_err());
+        assert_eq!(fs::read(output)?, saved);
         Ok(())
     }
 

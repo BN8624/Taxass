@@ -68,12 +68,21 @@ fn cell_number(d: &Data, what: &str) -> Result<f64> {
 /// "20261103" 또는 "2026-11-03" → "2026-11-03".
 pub fn normalize_date(s: &str) -> String {
     let t = s.trim();
-    let digits: String = t.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() == 8 && t.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '.' | '/')) {
-        format!("{}-{}-{}", &digits[..4], &digits[4..6], &digits[6..])
+    if t.len() == 8 && t.bytes().all(|c| c.is_ascii_digit()) {
+        format!("{}-{}-{}", &t[..4], &t[4..6], &t[6..])
     } else {
-        t.to_string()
+        t.replace(['.', '/'], "-")
     }
+}
+
+fn cell_date(value: &Data, column: &str) -> Result<chrono::NaiveDate> {
+    match value {
+        Data::DateTime(dt) if dt.is_datetime() => value.as_date(),
+        Data::DateTimeIso(_) => value.as_date(),
+        Data::String(_) | Data::Int(_) | Data::Float(_) => normalize_date(&cell_text(value)).parse().ok(),
+        _ => None,
+    }
+    .with_context(|| format!("상세 엑셀의 '{column}' 값을 날짜로 읽을 수 없습니다"))
 }
 
 pub fn records_from_range(range: &Range<Data>) -> Result<Vec<Record>> {
@@ -103,12 +112,8 @@ pub fn records_from_range(range: &Range<Data>) -> Result<Vec<Record>> {
             bail!("상세 엑셀의 매입금액을 원 단위로 확인할 수 없습니다");
         }
         out.push(Record {
-            purchase_date: match get(c_purchase) {
-                v @ (Data::DateTime(_) | Data::DateTimeIso(_)) => v.as_date(),
-                v => normalize_date(&cell_text(v)).parse().ok(),
-            }
-            .context("상세 엑셀의 매입일자가 올바르지 않습니다")?,
-            trade_date: normalize_date(&cell_text(get(c_trade))),
+            purchase_date: cell_date(get(c_purchase), "매입일자")?,
+            trade_date: cell_date(get(c_trade), COL_TRADE_DATE)?.to_string(),
             approval_no: cell_text(get(c_appr)),
             card_company: cell_text(get(c_co)),
             card_no: cell_text(get(c_no)),
@@ -116,7 +121,7 @@ pub fn records_from_range(range: &Range<Data>) -> Result<Vec<Record>> {
             sales_amount: amount,
             fee: cell_number(get(c_fee), COL_FEE)?,
             payout: cell_number(get(c_pay), COL_PAYOUT)?,
-            pay_date: normalize_date(&cell_text(get(c_pdate))),
+            pay_date: cell_date(get(c_pdate), COL_PAY_DATE)?.to_string(),
         });
     }
     Ok(out)
@@ -287,6 +292,38 @@ mod tests {
         );
         assert_eq!(recs[1].sales_amount, -12200.0);
         assert_eq!(recs[1].pay_date, "2026-11-04");
+    }
+
+    #[test]
+    fn biff_date_cells_and_site_text_round_trip_to_final_xlsx() {
+        let records = parse_site_xls(include_bytes!("../tests/fixtures/synthetic-dates.xls")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("result.xlsx");
+        write_xlsx(&output, &records).unwrap();
+        let mut wb: Xlsx<_> = open_workbook(&output).unwrap();
+        let range = wb.worksheet_range(SHEET_NAME).unwrap();
+        assert_eq!(range.height(), 3);
+        for (row, trade, pay) in [(1, "2026-01-09", "2026-01-12"), (2, "2026-01-18", "2026-01-21")] {
+            assert_eq!(range[(row, 0)], Data::String(trade.into()));
+            assert_eq!(range[(row, 8)], Data::String(pay.into()));
+        }
+    }
+
+    #[test]
+    fn invalid_or_missing_dates_stop_transaction_import() {
+        for (col, name) in [(1, COL_TRADE_DATE), (16, COL_PAY_DATE)] {
+            for bad in [
+                Data::Int(46031),
+                Data::String("2026-02-30".into()),
+                Data::String("-".into()),
+                Data::String("202-60-1-09".into()),
+                Data::Empty,
+            ] {
+                let mut range = site_range();
+                range.set_value((3, col), bad);
+                assert!(records_from_range(&range).unwrap_err().to_string().contains(name));
+            }
+        }
     }
 
     #[test]

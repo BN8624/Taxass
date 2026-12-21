@@ -102,9 +102,10 @@
 
     searchState?.observer.disconnect();
     const current = { rowsChanged: false, from, to, business: document.getElementById("biz_no").value,
-      store: document.getElementById("aflt_nm").value, request: null, success: false, emptyResponse: false, observer: null };
+      store: document.getElementById("aflt_nm").value, request: null, response: null, observer: null };
     searchState = current;
     current.observer = new MutationObserver(records => {
+      if (current.response !== "rows") return;
       const nowRows = document.getElementById("recResultList");
       for (const record of records) {
         if (nowRows && (nowRows !== rows || nowRows.contains(record.target))) current.rowsChanged = true;
@@ -123,23 +124,21 @@
     const jq = window.jQuery;
     if (jq) jq(document).off(".zeroPayDesktopSearch").on("ajaxSend.zeroPayDesktopSearch", (_, xhr, settings) => {
       if (!submitting || searchState !== current) return;
+      const url = new URL(settings.url, location.origin);
+      if (url.origin !== location.origin || !url.pathname.endsWith("/UI_HP_002_03_01.jct")) return;
       const form = new URLSearchParams(typeof settings.data === "string" ? settings.data : "");
-      const sources = [new URL(settings.url, location.origin).searchParams, form];
       const body = decode(form.get("_JSON_") ?? "");
-      if (body && typeof body === "object") sources.push(new Map(Object.entries(body).map(([k, v]) => [k, String(v)])));
-      const plain = (value) => value?.replace(/[-./]/g, "");
-      const matches = (el, fallback, value) => sources.some(params =>
-        [el.name, el.id, fallback, fallback.toUpperCase()].some(key => key && plain(params.get(key)) === plain(value)));
-      if (!matches(start, "str_dt", from) || !matches(end, "end_dt", to)) return;
+      const plain = value => String(value ?? "").replace(/[-./]/g, "");
+      if (plain(body?.STR_DT) !== plain(from) || plain(body?.END_DT) !== plain(to)) return;
       current.request = xhr;
-      current.success = false;
-      current.emptyResponse = false;
+      current.rowsChanged = false;
+      current.response = null;
       xhr.done((data) => {
         if (current.request !== xhr) return;
         const reply = typeof data === "string" ? decode(data) : data;
-        current.success = reply?.COMMON_HEAD?.ERROR !== true;
-        current.emptyResponse = current.success && Array.isArray(reply?.LIST) && reply.LIST.length === 0
-          && (reply.TOTAL_CNT === undefined || Number(reply.TOTAL_CNT) === 0);
+        if (!Array.isArray(reply?.LIST) || (reply.COMMON_HEAD?.ERROR ?? false) !== false) return;
+        if (reply.LIST.length > 0) current.response = "rows";
+        else if (reply.TOTAL_CNT === undefined || Number(reply.TOTAL_CNT) === 0) current.response = "empty";
       });
     });
     try { queryButton.click(); } finally { submitting = false; }
@@ -154,8 +153,8 @@
       || document.getElementById("biz_no")?.value !== state.business || document.getElementById("aflt_nm")?.value !== state.store) return "pending";
     const rows = document.getElementById("recResultList");
     if (!rows) return "pending";
-    if (noRows()) return state.success && state.emptyResponse ? "empty" : "pending";
-    if (state.rowsChanged && visible(download()) && q("tr", rows).some(row => row.cells.length > 1)) return "ready";
+    if (noRows()) return state.response === "empty" ? "empty" : "pending";
+    if (state.response === "rows" && state.rowsChanged && visible(download()) && q("tr", rows).some(row => row.cells.length > 1)) return "ready";
     return "pending";
   }
 
