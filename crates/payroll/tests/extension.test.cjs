@@ -1042,12 +1042,27 @@ for (const [from, to] of [["20260101", "20261231"], ["20261001", "20270930"]]) {
     assert.doesNotMatch(sheetXml(a), /1999/);
     assert.match(sheetXml(a), /조회기간 : 2026-\d\d-01 ~ 202[67]-\d\d-\d\d/);
     assert.match(sheetXml(o), /000007.*10800.*5000.*25300.*3000/);
+    for (const file of [a, o]) {
+      assert.match(sheetXml(file), /업체코드 : 7000001/);
+      assert.match(sheetXml(file), /기수 : 45/);
+      assert.match(sheetXml(file), /회계기간 : 2026-\d\d-01 ~ 202[67]-\d\d-\d\d/);
+    }
     if (from === "20261001") assert.match(sheetXml(a), /2027-09-30/);
     const suffix = from === "20260101" ? "" : "-9월말";
     assert.ok(a.equals(readFileSync(join(__dirname, "direct", `가상상사-계정별원장${suffix}.xlsx`))));
-    assert.ok(o.equals(readFileSync(join(__dirname, "direct", "가상상사-초기이월.xlsx"))));
+    assert.ok(o.equals(readFileSync(join(__dirname, "direct", `가상상사-초기이월${suffix}.xlsx`))));
   });
 }
+
+test("거래처원장: 9월말 법인의 초기이월은 인쇄 원본에 적힌 종료 연도를 보존한다", async () => {
+  const b = await vatBrowser();
+  const s = ledgerServer(b, "20261001", "20270930", data => { data[OPENING_PRINT].parameter["@@YYYY"] = "년도 : 2027년"; });
+  await ledgerProbe(b);
+  assert.equal((await b.send(PICK)).type, "started");
+  assert.equal((await settled(b)).type, "done");
+  const o = Buffer.from(await s.bytes[s.saved[1]].arrayBuffer());
+  assert.match(sheetXml(o), /년도 : 2027/);
+});
 
 test("거래처원장: 미확인 계정·중복 선택·기수 변경·다른 작업의 확인으로 인쇄하지 않는다", async () => {
   for (const codes of [[], ["108"], ["99900"], ["10800", "10800"], ["29300"], ["10800", "29300"], ["10100"], PICK.codes]) {

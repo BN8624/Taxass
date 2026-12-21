@@ -1597,7 +1597,7 @@
     return notes.length ? notes : [`위하고 합계잔액시산표와 받은 원장의 기말 잔액이 ${codes.length}개 계정 모두 같습니다.`];
   }
 
-  function ledgerBooks(ledger, opening, codes, { range, accounts }, company) {
+  function ledgerBooks(ledger, opening, codes, { range, accounts, keys }, company) {
     const { from, to, year } = range;
     const owner = (v) => flat(words(v).replace(/^\s*회사명\s*:/, "")) === flat(company);
     if (!owner(ledger?.parameter?.["@@CO_NM"]) || !owner(opening?.parameter?.["@@NM_COMP"])) {
@@ -1617,7 +1617,9 @@
       if (!codes.includes(code) || !words(r.nm_acctit).trim()) throw new ApiError("선택하지 않았거나 이름이 없는 계정입니다.");
       return code;
     };
-    const book = [["계정별 원장"], [`조회기간 : ${ledgerDate(from)} ~ ${ledgerDate(to)}`], ["회사명 : " + company]];
+    const term = `${ledgerDate(from)} ~ ${ledgerDate(to)}`;
+    const scopeFields = ["Taxass 원장 v1", "업체코드 : " + keys.cno, "기수 : " + keys.gisu, "회계기간 : " + term];
+    const book = [["계정별 원장", ...scopeFields], ["조회기간 : " + term], ["회사명 : " + company]];
     const seen = new Set(), carryByCode = new Map(), openingByCode = new Map();
     let previous;
     for (const r of rows) {
@@ -1643,7 +1645,7 @@
       book.push([date, memo, date ? words(r.cd_trade) : "", date ? words(r.nm_trade) : "",
         ledgerWon(r.mn_bungae_cha || 0), ledgerWon(r.mn_bungae_dae || 0), total ? "" : ledgerWon(r.mn_balance)]);
     }
-    const carry = [["거래처별 초기이월"], ["회사명 : " + company, "년도 : " + year],
+    const carry = [["거래처별 초기이월", ...scopeFields], ["회사명 : " + company, "년도 : " + yyyy],
       ["코드", "거래처명", "코드", "계정과목", "금액"]];
     const opened = new Set();
     for (const r of balances) {

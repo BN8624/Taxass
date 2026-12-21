@@ -6,9 +6,18 @@ use std::path::Path;
 fn direct_print_pair_keeps_fiscal_dates_accounts_and_closing_balances() -> anyhow::Result<()> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct");
     for (suffix, from, to) in [("", "2026-01-01", "2026-12-31"), ("-9월말", "2026-10-01", "2027-09-30")] {
-        let request =
-            DirectReview { company: "가상상사".into(), start: from.parse()?, end: to.parse()?, cutoff: None };
-        let paths = [dir.join(format!("가상상사-계정별원장{suffix}.xlsx")), dir.join("가상상사-초기이월.xlsx")];
+        let request = DirectReview {
+            company: "가상상사".into(),
+            company_code: "7000001".into(),
+            gisu: 45,
+            start: from.parse()?,
+            end: to.parse()?,
+            cutoff: None,
+        };
+        let paths = [
+            dir.join(format!("가상상사-계정별원장{suffix}.xlsx")),
+            dir.join(format!("가상상사-초기이월{suffix}.xlsx")),
+        ];
         let report = ledger::review_direct_paths(&paths, &request)?;
         assert_eq!(report.company, "가상상사");
         assert_eq!(report.period.start.to_string(), from);
@@ -71,6 +80,8 @@ fn print_export_and_direct_pair_give_identical_reviews() -> anyhow::Result<()> {
         &[dir.join("가상상사-계정별원장.xlsx"), dir.join("가상상사-초기이월.xlsx")],
         &DirectReview {
             company: "가상상사".into(),
+            company_code: "7000001".into(),
+            gisu: 45,
             start: "2026-01-01".parse()?,
             end: "2026-12-31".parse()?,
             cutoff: None,
@@ -97,10 +108,21 @@ fn partial_vendor_openings_leave_the_gap_as_one_line_without_a_vendor() -> anyho
     let ledger = std::fs::read(dir.join("가상상사-계정별원장.xlsx"))?;
     let mut opening = Workbook::new();
     let s = opening.add_worksheet();
-    s.write_row(0, 0, ["회사명 : 가상상사", "년도 : 2026"])?;
-    s.write_row(1, 0, ["코드", "거래처명", "코드", "계정과목", "금액"])?;
-    s.write_row(2, 0, ["000007", "가상&상회", "10800", "외상매출금", "5000"])?;
-    s.write_row(3, 0, ["000007", "가상&상회", "25300", "미지급금", "2000"])?;
+    s.write_row(
+        0,
+        0,
+        [
+            "거래처별 초기이월",
+            "Taxass 원장 v1",
+            "업체코드 : 7000001",
+            "기수 : 45",
+            "회계기간 : 2026-01-01 ~ 2026-12-31",
+        ],
+    )?;
+    s.write_row(1, 0, ["회사명 : 가상상사", "년도 : 2026"])?;
+    s.write_row(2, 0, ["코드", "거래처명", "코드", "계정과목", "금액"])?;
+    s.write_row(3, 0, ["000007", "가상&상회", "10800", "외상매출금", "5000"])?;
+    s.write_row(4, 0, ["000007", "가상&상회", "25300", "미지급금", "2000"])?;
     let opening = opening.save_to_buffer()?;
     assert!(
         ledger::review_files(vec![ledger.clone(), opening.clone()]).is_err(),
@@ -112,6 +134,8 @@ fn partial_vendor_openings_leave_the_gap_as_one_line_without_a_vendor() -> anyho
         &[dir.join("가상상사-계정별원장.xlsx"), path.clone()],
         &DirectReview {
             company: "가상상사".into(),
+            company_code: "7000001".into(),
+            gisu: 45,
             start: "2026-01-01".parse()?,
             end: "2026-12-31".parse()?,
             cutoff: None,
@@ -187,7 +211,14 @@ fn coverage_survives_selected_workbook_and_print() -> anyhow::Result<()> {
 fn helper_books(start: &str, end: &str, postings: bool, helper_opening: bool) -> anyhow::Result<[Workbook; 2]> {
     let mut w = Workbook::new();
     let s = w.add_worksheet();
-    s.write_string(0, 0, "계정별 원장")?;
+    let term = if start == "2026-10-20" { 1 } else { 16 };
+    let fields = [
+        "Taxass 원장 v1".to_owned(),
+        "업체코드 : 7000001".into(),
+        format!("기수 : {term}"),
+        format!("회계기간 : {start} ~ {end}"),
+    ];
+    s.write_string(0, 0, "계정별 원장")?.write_row(0, 1, fields.clone())?;
     s.write_string(1, 0, format!("조회기간 : {start} ~ {end}"))?;
     s.write_string(2, 0, "회사명 : 가상")?;
     s.write_string(3, 0, "계정과목 : [108]외상매출금")?;
@@ -200,6 +231,9 @@ fn helper_books(start: &str, end: &str, postings: bool, helper_opening: bool) ->
     let mut o = Workbook::new();
     let s = o.add_worksheet();
     s.write_string(0, 0, if helper_opening { "거래처별 초기이월" } else { "수동 이월표" })?;
+    if helper_opening {
+        s.write_row(0, 1, fields)?;
+    }
     s.write_row(1, 0, ["회사명 : 가상", "년도 : 2026"])?;
     s.write_row(2, 0, ["코드", "거래처명", "코드", "계정과목", "금액"])?;
     s.write_row(3, 0, ["7", "갑", "10800", "외상매출금", "5000"])?;
@@ -220,7 +254,14 @@ fn compare_reopened_helper(
     for (book, path) in books.iter_mut().zip(&paths) {
         book.save(path)?;
     }
-    let request = DirectReview { company: "가상".into(), start: start.parse()?, end: end.parse()?, cutoff: None };
+    let request = DirectReview {
+        company: "가상".into(),
+        company_code: "7000001".into(),
+        gisu: if start == "2026-10-20" { 1 } else { 16 },
+        start: start.parse()?,
+        end: end.parse()?,
+        cutoff: None,
+    };
     let direct = ledger::review_direct_paths(&paths, &request);
     let reopened = ledger::review_paths(&paths);
     for path in &paths {
@@ -258,6 +299,125 @@ fn reopened_helper_without_postings_uses_fiscal_end() -> anyhow::Result<()> {
 fn a_short_manual_range_needs_more_than_a_helper_looking_ledger() -> anyhow::Result<()> {
     let [mut w, mut o] = helper_books("2026-10-20", "2026-12-31", true, false)?;
     let e = ledger::review_files(vec![w.save_to_buffer()?, o.save_to_buffer()?]).err().expect("부분 원장이 통과함");
-    assert!(e.to_string().contains("누적 검토기간"), "{e}");
+    assert!(e.to_string().contains("업체코드·기수"), "{e}");
+    Ok(())
+}
+
+#[test]
+fn direct_rejects_prior_year_openings_even_if_the_total_matches() -> anyhow::Result<()> {
+    let [mut w, mut o] = helper_books("2026-01-01", "2026-12-31", true, true)?;
+    w.worksheet_from_index(0)?.write_string(7, 2, "8")?.write_string(7, 3, "을")?;
+    let request = DirectReview {
+        company: "가상".into(),
+        company_code: "7000001".into(),
+        gisu: 16,
+        start: "2026-01-01".parse()?,
+        end: "2026-12-31".parse()?,
+        cutoff: None,
+    };
+    let paths =
+        ["w", "o"].map(|k| std::env::temp_dir().join(format!("taxass-audit-a1-{}-{k}.xlsx", std::process::id())));
+    w.save(&paths[0])?;
+    let balances = |report: &ledger::Report| {
+        report.rows.iter().map(|r| (r.vendor.name.clone(), r.balance)).collect::<std::collections::BTreeMap<_, _>>()
+    };
+    o.worksheet_from_index(0)?.write_string(3, 4, "3000")?.write_row(
+        4,
+        0,
+        ["8", "을", "10800", "외상매출금", "2000"],
+    )?;
+    o.save(&paths[1])?;
+    let correct = ledger::review_direct_paths(&paths, &request)?;
+    assert_eq!(balances(&correct), [("갑".into(), 3700), ("을".into(), 1800)].into());
+    correct.check_output()?;
+    o.worksheet_from_index(0)?
+        .write_string(1, 1, "년도 : 2025")?
+        .write_string(3, 4, "1000")?
+        .write_string(4, 4, "4000")?;
+    o.save(&paths[1])?;
+    let mixed = ledger::review_direct_paths(&paths, &request);
+    let manual = ledger::review_paths(&paths);
+    for path in paths {
+        std::fs::remove_file(path)?;
+    }
+    assert!(mixed.is_err(), "이전 연도 초기이월로 저장 가능한 대조가 만들어짐");
+    assert!(manual.is_err());
+    Ok(())
+}
+
+#[test]
+fn reimported_helper_needs_matching_company_term_and_entire_query() -> anyhow::Result<()> {
+    let short = "2026-10-20";
+    let end = "2026-12-31";
+    let pair = |column: u16, value: &str| -> anyhow::Result<_> {
+        let [mut w, mut o] = helper_books(short, end, true, true)?;
+        o.worksheet_from_index(0)?.write_string(0, column, value)?;
+        Ok(vec![w.save_to_buffer()?, o.save_to_buffer()?])
+    };
+    for (column, value) in [(2, "업체코드 : 7000002"), (3, "기수 : 2"), (4, "회계기간 : 2026-01-01 ~ 2026-12-31")]
+    {
+        assert!(ledger::review_files(pair(column, value)?).is_err());
+    }
+    let [mut w, mut o] = helper_books(short, end, true, true)?;
+    w.worksheet_from_index(0)?.write_string(1, 0, "조회기간 : 2026-10-21 ~ 2026-11-30")?;
+    assert!(ledger::review_files(vec![w.save_to_buffer()?, o.save_to_buffer()?]).is_err());
+    let [mut w, mut o] = helper_books(short, end, true, true)?;
+    for book in [&mut w, &mut o] {
+        for column in 1..=4 {
+            book.worksheet_from_index(0)?.clear_cell(0, column);
+        }
+    }
+    assert!(
+        ledger::review_files(vec![w.save_to_buffer()?, o.save_to_buffer()?]).is_err(),
+        "겉모양만 닮은 부분 원장은 첫 기수가 아니다"
+    );
+    Ok(())
+}
+
+#[test]
+fn selected_company_code_term_and_range_must_match_both_files() -> anyhow::Result<()> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct");
+    let pair = [dir.join("가상상사-계정별원장-9월말.xlsx"), dir.join("가상상사-초기이월-9월말.xlsx")];
+    let correct = DirectReview {
+        company: "가상상사".into(),
+        company_code: "7000001".into(),
+        gisu: 45,
+        start: "2026-10-01".parse()?,
+        end: "2027-09-30".parse()?,
+        cutoff: None,
+    };
+    let good = ledger::review_direct_paths(&pair, &correct)?;
+    good.check_output()?;
+    for request in [
+        DirectReview { company_code: "7000002".into(), ..correct.clone() },
+        DirectReview { gisu: 44, ..correct.clone() },
+        DirectReview { end: "2027-06-30".parse()?, ..correct },
+    ] {
+        assert!(ledger::review_direct_paths(&pair, &request).is_err());
+    }
+    let start = "2026-10-01";
+    let end = "2027-09-30";
+    let request = DirectReview {
+        company: "가상".into(),
+        company_code: "7000001".into(),
+        gisu: 16,
+        start: start.parse()?,
+        end: end.parse()?,
+        cutoff: Some("2026-11-30".parse()?),
+    };
+    let paths =
+        ["w", "o"].map(|k| std::env::temp_dir().join(format!("taxass-a1-boundary-{}-{k}.xlsx", std::process::id())));
+    for (row, col, value) in [(1, 0, "조회기간 : 2026-10-20 ~ 2026-12-31"), (6, 0, "2026-09-30"), (7, 0, "2027-10-01")]
+    {
+        let [mut w, mut o] = helper_books(start, end, true, true)?;
+        w.worksheet_from_index(0)?.write_string(row, col, value)?;
+        w.save(&paths[0])?;
+        o.save(&paths[1])?;
+        assert!(ledger::review_direct_paths(&paths, &request).is_err(), "{value}");
+        assert!(ledger::review_paths(&paths).is_err(), "{value}");
+    }
+    for path in paths {
+        std::fs::remove_file(path)?;
+    }
     Ok(())
 }

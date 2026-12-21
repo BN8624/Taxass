@@ -6,6 +6,8 @@ use chrono::{Datelike, NaiveDate};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 
+mod direct;
+
 type Balances = BTreeMap<Account, i64>;
 
 fn raw_book(bytes: Vec<u8>, label: &str) -> Result<RawBook> {
@@ -824,33 +826,12 @@ fn closing_period(declared: Option<(NaiveDate, NaiveDate)>, year: i32, sections:
     Period::through_month_of(basis)
 }
 
-// The helper always exports the whole selected fiscal term, not a partial query.
-fn helper_fiscal_term(
-    book: &RawBook,
-    openings: &RawBook,
-    sections: &[Section],
-    start: NaiveDate,
-    end: NaiveDate,
-) -> bool {
+fn legacy_full_term(book: &RawBook, sections: &[Section], start: NaiveDate, end: NaiveDate) -> bool {
+    if start.day() != 1 || start.checked_add_months(chrono::Months::new(12)) != end.succ_opt() {
+        return false;
+    }
     let [s] = book.as_slice() else { return false };
     let first = |i: usize| s.rows.get(i)?.first()?.get_string();
-    // The old 12-month layout is already recognizable. For a short first term, a query
-    // range alone could be an ordinary partial ledger: require the matching helper opening layout.
-    let full_year = start.day() == 1 && start.checked_add_months(chrono::Months::new(12)) == end.succ_opt();
-    if !full_year {
-        let [o] = openings.as_slice() else { return false };
-        let at = |row: usize, col: usize| o.rows.get(row)?.get(col)?.get_string();
-        if at(0, 0) != Some("거래처별 초기이월")
-            || at(1, 0) != first(2)
-            || at(1, 1) != Some(format!("년도 : {}", start.year()).as_str())
-            || !["코드", "거래처명", "코드", "계정과목", "금액"]
-                .iter()
-                .enumerate()
-                .all(|(col, &label)| at(2, col) == Some(label))
-        {
-            return false;
-        }
-    }
     first(0) == Some("계정별 원장")
         && first(1) == Some(format!("조회기간 : {start} ~ {end}").as_str())
         && first(2).is_some_and(|s| s.starts_with("회사명 : "))
@@ -879,32 +860,52 @@ pub(crate) fn parse_named(
     };
     let ledger_layout: Vec<_> = ledger.iter().map(|s| SheetLayout::new(s, FileRole::Ledger)).collect();
     let opening_layout: Vec<_> = openings.iter().map(|s| SheetLayout::new(s, FileRole::Openings)).collect();
-    let (declared, year) = if let Some(request) = direct {
-        (Some((request.start, request.end)), request.start.year())
+    let has_postings = ledger_layout.iter().any(|l| l.data);
+    let declared = consistent_field(
+        &ledger,
+        &ledger_layout,
+        |l| l.data || (!has_postings && l.table),
+        period_field,
+        |(a, b)| format!("{a} ~ {b}"),
+        "조회기간",
+    )?;
+    let has_openings = opening_layout.iter().any(|l| l.data);
+    let opening_year = consistent_field(
+        &openings,
+        &opening_layout,
+        |l| l.data || (!has_openings && l.table),
+        year_field,
+        |y| format!("{y}년"),
+        "이월 연도",
+    )?;
+    let scope = direct::scope(&ledger, &ledger_layout)?;
+    let opening_scope = direct::scope(&openings, &opening_layout)?;
+    ensure!(
+        scope == opening_scope,
+        "원장과 초기이월의 업체코드·기수·회계기간 정보가 다릅니다. 같은 기수의 두 파일을 다시 받으세요."
+    );
+    if let Some(request) = direct {
+        let scope = scope.as_ref().context("업체코드와 기수를 확인할 수 없습니다. 두 파일을 다시 받으세요.")?;
+        ensure!(
+            scope.code == request.company_code
+                && scope.term == request.gisu
+                && scope.dates == (request.start, request.end),
+            "선택한 업체코드·기수·회계기간과 받은 파일이 다릅니다."
+        );
+    }
+    let year = if let Some(scope) = &scope {
+        let (start, end) = scope.dates;
+        ensure!(declared == Some((start, end)), "원장 조회기간이 기수의 전체 회계기간과 다릅니다.");
+        ensure!(opening_year.is_some_and(|y| y == start.year() || y == end.year()), "초기이월 연도가 기수와 다릅니다.");
+        start.year()
     } else {
-        let declared = consistent_field(
-            &ledger,
-            &ledger_layout,
-            |l| l.data,
-            period_field,
-            |(a, b)| format!("{a} ~ {b}"),
-            "조회기간",
-        )?;
-        let has_openings = opening_layout.iter().any(|l| l.data);
-        let year = consistent_field(
-            &openings,
-            &opening_layout,
-            |l| l.data || (!has_openings && l.table),
-            year_field,
-            |y| format!("{y}년"),
-            "이월 연도",
-        )?
-        .or_else(|| declared.map(|(start, _)| start.year()))
-        .context("초기이월과 원장에서 검토 연도를 읽을 수 없습니다.")?;
+        let year = opening_year
+            .or_else(|| declared.map(|(start, _)| start.year()))
+            .context("초기이월과 원장에서 검토 연도를 읽을 수 없습니다.")?;
         if let Some((start, _)) = declared {
             ensure!(start.year() == year, "초기이월 연도({year}년)와 계정별 원장 연도({}년)가 다릅니다.", start.year());
         }
-        (declared, year)
+        year
     };
     let mut ownership = CompanyCheck::default();
     let mut magnitude = 0;
@@ -920,7 +921,7 @@ pub(crate) fn parse_named(
             Some((request.start, request.end, request.cutoff))
         }
         None => match declared {
-            Some((start, end)) if helper_fiscal_term(&ledger, &openings, &sections, start, end) => {
+            Some((start, end)) if scope.is_some() || legacy_full_term(&ledger, &sections, start, end) => {
                 Some((start, end, None))
             }
             Some((start, _)) if (start.month(), start.day()) != (1, 1) => bail!(
@@ -1065,21 +1066,32 @@ mod tests {
     }
 
     #[test]
-    fn direct_uses_request_even_when_example_and_headers_show_other_dates() -> Result<()> {
+    fn direct_uses_corresponding_data_headers_not_an_example_tab() -> Result<()> {
         let mut book = Workbook::new();
         book.add_worksheet().set_name("안내")?.write_string(0, 0, "1999.01.01 ~ 1999.01.31")?;
         let sheet = book.add_worksheet();
-        sheet.write_string(0, 0, "2026.01.01 ~ 2026.11.30")?;
+        sheet.write_string(0, 0, "2026.10.01 ~ 2027.09.30")?.write_row(
+            0,
+            1,
+            ["Taxass 원장 v1", "업체코드 : 7000001", "기수 : 16", "회계기간 : 2026-10-01 ~ 2027-09-30"],
+        )?;
         sheet.write_string(1, 0, "회사명 : 가상상사")?;
         sheet.write_string(1, 6, "계정과목 : [112] 미수금")?;
         sheet.write_row(2, 0, ["날짜", "적요", "코드", "거래처", "차변", "대변", "잔액"])?;
         sheet.write_row(3, 0, ["2027-02-01", "판매", "000001", "가상거래처", "700", "", "700"])?;
         let mut opening = Workbook::new();
         let sheet = opening.add_worksheet();
-        sheet.write_row(0, 0, ["회사명 : 가상상사", "년도 : 1998년"])?;
-        sheet.write_row(1, 0, ["코드", "거래처명", "코드", "계정과목", "금액"])?;
+        sheet.write_string(0, 0, "거래처별 초기이월")?.write_row(
+            0,
+            1,
+            ["Taxass 원장 v1", "업체코드 : 7000001", "기수 : 16", "회계기간 : 2026-10-01 ~ 2027-09-30"],
+        )?;
+        sheet.write_row(1, 0, ["회사명 : 가상상사", "년도 : 2027년"])?;
+        sheet.write_row(2, 0, ["코드", "거래처명", "코드", "계정과목", "금액"])?;
         let request = crate::DirectReview {
             company: "가상상사".into(),
+            company_code: "7000001".into(),
+            gisu: 16,
             start: "2026-10-01".parse()?,
             end: "2027-09-30".parse()?,
             cutoff: None,

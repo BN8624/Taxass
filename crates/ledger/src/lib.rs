@@ -32,6 +32,8 @@ pub fn review_files(files: Vec<Vec<u8>>) -> Result<Report> {
 #[derive(Clone)]
 pub struct DirectReview {
     pub company: String,
+    pub company_code: String,
+    pub gisu: u32,
     pub start: chrono::NaiveDate,
     pub end: chrono::NaiveDate,
     pub cutoff: Option<chrono::NaiveDate>,

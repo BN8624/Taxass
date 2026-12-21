@@ -260,6 +260,8 @@ impl LedgerTab {
                 Ok(()) => {
                     let request = ledger::DirectReview {
                         company: site.company.clone(),
+                        company_code: site.company_code.clone(),
+                        gisu: site.gisu,
                         start: site.from,
                         end: site.to,
                         cutoff: *cutoff,
