@@ -686,7 +686,7 @@ fn read_ledger(
         let opening = openings.remove(label.key());
         let carry = section.opening();
         let account = label.account(balance_side(&section, book)?);
-        // 일부 거래처에만 초기이월이 입력되면 원장 전기이월과 차이가 난다.
+        // 도우미 ledgerAccount의 tot와 원장 전기이월 차액은 직접 받기에서 '거래처 없음' 한 줄로 둔다.
         let gap = carry - opening.as_ref().map_or(0, |record| record.total);
         if gap != 0 {
             ensure!(
@@ -825,10 +825,7 @@ fn closing_period(declared: Option<(NaiveDate, NaiveDate)>, year: i32, sections:
     Period::through_month_of(basis)
 }
 
-fn legacy_full_term(book: &RawBook, sections: &[Section], start: NaiveDate, end: NaiveDate) -> bool {
-    if start.day() != 1 || start.checked_add_months(chrono::Months::new(12)) != end.succ_opt() {
-        return false;
-    }
+fn legacy_helper_layout(book: &RawBook, sections: &[Section], start: NaiveDate, end: NaiveDate) -> bool {
     let [s] = book.as_slice() else { return false };
     let first = |i: usize| s.rows.get(i)?.first()?.get_string();
     first(0) == Some("계정별 원장")
@@ -920,12 +917,23 @@ pub(crate) fn parse_named(
             Some((request.start, request.end, request.cutoff))
         }
         None => match declared {
-            Some((start, end)) if scope.is_some() || legacy_full_term(&ledger, &sections, start, end) => {
+            Some((start, end))
+                if scope.is_some()
+                    || (start.day() == 1
+                        && start.checked_add_months(chrono::Months::new(12)) == end.succ_opt()
+                        && legacy_helper_layout(&ledger, &sections, start, end)) =>
+            {
                 Some((start, end, None))
             }
-            Some((start, _)) if (start.month(), start.day()) != (1, 1) => bail!(
-                "원장 조회기간이 누적 검토기간을 포함하지 않습니다. 기수 시작일부터 받은 파일을 넣거나 '위하고에서 받기'를 사용하세요."
-            ),
+            Some((start, end)) if (start.month(), start.day()) != (1, 1) => {
+                ensure!(
+                    !legacy_helper_layout(&ledger, &sections, start, end),
+                    "이 원장에는 전체 기수를 확인할 정보가 없습니다. 도우미 0.11.6으로 다시 받으세요."
+                );
+                bail!(
+                    "원장 조회기간이 누적 검토기간을 포함하지 않습니다. 기수 시작일부터 받은 파일을 넣거나 '위하고에서 받기'를 사용하세요."
+                )
+            }
             _ => None,
         },
     };

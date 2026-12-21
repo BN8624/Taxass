@@ -422,16 +422,28 @@ pub fn parse_workbook_bytes(bytes: &[u8]) -> Result<Vec<Transaction>, String> {
 
 pub type QueryRange = (NaiveDate, NaiveDate);
 
-fn query_range(rows: &[Vec<Value>]) -> Result<Option<QueryRange>, String> {
+#[derive(Default)]
+pub struct QueryHeader {
+    pub range: Option<QueryRange>,
+    pub unreadable: bool,
+}
+
+fn query_header(rows: &[Vec<Value>]) -> Result<QueryHeader, String> {
     static LABEL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?:^\s*(?:조\s*회\s*)?|[\s|·;]조\s*회\s*|[|·;]\s*)기\s*간(?:\s*[:：]\s*|\s+|$)").unwrap()
     });
     static RANGE: LazyLock<Regex> = LazyLock::new(|| {
-        let d = r"(\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{8})";
+        let d = r"(\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{8}|\d{4}\s*년\s*\d{1,2}\s*월\s*\d{1,2}\s*일)";
         Regex::new(&format!(r"^\s*{d}(?:\s*[~～∼–—-]\s*|\s+){d}(?:[\s|·;]|$)")).unwrap()
     });
-    let date = |s: &str| parse_date(&Value::Str(s.into())).or_else(|| NaiveDate::parse_from_str(s, "%Y%m%d").ok());
-    let mut found = None;
+    let date = |s: &str| {
+        if s.contains('년') {
+            NaiveDate::parse_from_str(&s.split_whitespace().collect::<String>(), "%Y년%m월%d일").ok()
+        } else {
+            parse_date(&Value::Str(s.into())).or_else(|| NaiveDate::parse_from_str(s, "%Y%m%d").ok())
+        }
+    };
+    let mut header = QueryHeader::default();
     for row in rows {
         let parts: Vec<String> = row
             .iter()
@@ -441,28 +453,33 @@ fn query_range(rows: &[Vec<Value>]) -> Result<Option<QueryRange>, String> {
             })
             .collect();
         for (i, part) in parts.iter().enumerate() {
-            let Some(label) = LABEL.find(part) else { continue };
-            let tail = [&part[label.end()..], &parts[i + 1..].join(" ")].join(" ");
-            let dates = RANGE
-                .captures(tail.trim_start_matches(|c: char| c.is_whitespace() || c == ':' || c == '：'))
-                .and_then(|m| Some((date(&m[1])?, date(&m[2])?)));
-            let Some(range) = dates.filter(|(start, end)| start <= end) else {
-                return Err("매입매출장 머리말의 조회기간을 읽을 수 없습니다. 시작일·종료일을 확인하세요.".into());
-            };
-            if found.replace(range).is_some_and(|old| old != range) {
-                return Err("매입매출장 머리말에 서로 다른 조회기간이 있습니다.".into());
+            for label in LABEL.find_iter(part) {
+                let tail = [&part[label.end()..], &parts[i + 1..].join(" ")].join(" ");
+                let dates = RANGE
+                    .captures(tail.trim_start_matches(|c: char| c.is_whitespace() || c == ':' || c == '：'))
+                    .and_then(|m| Some((date(&m[1])?, date(&m[2])?)));
+                let Some(range) = dates else {
+                    header.unreadable = true;
+                    continue;
+                };
+                if range.0 > range.1 {
+                    return Err("매입매출장 머리말의 조회기간 시작일이 종료일보다 늦습니다.".into());
+                }
+                if header.range.replace(range).is_some_and(|old| old != range) {
+                    return Err("매입매출장 머리말에 서로 다른 조회기간이 있습니다.".into());
+                }
             }
         }
     }
-    Ok(found)
+    Ok(header)
 }
 
-pub fn parse_manual_workbook_bytes(bytes: &[u8]) -> Result<(Vec<Transaction>, Option<QueryRange>), String> {
+pub fn parse_manual_workbook_bytes(bytes: &[u8]) -> Result<(Vec<Transaction>, QueryHeader), String> {
     let grids = extract_grids(open_workbook_auto_from_rs(Cursor::new(bytes)))?;
     let (si, header_row, columns) = find_header(&grids)?;
     let sheet = &grids[si];
-    let range = query_range(&sheet.rows[..header_row - 1])?;
-    Ok((parse_sheet(sheet, header_row, columns)?, range))
+    let heading = query_header(&sheet.rows[..header_row - 1])?;
+    Ok((parse_sheet(sheet, header_row, columns)?, heading))
 }
 
 pub fn parse_grids(grids: &[SheetGrid]) -> Result<Vec<Transaction>, String> {

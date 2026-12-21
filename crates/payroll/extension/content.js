@@ -697,6 +697,7 @@
     return [top, sub, ...body, total];
   }
 
+  // 원천 자료 열은 위하고 화면의 SWSA0113 Tab1_bottom_grid, SWYM0102 Grid0, SWBU0103 Grid1, SWET0107 Grid1, SWRE0103 Grid 정의를 따른다.
   // 위하고 우클릭 엑셀의 합계 칸은 쉼표를 넣은 문자열이고 0은 빈칸이다.
   const amount = (v) => {
     const n = v == null || v === "" ? 0 : Number(v);
@@ -1392,7 +1393,7 @@
   // 업체 메인화면 주소의 taxDate는 기수 시작·끝 8자리씩이다. 인사·회계 메인화면 모두 같은 값을 가진다.
   // 부가세 과세기간은 달력 반기라 기수 시작 연도의 1월 1일부터 기수 끝까지 받는다. 9월말 법인 16기(2026-10~2027-09)면
   // 2026-01~2027-09. 매입매출장 서버는 기수(gisu)가 아니라 from_slip_date부터 묻기 때문에 한 번에 앞 기수까지 온다.
-  // 제목의 기수가 주소와 다를 수 있다.
+  // 주소의 기수는 탭을 열 때 값이다. 다른 탭에서 기수를 바꾸면 제목과 서버의 기수만 바뀐다.
   function fiscalRange(title = document.title) {
     const hash = new URLSearchParams(location.hash.split("?")[1] || "");
     const m = /^(\d{8})(\d{8})$/.exec(hash.get("taxDate") || "");
@@ -1482,6 +1483,7 @@
   // tot=거래처별 이월 합계(=초기이월 인쇄 합계), cd_bjoh 0 외(12 받을어음, 13 지급어음, 15 차입금)는 초기이월 인쇄 gubun 1에
   // 줄이 없다.
   // 거래처별 이월을 하나도 넣지 않은 계정은 tot가 null로 온다.
+  // tot와 원장 잔액이 다르면 Rust read_ledger가 차액을 ‘거래처 없음’ 한 줄로 둔다.
   // acctit_list에만 있는 계정은 그 기간 원장 자료가 있고 이월이 없는 계정이다.
   function ledgerAccount(r, opening) {
     const code = accountCode(r);

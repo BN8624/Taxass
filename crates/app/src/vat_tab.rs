@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Color32, RichText};
 use rust_decimal::Decimal;
-use vat::core::{block_title, cell_total};
+use vat::core::{CheckRow, CheckValue, block_title, cell_total};
+use vat::parse::QueryHeader;
 use vat::{CompanySettings, INDUSTRIES, ProcessingResult, SettingsStore, Transaction};
 
 use crate::ime::hangul_edit;
@@ -112,8 +113,8 @@ struct Processed {
     source_digest: [u8; 32],
     source_stale: bool,
     input_kind: InputKind,
-    query_range: Option<vat::parse::QueryRange>,
-    empty_months_confirmed: bool,
+    query_header: QueryHeader,
+    manual_checks_confirmed: bool,
     company: String,
     settings: CompanySettings,
     source: Vec<Transaction>,
@@ -124,9 +125,9 @@ impl Processed {
     fn load(file: PathBuf, settings: CompanySettings, input_kind: InputKind) -> Result<Self, String> {
         let bytes = std::fs::read(&file).map_err(|e| format!("매입매출장을 읽을 수 없습니다: {e}"))?;
         let source_digest = Sha256::digest(&bytes).into();
-        let (source, query_range) = match input_kind {
+        let (source, query_header) = match input_kind {
             InputKind::Manual => vat::parse::parse_manual_workbook_bytes(&bytes)?,
-            InputKind::Direct => (vat::parse::parse_workbook_bytes(&bytes)?, None),
+            InputKind::Direct => (vat::parse::parse_workbook_bytes(&bytes)?, QueryHeader::default()),
         };
         let result = vat::process_transactions(&source, &settings, None)?;
         Ok(Self {
@@ -134,8 +135,8 @@ impl Processed {
             source_digest,
             source_stale: false,
             input_kind,
-            query_range,
-            empty_months_confirmed: false,
+            query_header,
+            manual_checks_confirmed: false,
             company: settings.name.clone(),
             settings,
             source,
@@ -156,13 +157,13 @@ impl Processed {
         self.verify_source()?;
         if self.result.period != Some(period) {
             self.result = vat::process_transactions(&self.source, &self.settings, Some(period))?;
-            self.empty_months_confirmed = false;
+            self.manual_checks_confirmed = false;
         }
         Ok(())
     }
 
     fn incomplete_range(&self) -> Option<String> {
-        let range = self.query_range?;
+        let range = self.query_header.range?;
         let period = self.result.period?;
         (!period.covered_by(range)).then(|| format!(
             "원장 조회기간({} ~ {})이 {} 전체를 포함하지 않습니다. 기간 전체 원장을 다시 받거나 과세기간을 바꾸세요.",
@@ -170,41 +171,64 @@ impl Processed {
         ))
     }
 
-    fn pending_months(&self) -> Option<String> {
-        (self.input_kind == InputKind::Manual && !self.empty_months_confirmed && !self.result.empty_months.is_empty())
-            .then(|| {
-                format!(
-                    "{}: 매입·매출이 모두 0건입니다. 해당 월이 실제 무거래인지 확인하세요.",
-                    self.result.empty_months.join(", ")
-                )
-            })
+    fn pending_checks(&self) -> Vec<CheckRow> {
+        let mut checks = Vec::new();
+        if self.input_kind != InputKind::Manual || self.manual_checks_confirmed {
+            return checks;
+        }
+        if self.query_header.unreadable {
+            checks.push(CheckRow {
+                check: "조회기간".into(),
+                status: "확인 필요",
+                expected: CheckValue::Empty,
+                actual: CheckValue::Text("조회기간을 읽지 못함".into()),
+                difference: CheckValue::Empty,
+                detail: "조회기간을 읽지 못함. 머리말만으로는 선택한 과세기간 전체를 포함하는지 알 수 없습니다.".into(),
+            });
+        }
+        if !self.result.empty_months.is_empty() {
+            let months = self.result.empty_months.join(", ");
+            checks.push(CheckRow {
+                check: "무거래 월".into(),
+                status: "확인 필요",
+                expected: CheckValue::Empty,
+                actual: CheckValue::Text(months.clone()),
+                difference: CheckValue::Empty,
+                detail: format!("{months}: 매입·매출이 모두 0건입니다."),
+            });
+        }
+        checks
     }
 
-    fn confirm_months(&mut self, ask: impl FnOnce(&str) -> bool) -> Result<bool, String> {
+    fn pending_message(&self) -> Option<String> {
+        Self::check_message(&self.pending_checks())
+    }
+
+    fn check_message(checks: &[CheckRow]) -> Option<String> {
+        (!checks.is_empty()).then(|| checks.iter().map(|c| c.detail.as_str()).collect::<Vec<_>>().join("\n"))
+    }
+
+    fn confirm_manual_checks(&mut self, ask: impl FnOnce(&str) -> bool) -> Result<bool, String> {
         self.verify_source()?;
         if let Some(message) = self.incomplete_range() {
             return Err(message);
         }
-        if let Some(message) = self.pending_months() {
+        let mut checks = self.pending_checks();
+        if let Some(message) = Self::check_message(&checks) {
             if !ask(&message) {
                 return Ok(false);
             }
-            use vat::core::{CheckRow, CheckValue};
-            self.result.validation.push(CheckRow {
-                check: "무거래 월".into(),
-                status: "확인함",
-                expected: CheckValue::Empty,
-                actual: CheckValue::Text(self.result.empty_months.join(", ")),
-                difference: CheckValue::Empty,
-                detail: "매입·매출이 모두 0건인 달을 저장 전에 확인했습니다.".into(),
-            });
-            self.empty_months_confirmed = true;
+            for check in &mut checks {
+                check.status = "확인함";
+            }
+            self.result.validation.extend(checks);
+            self.manual_checks_confirmed = true;
         }
         Ok(true)
     }
 
     fn export_to(&mut self, path: &Path) -> Result<(), String> {
-        if let Some(message) = self.incomplete_range().or_else(|| self.pending_months()) {
+        if let Some(message) = self.incomplete_range().or_else(|| self.pending_message()) {
             return Err(message);
         }
         let bytes = vat::workbook_bytes(&self.result)?;
@@ -533,8 +557,11 @@ impl VatTab {
             return;
         }
         let Some(p) = &mut self.processed else { return };
-        match p.confirm_months(|message| {
-            confirm("무거래 월 확인", &format!("{message}\n\n확인했으면 '예'를 눌러 저장을 계속하세요."))
+        match p.confirm_manual_checks(|message| {
+            confirm(
+                "수동 원장 확인",
+                &format!("{message}\n\n원본에서 위 항목을 확인했으면 '예'를 눌러 저장을 계속하세요."),
+            )
         }) {
             Ok(true) => {}
             Ok(false) => return,
@@ -707,10 +734,10 @@ impl VatTab {
                 None => ("아직 처리한 결과가 없습니다.", style::MUTED),
                 Some(_) if !self.is_current() => ("재처리 필요", style::ERROR),
                 Some(p) if p.incomplete_range().is_some() => ("조회기간 불일치 · 저장 불가", style::ERROR),
-                Some(p) if p.pending_months().is_some() && !p.result.validation_passed => {
-                    ("검산 실패 · 무거래 월 확인 필요", style::ERROR)
+                Some(p) if p.pending_message().is_some() && !p.result.validation_passed => {
+                    ("검산 실패 · 수동 원장 확인 필요", style::ERROR)
                 }
-                Some(p) if p.pending_months().is_some() => ("무거래 월 확인 필요", style::ERROR),
+                Some(p) if p.pending_message().is_some() => ("수동 원장 확인 필요", style::ERROR),
                 Some(p) if p.result.validation_passed => ("검산 완료", style::OK),
                 Some(_) => ("검산 실패", style::ERROR),
             };
@@ -812,7 +839,7 @@ impl VatTab {
                 if let Some(message) = p.incomplete_range() {
                     right_col.label(RichText::new(format!("[저장 불가] {message}")).small().color(style::ERROR));
                 }
-                if let Some(message) = p.pending_months() {
+                if let Some(message) = p.pending_message() {
                     right_col.label(RichText::new(format!("[확인 필요] {message}")).small().color(style::ERROR));
                 }
                 for c in &r.validation {
@@ -989,14 +1016,19 @@ mod tests {
         let note = book.add_worksheet();
         note.write_string(0, 0, "조회기간: 1999.01.01 ~ 1999.02.01").unwrap();
         let ws = book.add_worksheet();
-        ws.write_string(0, 0, heading).unwrap();
+        let header_row = heading.lines().count() as u32;
+        for (row, line) in heading.lines().enumerate() {
+            for (col, cell) in line.split('\t').enumerate() {
+                ws.write_string(row as u32, col as u16, cell).unwrap();
+            }
+        }
         for (col, item) in vat::parse::REQUIRED_COLUMNS.iter().enumerate() {
-            ws.write_string(1, col as u16, if *item == "계정코드" { "Code" } else { item }).unwrap();
+            ws.write_string(header_row, col as u16, if *item == "계정코드" { "Code" } else { item }).unwrap();
         }
         for (i, date) in dates.iter().enumerate() {
             let row = ["매출", date, "가상거래처", "품목", "0", "0", "0", "11.과세", "40100", "상품매출", "", ""];
             for (col, value) in row.into_iter().enumerate() {
-                ws.write_string(2 + i as u32, col as u16, value).unwrap();
+                ws.write_string(header_row + 1 + i as u32, col as u16, value).unwrap();
             }
         }
         book.save(path).unwrap();
@@ -1013,9 +1045,9 @@ mod tests {
         assert!(p.result.validation_passed);
         let err = p.export_to(&dest).expect_err("6월 거래 누락은 금액 검산과 별도로 확인해야 한다");
         assert!(err.contains("2026-06") && !dest.exists());
-        assert!(!p.confirm_months(|_| false).unwrap());
+        assert!(!p.confirm_manual_checks(|_| false).unwrap());
         assert!(p.export_to(&dest).is_err());
-        assert!(p.confirm_months(|message| message.contains("2026-06")).unwrap());
+        assert!(p.confirm_manual_checks(|message| message.contains("2026-06")).unwrap());
         p.export_to(&dest).unwrap();
         let grids = vat::parse::read_grids(&dest).unwrap();
         let checks = grids.iter().find(|sheet| sheet.name == "검산").unwrap();
@@ -1023,12 +1055,12 @@ mod tests {
         assert!(checks.rows.iter().any(|row| row.contains(&string("무거래 월"))
             && row.contains(&string("확인함"))
             && row.contains(&string("2026-06"))));
-        assert!(p.confirm_months(|_| panic!("같은 입력·기간에서 재확인")).unwrap());
+        assert!(p.confirm_manual_checks(|_| panic!("같은 입력·기간에서 재확인")).unwrap());
         let quarter = p.result.period.unwrap();
         p.select_period(vat::Period { kind: "확정6", ..quarter }).unwrap();
         p.select_period(quarter).unwrap();
         assert!(p.export_to(&dest).unwrap_err().contains("2026-06"));
-        assert!(p.confirm_months(|_| true).unwrap());
+        assert!(p.confirm_manual_checks(|_| true).unwrap());
         synthetic_ledger(&input, "조회기간: 2026.04.01 ~ 2026.06.30", &["2026-04-03", "2026-05-04"]);
         assert!(p.export_to(&dest).unwrap_err().contains("다시"));
         let mut fresh = Processed::load(input, settings, InputKind::Manual).unwrap();
@@ -1046,22 +1078,77 @@ mod tests {
             "조회기간 : 2026.04.02 ~ 2026.06.30",
             "기간: 2026-04-01 ~ 2026-06-29",
             "회사명: 가상 | 조회기간: 20260401 ~ 20260629",
+            "기간 : 2026년 01월 01일 ~ 2026년 06월 29일",
+            "기간 2026년 1기 확정\n조회기간: 2026.04.01 ~ 2026.06.29",
+            "조회기간: 2026.04.01 ~ 2026.06.29\n기간 2026년 1기 확정",
         ] {
             synthetic_ledger(&input, heading, &dates);
             let mut p = Processed::load(input.clone(), settings.clone(), InputKind::Manual).unwrap();
             assert!(p.export_to(&dest).unwrap_err().contains("조회기간") && !dest.exists());
-            assert!(p.confirm_months(|_| panic!("짧은 조회기간을 확인으로 우회")).is_err());
+            assert!(p.confirm_manual_checks(|_| panic!("짧은 조회기간을 확인으로 우회")).is_err());
         }
-        for heading in
-            ["조회기간 : 2026.04.01 ~ 2026.06.30", "매입매출장", "회사명: 가상 | 조회기간: 20260401 ~ 20260630"]
-        {
+        for heading in [
+            "기간: 2026.06.30 ~ 2026.01.01",
+            "기간 2026년 1기 확정 | 조회기간: 2026.01.01~2026.06.30 | 기간: 2026.01.02~2026.06.30",
+        ] {
+            synthetic_ledger(&input, heading, &dates);
+            assert!(
+                Processed::load(input.clone(), settings.clone(), InputKind::Manual).err().unwrap().contains("조회기간")
+            );
+        }
+        for heading in [
+            "기간 : 2026년 01월 01일 ~ 2026년 06월 30일",
+            "기간 : 2026.01.01 ~ 2026.06.30",
+            "기간 : 2026/01/01~2026/06/30",
+            "기간\t2026.01.01\t~\t2026.06.30",
+            "조회기간 : 2026.04.01 ~ 2026.06.30",
+            "회사명: 가상 | 조회기간: 20260401 ~ 20260630",
+            "매입매출장",
+            "",
+        ] {
             synthetic_ledger(&input, heading, &dates);
             let mut p = Processed::load(input.clone(), settings.clone(), InputKind::Manual).unwrap();
-            assert!(p.confirm_months(|_| panic!("금액 0이지만 매월 거래가 있음")).unwrap());
+            assert!(p.confirm_manual_checks(|_| panic!("금액 0이지만 매월 거래가 있음")).unwrap());
             p.export_to(&dest).unwrap();
         }
-        synthetic_ledger(&input, "조회기간: 읽을 수 없음", &dates);
-        assert!(Processed::load(input, settings, InputKind::Manual).is_err());
+    }
+
+    #[test]
+    fn unreadable_manual_heading_requires_one_confirmation_for_the_same_source_and_period() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("입력.xlsx");
+        let dest = dir.path().join("출력.xlsx");
+        let heading = "기간 2026년 1기 확정";
+        let dates = ["2026-04-02", "2026-05-03", "2026-06-04"];
+        synthetic_ledger(&input, heading, &dates);
+        let settings = CompanySettings::basic("가상", "기본").unwrap();
+        let mut p = Processed::load(input.clone(), settings.clone(), InputKind::Manual).unwrap();
+        assert!(p.export_to(&dest).unwrap_err().contains("조회기간을 읽지 못함"));
+        assert!(!p.confirm_manual_checks(|_| false).unwrap());
+        assert!(p.export_to(&dest).is_err() && !dest.exists());
+        assert!(p.confirm_manual_checks(|msg| msg.contains("조회기간을 읽지 못함")).unwrap());
+        assert!(p.confirm_manual_checks(|_| panic!("같은 입력·기간에서 재확인")).unwrap());
+        p.export_to(&dest).unwrap();
+        let grids = vat::parse::read_grids(&dest).unwrap();
+        let checks = grids.iter().find(|sheet| sheet.name == "검산").unwrap();
+        let string = |s: &str| vat::parse::Value::Str(s.into());
+        assert!(checks.rows.iter().any(|row| row.contains(&string("조회기간")) && row.contains(&string("확인함"))));
+        assert!(!checks.rows.iter().any(|row| row.contains(&string("무거래 월")) && row.contains(&string("확인함"))));
+        let quarter = p.result.period.unwrap();
+        p.select_period(vat::Period { kind: "확정6", ..quarter }).unwrap();
+        assert!(
+            p.confirm_manual_checks(|msg| msg.contains("조회기간을 읽지 못함") && msg.contains("2026-01")).unwrap()
+        );
+        p.select_period(quarter).unwrap();
+        assert!(p.export_to(&dest).unwrap_err().contains("조회기간을 읽지 못함"));
+        assert!(p.confirm_manual_checks(|_| true).unwrap());
+        synthetic_ledger(&input, "기간: 형식 미확인", &dates);
+        assert!(p.export_to(&dest).unwrap_err().contains("다시"));
+        let mut fresh = Processed::load(input.clone(), settings.clone(), InputKind::Manual).unwrap();
+        assert!(fresh.export_to(&dest).unwrap_err().contains("조회기간을 읽지 못함"));
+        let mut direct = Processed::load(input, settings, InputKind::Direct).unwrap();
+        assert!(direct.confirm_manual_checks(|_| panic!("직접 받기에 수동 확인을 요구함")).unwrap());
+        direct.export_to(&dest).unwrap();
     }
 
     #[test]

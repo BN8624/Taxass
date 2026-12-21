@@ -23,6 +23,7 @@ pub const CHECK_KEY: &str = "확인 사항";
 
 const TEMPLATE: &[u8] = include_bytes!("../assets/template.xlsx");
 /// 트레이 1용 DEVMODE는 기종 전용이다. 다른 프린터에서는 기본 급지 설정이 적용될 수 있다.
+/// 설정 안의 문자열은 프린터·트레이·글꼴 이름과 윈도우 계정명 USER뿐이다.
 const PRINTER_SETTINGS: &[u8] = include_bytes!("../assets/printer-konica-tray1.bin");
 const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -50,7 +51,7 @@ const COUNT_STYLE: usize = 3;
 const ACCOUNTING_FORMAT: u32 = 176;
 /// 양식이 쓰던 엑셀 기본 회계 서식(음수는 앞에 "-")
 const TEMPLATE_ACCOUNTING_FORMAT: &str = "41";
-/// [PAY-D07]
+/// [PAY-D15]
 const ACCOUNTING_CODE: &str = r#"_-* #,##0_)_-;_-* (#,##0)_-;_-* "-"_)_-;_-@_-"#;
 
 /// 급여 열의 마지막(L열). 그 다음부터 일용직·사업소득·기타소득 열이다.

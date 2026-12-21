@@ -181,6 +181,7 @@ fn manual_partial_period_or_different_openings_cannot_produce_balances() -> anyh
     ] {
         let e = ledger::review_files(pair(period, carry, initial)?).err().expect("불완전한 입력이 통과함");
         assert!(e.to_string().contains(reason), "{e}");
+        assert!(!e.to_string().contains("도우미 0.11.6"), "{e}");
     }
     let r = ledger::review_files(pair("2026.01.01 ~ 2026.06.30", 400, 400)?)?;
     assert_eq!(r.period.end.to_string(), "2026-06-30");
@@ -361,16 +362,25 @@ fn reimported_helper_needs_matching_company_term_and_entire_query() -> anyhow::R
     let [mut w, mut o] = helper_books(short, end, true, true)?;
     w.worksheet_from_index(0)?.write_string(1, 0, "조회기간 : 2026-10-21 ~ 2026-11-30")?;
     assert!(ledger::review_files(vec![w.save_to_buffer()?, o.save_to_buffer()?]).is_err());
-    let [mut w, mut o] = helper_books(short, end, true, true)?;
-    for book in [&mut w, &mut o] {
-        for column in 1..=4 {
-            book.worksheet_from_index(0)?.clear_cell(0, column);
+    Ok(())
+}
+
+#[test]
+fn only_legacy_short_helper_reimports_need_the_new_helper() -> anyhow::Result<()> {
+    let legacy = |start: &str, end: &str| -> anyhow::Result<_> {
+        let [mut w, mut o] = helper_books(start, end, true, true)?;
+        for book in [&mut w, &mut o] {
+            for column in 1..=4 {
+                book.worksheet_from_index(0)?.clear_cell(0, column);
+            }
         }
-    }
-    assert!(
-        ledger::review_files(vec![w.save_to_buffer()?, o.save_to_buffer()?]).is_err(),
-        "겉모양만 닮은 부분 원장은 첫 기수가 아니다"
-    );
+        Ok(vec![w.save_to_buffer()?, o.save_to_buffer()?])
+    };
+    let error = ledger::review_files(legacy("2026-10-20", "2026-12-31")?).err().expect("기수가 없는 짧은 원장");
+    assert!(error.to_string().contains("도우미 0.11.6으로 다시 받으세요"), "{error}");
+    let full = ledger::review_files(legacy("2026-10-01", "2027-09-30")?)?;
+    assert_eq!(full.period.start.to_string(), "2026-10-01");
+    assert_eq!(full.period.end.to_string(), "2026-11-30");
     Ok(())
 }
 
