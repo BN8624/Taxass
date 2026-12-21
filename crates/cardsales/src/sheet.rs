@@ -450,6 +450,7 @@ mod tests {
         assert_eq!(held[(1, 0)].as_i64(), Some(5));
         assert_eq!(held[(1, 1)].as_i64(), Some(8));
         assert_eq!(held[(1, 2)], Data::String("101".to_owned()));
+        drop(wb);
         write_xlsx(&path, &records[..3]).unwrap();
         let wb: Xlsx<_> = open_workbook(&path).unwrap();
         assert_eq!(wb.sheet_names(), vec![SHEET_NAME.to_owned()]);

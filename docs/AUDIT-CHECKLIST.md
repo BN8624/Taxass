@@ -3,10 +3,10 @@
 병합 검수와 전체 점검에서 넣어 볼 입력, 지금 결과, 목표 결과. 가짜 자료로만 돌린다([HANDOFF 2.1](HANDOFF.md#21-자료보안)).
 
 - 결과: **막힘**(저장·반영·마감 안 함), **사용자 확인**(확인하면 진행, 확인 기록이 남음), **재조회 안내**(그 자료를 반영하지 않고 다시 받거나 원천을 다시 넣게 함), **비교 불가**(결과는 내되 대조 못 한 부분을 표시), **통과**. `미확인`은 실자료로 보지 않음, `미정`은 목표를 정하지 않음.
-- 현재와 목표가 다른 행이 고칠 것이다. `같음`·`목표와 같음`은 일치한다. 목록은 맨 아래.
+- 현재와 목표가 다른 행이 고칠 것이다. 목표의 `같음`은 현재와 일치한다. 목록은 맨 아래.
 - 확인 위치: 파일(결과 엑셀·인쇄), 창(확인 창·화면 경고), 로그(작업 기록).
 - 시험: 그 시험이 실제로 보는 범위만 적는다. 넘는 부분은 `시험 없음:`. Rust는 함수 이름, `ext`는 `crates/payroll/tests/extension.test.cjs`, `zp`는 `crates/zeropay/tests/portal.test.cjs`의 시험 이름 앞부분, `사례`는 `crates/vat/tests/fixtures/cases.json`.
-- 기준 `edfc209`. 시험이나 동작이 바뀌면 그 행을 고친다.
+- 검수 기준 `fix/checklist-gaps`의 `68c9316`과 이번 후속 수정. 시험이나 동작이 바뀌면 그 행을 고친다.
 
 ## 병합 검수
 
@@ -81,7 +81,7 @@
 | 부가세-C1-01 | 받는 중 앱에서 업체 변경 | 완료 결과 적용 안 함 | 같음 | 창 | `completed_download_uses_only_the_approved_company_settings`(앱 선택 변경만), `no_local_company_means_no_direct_download` |
 | 부가세-C1-02 | 위하고 상호와 Taxass 업체 이름 다름 | 받기 전 사용자 확인 | 같음 | 창 | 시험 없음 |
 | 부가세-C1-03 | 인사 메인화면, 주소와 제목의 기수 다름 | 막힘 | 같음 | 로그 | ext `부가세: 연도만 표시하는 인사 탭`, ext `거래처원장·부가세: 주소의 기수와 제목의 기수가` |
-| 부가세-C1-04 | 수동 파일 머리말의 회사명이 선택 업체와 다름 | 수동 자료 머리말의 명시적 업체명 불일치는 기간과 함께 한 번 확인. 공백·법인 표기 차이와 업체명 없음은 추가 확인 없음 | 같음 | 창·파일 | `manual_company_mismatch_shares_one_confirmation_with_period_and_records_it`, `manual_company_only_compares_labeled_data_headers_and_legal_name_variants` |
+| 부가세-C1-04 | 수동 파일 머리말의 회사명이 선택 업체와 다름 | 명시적 상호가 다르거나 양쪽 법인·본지점 표기가 충돌하면 기간과 함께 한 번 확인. 회사명 없음·공백·한쪽 표기 생략은 추가 확인 없음 | 같음 | 창·파일 | `manual_company_mismatch_shares_one_confirmation_with_period_and_records_it`, `manual_company_only_compares_labeled_data_headers_and_legal_name_variants`, `manual_company_uses_explicit_header_fields_and_requires_confirmation_for_conflicting_qualifiers` |
 | 부가세-C2-01 | 서버 실패 | 막힘, 파일 없음 | 같음 | 로그 | ext `부가세 매입매출장을 받다 서버가 막히면` |
 | 부가세-C4-01 | 수동 조회기간이 과세기간보다 짧음, 서로 다른 기간 둘, 시작이 끝보다 늦음 | 막힘. 같은 기간 반복은 통과 | 같음 | 창 | `manual_period_compares_full_days_and_only_the_transaction_sheet_heading` |
 | 부가세-C4-02 | 기간 이름표는 있으나 날짜를 못 읽음, 머리말 없음 | 사용자 확인(출처·기간마다 한 번, 검산 시트에 기록) | 같음 | 창·파일 | `unreadable_manual_heading_requires_one_confirmation_for_the_same_source_and_period`, `manual_ledger_without_a_period_heading_asks_once_before_saving` |
@@ -130,7 +130,7 @@
 | ID | 입력 | 현재 | 목표 | 위치 | 시험 |
 |---|---|---|---|---|---|
 | 카드-C1-01 | 로그인 계정에 가맹점 그룹 둘 이상 | 막힘 | 같음 | 로그 | `picks_single_group_only` |
-| 카드-C1-02 | 받는 중 계정·탭 변경 또는 회원 ID 소실 | 목표와 같음 | 같은 연결·탭에서 각 조회·상세 전후 가맹점 그룹과 회원 ID 대조. 불명·변경이면 해당 받기 보류, 기존 파일 보존 | 로그·파일 | `changed_or_unidentified_batch_never_replaces_the_monthly_export`, ext `받기를 시작한 탭만 사용하고`, ext `끊긴 연결의 응답을`, ext `에고라이트도 같은 작업공간` |
+| 카드-C1-02 | 받는 중 계정·탭 변경 또는 회원 ID 소실 | 같은 연결·탭에서 각 조회·상세 전후 가맹점 그룹과 회원 ID 대조. 불명·변경이면 해당 받기 보류, 기존 파일 보존 | 같음 | 로그·파일 | `changed_or_unidentified_batch_never_replaces_the_monthly_export`, ext `받기를 시작한 탭만 사용하고`, ext `끊긴 연결의 응답을`, ext `에고라이트도 같은 작업공간` |
 | 카드-C2-01 | 로그인 화면·조회 화면 아님, 엑셀 대신 HTML | 막힘 | 같음 | 로그 | `empty_result_and_wrong_pages`, `checks_xls_magic` |
 | 카드-C3-01 | 무거래 문구가 표의 유일한 행 | 0건, 기존 파일 보존 | 같음 | 파일 | `empty_result_and_wrong_pages`, `empty_export_preserves_previous_file` |
 | 카드-C3-02 | 무거래 문구와 거래 행이 함께 | 막힘 | 같음 | 로그 | 시험 없음 |
@@ -142,7 +142,7 @@
 | 카드-C6-02 | HTML 서식이 섞인 요약 표 | 날 안 빠뜨림 | 같음 | 로그 | `handles_html_formatting_without_silently_dropping_days`. 시험 없음: 읽은 날짜 값 |
 | 카드-C6-03 | 수수료·지급금액 빈칸 또는 `-` | 필수 금액이 비거나 숫자가 아니면 행·열을 알리고 차단, 기존 출력 보존. 0·음수는 통과 | 같음 | 로그·파일 | `required_amounts_reject_blanks_and_non_numbers_by_source_row`, `invalid_detail_amount_preserves_previous_monthly_export` |
 | 카드-C7-01 | 날짜형·글자 날짜, 지급예정일 빈칸·`-` | 같은 날짜 / 그 달 막힘 | 같음 | 파일 | `biff_date_cells_and_site_text_round_trip_to_final_xlsx`, `invalid_or_missing_dates_stop_transaction_import` |
-| 카드-C7-02 | 글자·0 채움 숫자·일반 숫자·해석 불가 승인번호 | 목표와 같음 | 글자는 유지, 숫자는 원본 0 채움일 때만 앞 0 보존. 일반 숫자는 자릿수 추정 안 함. 서식 불명이면 그 행 승인번호만 보류 | 파일 | `biff_approval_formats_survive_export_without_inventing_digits` |
+| 카드-C7-02 | 글자·0 채움 숫자·일반 숫자·해석 불가 승인번호 | 글자는 유지, 숫자는 원본 0 채움일 때만 앞 0 보존. 일반 숫자는 자릿수 추정 안 함. 서식 불명이면 그 행 승인번호만 보류 | 같음 | 파일 | `biff_approval_formats_survive_export_without_inventing_digits` |
 | 카드-C7-03 | 보류 행의 지급예정일 | `미확인`(HANDOFF 6) | 미정 | 파일 | 시험 없음 |
 | 카드-C8-01 | 상세 엑셀에 자료 시트 둘 | 자료 표 둘은 차단. 자료와 안내는 순서와 무관하게 통과 | 같음 | 로그 | `detail_xls_accepts_guides_but_not_two_data_sheets` |
 
@@ -151,7 +151,7 @@
 | ID | 입력 | 현재 | 목표 | 위치 | 시험 |
 |---|---|---|---|---|---|
 | 제로-C1-01 | 받는 중 가맹점 선택 변경 | 결과 무효 | 같음 | 로그 | zp `actual rows render for a new query and changing stores` |
-| 제로-C1-02 | 신규·기존 등록의 첫 사용, 매장 불일치·별칭 | 목표와 같음 | 사용자가 포털 사업장·매장 식별값을 처음 한 번 연결. 유일한 매장도 자동 연결 금지. 이후 별칭 허용, 식별값 불일치는 차단 | 창·로그 | `old_registration_needs_confirmation_and_keeps_the_portal_pair_after_reload`, zp `first portal binding requires`, zp `a confirmed portal pair`, zp `manual export requires` |
+| 제로-C1-02 | 신규·기존 등록의 첫 사용, 매장 불일치·별칭 | 사용자가 포털 사업장·매장 식별값을 처음 한 번 연결. 유일한 매장도 자동 연결 금지. 이후 별칭 허용, 식별값 불일치는 차단 | 같음 | 창·로그 | `old_registration_needs_confirmation_and_keeps_the_portal_pair_after_reload`, zp `first portal binding requires`, zp `a confirmed portal pair`, zp `manual export requires` |
 | 제로-C2-01 | 새 조회 실패 | 대기 | 같음 | 로그 | zp `failed new query leaves previous empty result` |
 | 제로-C2-02 | 다른 기간 요청, 응답 전 다시 그림 | 대기 | 같음 | 로그 | zp `unrelated request with matching dates`, zp `a redraw before the response`, zp `redrawn rows do not enable download` |
 | 제로-C2-03 | 응답 `COMMON_HEAD.ERROR`가 true | 대기 | 같음 | 로그 | zp `an empty reply to this period`, zp `redrawn rows do not enable download` |

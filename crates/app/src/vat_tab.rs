@@ -107,16 +107,54 @@ enum InputKind {
     Direct,
 }
 
-fn company_key(name: &str) -> String {
-    let compact: String = name.split_whitespace().collect();
-    for affix in ["주식회사", "(주)", "㈜", "（주）"] {
-        if let Some(core) = compact.strip_prefix(affix).or_else(|| compact.strip_suffix(affix))
-            && !core.is_empty()
-        {
-            return core.to_owned();
+struct CompanyName {
+    core: String,
+    form: Option<&'static str>,
+    office: Option<&'static str>,
+}
+
+impl CompanyName {
+    fn from_label(label: &str) -> Self {
+        const MARKERS: &[(&str, &str)] = &[
+            ("주식회사", "주식회사"),
+            ("(주)", "주식회사"),
+            ("㈜", "주식회사"),
+            ("（주）", "주식회사"),
+            ("유한회사", "유한회사"),
+            ("유한책임회사", "유한책임회사"),
+            ("합자회사", "합자회사"),
+            ("합명회사", "합명회사"),
+            ("(본점)", "본점"),
+            ("（본점）", "본점"),
+            ("(지점)", "지점"),
+            ("（지점）", "지점"),
+        ];
+        let compact: String = label.split_whitespace().collect();
+        let mut core = compact.as_str();
+        let (mut form, mut office) = (None, None);
+        while let Some((rest, tag)) = MARKERS.iter().find_map(|&(marker, tag)| {
+            core.strip_prefix(marker).or_else(|| core.strip_suffix(marker)).map(|rest| (rest, tag))
+        }) {
+            let field = if matches!(tag, "본점" | "지점") { &mut office } else { &mut form };
+            if rest.is_empty() || field.replace(tag).is_some() {
+                return Self { core: compact, form: None, office: None };
+            }
+            core = rest;
         }
+        Self { core: core.to_owned(), form, office }
     }
-    compact
+
+    fn reconcile(&mut self, other: Self) -> bool {
+        if self.core != other.core
+            || self.form.zip(other.form).is_some_and(|(a, b)| a != b)
+            || self.office.zip(other.office).is_some_and(|(a, b)| a != b)
+        {
+            return false;
+        }
+        self.form = self.form.or(other.form);
+        self.office = self.office.or(other.office);
+        true
+    }
 }
 
 /// 처리한 결과와 그때의 파일·업체·설정(재처리 필요 판정용)
@@ -188,9 +226,9 @@ impl Processed {
         if self.input_kind != InputKind::Manual || self.manual_checks_confirmed {
             return checks;
         }
-        let selected = company_key(&self.company);
+        let mut owner = CompanyName::from_label(&self.company);
         for name in &self.query_header.companies {
-            if company_key(name) != selected {
+            if !owner.reconcile(CompanyName::from_label(name)) {
                 checks.push(CheckRow {
                     check: "업체명".into(),
                     status: "확인 필요",
@@ -1209,6 +1247,43 @@ mod tests {
                 assert!(p.confirm_manual_checks(|m| panic!("{label}: {m}")).unwrap());
             }
             p.export_to(&dest).unwrap();
+        }
+    }
+
+    #[test]
+    fn manual_company_uses_explicit_header_fields_and_requires_confirmation_for_conflicting_qualifiers() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input.xlsx");
+        let output = dir.path().join("output.xlsx");
+        let dates = ["2026-04-02", "2026-05-03", "2026-06-04"];
+        for (selected, label, ask) in [
+            ("A", "A  주소: X", false),
+            ("A", "A (본점)", false),
+            ("A(지점)", "A", false),
+            ("A", "유한회사 A", false),
+            ("A", "A 유한책임회사", false),
+            ("합자회사 A", "A", false),
+            ("A 합명회사", "A", false),
+            ("유한책임회사 A(본점)", "A (본점) 유한책임회사", false),
+            ("A", "B  소재지： A", true),
+            ("A(본점)", "A(지점)", true),
+            ("주식회사 A", "A 유한회사", true),
+            ("A", "A 주소 B", true),
+            ("AB", "A(지점)B", true),
+            ("A", "주식회사 A\n상호: A 유한회사", true),
+        ] {
+            synthetic_ledger(&input, &format!("상호: {label}\n조회기간: 2026.04.01 ~ 2026.06.30"), &dates);
+            let settings = CompanySettings::basic(selected, "기본").unwrap();
+            let mut p = Processed::load(input.clone(), settings, InputKind::Manual).unwrap();
+            if ask {
+                std::fs::write(&output, b"previous").unwrap();
+                assert!(p.export_to(&output).unwrap_err().contains("업체"), "{selected} / {label}");
+                assert_eq!(std::fs::read(&output).unwrap(), b"previous");
+                assert!(p.confirm_manual_checks(|msg| msg.contains("업체")).unwrap());
+            } else {
+                assert!(p.confirm_manual_checks(|m| panic!("{selected} / {label}: {m}")).unwrap());
+            }
+            p.export_to(&output).unwrap();
         }
     }
 

@@ -438,7 +438,7 @@ fn collect_header_companies(parts: &[String], companies: &mut Vec<String>) {
     });
     static NEXT_FIELD: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?:^|[\s|;·]+)(?:회사명|사업장명|업체명|상호명?|법인명|조회\s*기간|기간|사업자등록번호|대표자)\s*[:：]",
+            r"(?:^|[\s|;·,]+)(?:회사명|사업장명|업체명|상호명?|법인명|조회\s*기간|기간|사업자등록번호|대표자명?|(?:사업장\s*)?(?:주소|소재지)|도로명\s*주소|우편번호)\s*[:：]",
         )
         .unwrap()
     });
