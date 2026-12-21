@@ -46,13 +46,24 @@ pub struct Period {
 }
 
 impl Period {
-    pub fn months(&self) -> Vec<String> {
+    fn month_numbers(&self) -> std::ops::Range<u32> {
         let mut start = if self.half == 1 { 1 } else { 7 };
         if self.kind == "확정" {
             start += 3;
         }
         let count = if self.kind == "확정6" { 6 } else { 3 };
-        (start..start + count).map(|m| format!("{}-{m:02}", self.year)).collect()
+        start..start + count
+    }
+
+    pub fn months(&self) -> Vec<String> {
+        self.month_numbers().map(|m| format!("{}-{m:02}", self.year)).collect()
+    }
+
+    pub fn covered_by(&self, (from, to): crate::parse::QueryRange) -> bool {
+        let months = self.month_numbers();
+        let Some(first) = chrono::NaiveDate::from_ymd_opt(self.year, months.start, 1) else { return false };
+        let last = first.checked_add_months(chrono::Months::new(months.len() as u32)).and_then(|d| d.pred_opt());
+        from <= first && last.is_some_and(|d| d <= to)
     }
 
     pub fn label(&self) -> String {
@@ -247,6 +258,7 @@ pub struct ProcessingResult {
     pub profile: Profile,
     pub period: Option<Period>,
     pub periods: Vec<Period>,
+    pub empty_months: Vec<String>,
     /// 블록 순서를 지킨 열 구성
     pub layout: Vec<(&'static str, Vec<Column>)>,
     pub cells: Cells,
@@ -793,6 +805,7 @@ pub fn process_transactions(
         profile,
         period,
         periods,
+        empty_months: period_months.into_iter().filter(|m| months.binary_search(m).is_err()).collect(),
         layout,
         cells,
         summary,

@@ -423,9 +423,57 @@ pub fn parse_workbook_bytes(bytes: &[u8]) -> Result<Vec<Transaction>, String> {
     parse_grids(&extract_grids(open_workbook_auto_from_rs(Cursor::new(bytes)))?)
 }
 
+pub type QueryRange = (NaiveDate, NaiveDate);
+
+fn query_range(rows: &[Vec<Value>]) -> Result<Option<QueryRange>, String> {
+    static LABEL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:^\s*(?:조\s*회\s*)?|[\s|·;]조\s*회\s*|[|·;]\s*)기\s*간(?:\s*[:：]\s*|\s+|$)").unwrap()
+    });
+    static RANGE: LazyLock<Regex> = LazyLock::new(|| {
+        let d = r"(\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{8})";
+        Regex::new(&format!(r"^\s*{d}(?:\s*[~～∼–—-]\s*|\s+){d}(?:[\s|·;]|$)")).unwrap()
+    });
+    let date = |s: &str| parse_date(&Value::Str(s.into())).or_else(|| NaiveDate::parse_from_str(s, "%Y%m%d").ok());
+    let mut found = None;
+    for row in rows {
+        let parts: Vec<String> = row
+            .iter()
+            .map(|v| match v {
+                Value::DateTime(dt) => dt.date().to_string(),
+                _ => clean_text(v),
+            })
+            .collect();
+        for (i, part) in parts.iter().enumerate() {
+            let Some(label) = LABEL.find(part) else { continue };
+            let tail = [&part[label.end()..], &parts[i + 1..].join(" ")].join(" ");
+            let dates = RANGE
+                .captures(tail.trim_start_matches(|c: char| c.is_whitespace() || c == ':' || c == '：'))
+                .and_then(|m| Some((date(&m[1])?, date(&m[2])?)));
+            let Some(range) = dates.filter(|(start, end)| start <= end) else {
+                return Err("매입매출장 머리말의 조회기간을 읽을 수 없습니다. 시작일·종료일을 확인하세요.".into());
+            };
+            if found.replace(range).is_some_and(|old| old != range) {
+                return Err("매입매출장 머리말에 서로 다른 조회기간이 있습니다.".into());
+            }
+        }
+    }
+    Ok(found)
+}
+
+pub fn parse_manual_workbook_bytes(bytes: &[u8]) -> Result<(Vec<Transaction>, Option<QueryRange>), String> {
+    let grids = extract_grids(open_workbook_auto_from_rs(Cursor::new(bytes)))?;
+    let (si, header_row, columns) = find_header(&grids)?;
+    let sheet = &grids[si];
+    let range = query_range(&sheet.rows[..header_row - 1])?;
+    Ok((parse_sheet(sheet, header_row, columns)?, range))
+}
+
 pub fn parse_grids(grids: &[SheetGrid]) -> Result<Vec<Transaction>, String> {
     let (si, header_row, columns) = find_header(grids)?;
-    let sheet = &grids[si];
+    parse_sheet(&grids[si], header_row, columns)
+}
+
+fn parse_sheet(sheet: &SheetGrid, header_row: usize, columns: ColumnMap) -> Result<Vec<Transaction>, String> {
     let width = columns.iter().map(|(_, i)| *i).max().unwrap_or(0) + 1;
     let at = |row: &[Value], name: &str| cell(row, col(&columns, name).expect("필수 열")).clone();
     let mut out = Vec::new();

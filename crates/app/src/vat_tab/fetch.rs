@@ -106,7 +106,7 @@ impl VatTab {
         self.fetch.log.push((format!("받은 파일: {}", file.display()), false));
         self.file = Some(file.clone());
         self.direct_source = Some((file.clone(), settings.name.clone()));
-        self.process_file(file.clone(), Ok(settings));
+        self.process_file(file.clone(), Ok(settings), super::InputKind::Direct);
         Ok(())
     }
 

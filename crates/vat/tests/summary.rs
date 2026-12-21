@@ -245,3 +245,27 @@ fn detailed_asset_account_keeps_source_code_and_specific_override() {
     let r = process_transactions(&[source], &s, None).unwrap();
     assert_eq!(v(&r, "general", false), 100_000);
 }
+
+#[test]
+fn each_filing_period_flags_a_month_with_no_purchase_or_sale_without_failing_amount_checks() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ledger_0_기본.xlsx");
+    let full = vat::parse_workbook(&file).unwrap();
+    let company = settings("기본", true);
+    let all = process_transactions(&full, &company, None).unwrap();
+    assert_eq!(all.periods.len(), 6);
+    for period in all.periods {
+        let normal = process_transactions(&full, &company, Some(period)).unwrap();
+        let removed = period.months().into_iter().rfind(|month| full.iter().any(|t| &t.month == month)).unwrap();
+        let short: Vec<_> = full.iter().filter(|t| t.month != removed).cloned().collect();
+        if removed == "2026-06" {
+            assert_eq!(full.len() - short.len(), 14);
+        }
+        let result = process_transactions(&short, &company, Some(period)).unwrap();
+        let expected: Vec<_> =
+            period.months().into_iter().filter(|m| *m == removed || normal.empty_months.contains(m)).collect();
+        assert_eq!(result.empty_months, expected);
+        if result.rows.iter().any(|r| r.in_period) && normal.validation_passed {
+            assert!(result.validation_passed);
+        }
+    }
+}
