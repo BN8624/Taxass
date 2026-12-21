@@ -59,8 +59,17 @@ const SALARY_LAST_COL: usize = 12;
 /// 반기 신고에서 전년도 귀속분(익월지급 급여의 전년도 12월, 사업·기타소득의 전년도 이전 귀속분)을 적는 행(머리글 위)
 const PRIOR_DECEMBER_ROW: usize = 4;
 
-/// 표 마지막 행(계)과 중도퇴사자 목록 머리글 사이: 두 행을 비운다.
-const EXITS_GAP: usize = 3;
+// [PAY-D09] 2026-12-21 user layout: the exit list sits right of the other-income groups (template Y~AD),
+// title on row 4, header on row 5 next to the table header, people from row 6.
+const EXIT_FIRST_COL: usize = 25;
+const EXIT_LAST_COL: usize = EXIT_FIRST_COL + 5;
+const EXIT_TITLE_ROW: usize = 4;
+const EXIT_HEADER_ROW: usize = 5;
+
+/// 중도퇴사자 목록의 양식 열: 0 월, 1 성명, 2 인원수, 3 퇴직소득, 4 퇴직소득세, 5 퇴직지방세
+fn exit_col(offset: usize) -> String {
+    col(EXIT_FIRST_COL + offset)
+}
 
 /// 반기 신고 표에서 한 묶음의 행. 행은 귀속월이고, 계는 원천징수이행상황신고(지급 1~6월분·7~12월분)에 맞춰
 /// `halves`에서 끊는다: 7행부터 상반기 계 앞의 달, 계, 하반기 계 앞의 달, 계, (11월에서 끊으면) 20행 12월, 21행 총계.
@@ -546,7 +555,7 @@ impl Writer {
             }
         }
         let last_row = self.exit_rows(&mut grid, ledger, layout);
-        if !layout.salary {
+        if !layout.salary && ledger.exits.is_empty() {
             let hide = r(22)..=r(27);
             for row in grid.elements_mut().filter(|e| e.local() == "row" && hide.contains(&(row_no(e) as usize))) {
                 row.set_attr("hidden", "1");
@@ -554,14 +563,16 @@ impl Writer {
         }
         worksheet.children[grid_pos] = Node::Element(grid);
         if let Some(d) = worksheet.child_mut("dimension") {
-            d.set_attr("ref", format!("A1:X{}", last_row.max(r27)));
+            let last_col = if ledger.exits.is_empty() { col(24) } else { exit_col(5) };
+            d.set_attr("ref", format!("A1:{last_col}{}", last_row.max(r27)));
         }
 
         let numbers = &self.numbers;
         let columns = worksheet.child_mut("cols").expect("cols");
         let original: Vec<Element> = columns.elements().cloned().collect();
         columns.remove_nodes();
-        for c in 1..=24usize {
+        let last_col = if ledger.exits.is_empty() { 24 } else { EXIT_LAST_COL };
+        for c in 1..=last_col {
             let source = original.iter().find(|e| {
                 let min: usize = e.attr("min").and_then(|v| v.parse().ok()).unwrap_or(0);
                 let max: usize = e.attr("max").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -575,7 +586,17 @@ impl Writer {
             if c == 1 && !ledger.employer.is_empty() {
                 width = width.max(text_width(&ledger.employer).min(EMPLOYER_MAX_WIDTH));
             }
-            if (c >= GROUP_FIRST_COLS[0] && !group_visible(ledger, (c - GROUP_FIRST_COLS[0]) / 4))
+            if c >= EXIT_FIRST_COL {
+                let i = c - EXIT_FIRST_COL;
+                width = if i == 0 { 6.0 } else { 8.5 };
+                width = width.max(text_width(EXIT_LABELS[i]));
+                if i == 1 {
+                    for x in &ledger.exits {
+                        width = width.max(text_width(&x.name));
+                    }
+                }
+                col_el = Element::new("col");
+            } else if (c >= GROUP_FIRST_COLS[0] && !group_visible(ledger, (c - GROUP_FIRST_COLS[0]) / 4))
                 || ((2..=SALARY_LAST_COL).contains(&c) && !layout.salary)
             {
                 col_el.set_attr("hidden", "1");
@@ -600,10 +621,15 @@ impl Writer {
         if ledger.exits.is_empty() {
             return 0;
         }
-        const AMOUNT_COLS: [&str; 3] = ["E", "F", "G"];
+        // Template rows carry spans up to X; the list widens them to AD.
+        for row in grid.elements_mut().filter(|e| e.local() == "row") {
+            row.remove_attr("spans");
+        }
+        let amount_cols = [exit_col(3), exit_col(4), exit_col(5)];
+        let (month_col, name_col, count_col) = (exit_col(0), exit_col(1), exit_col(2));
         // 금액 칸은 값이 없어도 표와 같은 회계 서식(양식의 4번 스타일: 쉼표, 0은 -)을 둔다.
         let amounts = |w: &mut Writer, grid: &mut Element, row: usize, values: [Option<(i64, Option<String>)>; 3]| {
-            for (a, v) in AMOUNT_COLS.iter().zip(values) {
+            for (a, v) in amount_cols.iter().zip(values) {
                 let address = format!("{a}{row}");
                 match v {
                     Some((val, formula)) => w.put(grid, &address, Some(val), formula.as_deref()),
@@ -620,18 +646,18 @@ impl Writer {
         let person = |w: &mut Writer, grid: &mut Element, row: usize, month: Option<u32>, x: &Exit| {
             w.exit_keys.insert(row, filing::ExitKey::person(x));
             match month {
-                Some(m) => w.put(grid, &format!("B{row}"), Some(i64::from(m)), None),
-                None => text(grid, "B", row, "?"),
+                Some(m) => w.put(grid, &format!("{month_col}{row}"), Some(i64::from(m)), None),
+                None => text(grid, &month_col, row, "?"),
             }
-            text(grid, "C", row, &x.name);
+            text(grid, &name_col, row, &x.name);
             amounts(w, grid, row, x.retirement.map_or([None, None, None], |v| v.map(|n| Some((n, None)))));
         };
         let subtotal = |w: &mut Writer, grid: &mut Element, row: usize, label: &str, people: &[usize]| {
-            text(grid, "C", row, label);
-            w.put(grid, &format!("D{row}"), Some(people.len() as i64), None);
+            text(grid, &name_col, row, label);
+            w.put(grid, &format!("{count_col}{row}"), Some(people.len() as i64), None);
             // 인원도 금액처럼 회계 서식(0은 -)으로 둔다. 정정값(빨간 윗줄)도 이 서식을 따른다.
-            cell(grid, &format!("D{row}")).set_attr("s", AMOUNT_STYLE);
-            let sums = AMOUNT_COLS.map(|a| {
+            cell(grid, &format!("{count_col}{row}")).set_attr("s", AMOUNT_STYLE);
+            let sums = amount_cols.clone().map(|a| {
                 let refs: Vec<String> = people.iter().map(|r| format!("{a}{r}")).collect();
                 refs.iter().any(|x| w.get(x).is_some()).then(|| {
                     let val = refs.iter().map(|x| w.get(x).unwrap_or(0)).sum();
@@ -641,9 +667,8 @@ impl Writer {
             amounts(w, grid, row, sums);
         };
 
-        let header = layout.row(27) + EXITS_GAP;
-        exit_heading(grid, header);
-        let mut row = header + 1;
+        exit_heading(grid);
+        let mut row = EXIT_HEADER_ROW + 1;
         // (첫 달, 끝 달, 계를 붙이는지)
         let spans: Vec<(u32, u32, bool)> = if layout.semiannual {
             let salary = layout.groups[0];
@@ -716,25 +741,24 @@ fn print_setup(
     sheet_name: &str,
     repeat_first: bool,
 ) -> Vec<Element> {
-    let text_at = |row: &Element, a: &str| {
-        row.elements()
-            .find(|c| {
-                c.local() == "c" && c.attr("r").is_some_and(|r| r.trim_end_matches(|ch: char| ch.is_ascii_digit()) == a)
-            })
-            .map(|c| {
-                let t = c.text().trim().to_string();
-                if c.attr("t") == Some("s") {
-                    t.parse::<usize>().ok().and_then(|i| shared.get(i)).cloned().unwrap_or_default()
-                } else {
-                    t
-                }
-            })
-            .unwrap_or_default()
+    let text_of = |c: &Element| {
+        let t = c.text().trim().to_string();
+        if c.attr("t") == Some("s") {
+            t.parse::<usize>().ok().and_then(|i| shared.get(i)).cloned().unwrap_or_default()
+        } else {
+            t
+        }
     };
-    let exit_header = ws.child("sheetData").and_then(|d| {
-        d.children_named("row")
-            .find(|r| text_at(r, "B") == "월" && text_at(r, "C") == "성명")
-            .map(|r| row_no(r) as usize)
+    // The exit list header is the only place where 성명 sits right of 월 (month columns may shift it).
+    let exit_first: Option<usize> = ws.child("sheetData").and_then(|d| {
+        d.children_named("row").find_map(|r| {
+            let texts: Vec<(u32, String)> =
+                r.children_named("c").filter_map(|c| Some((col_index(c.attr("r")?), text_of(c)))).collect();
+            texts
+                .windows(2)
+                .find(|w| w[0].1 == "월" && w[1].1 == "성명" && w[1].0 == w[0].0 + 1)
+                .map(|w| w[0].0 as usize)
+        })
     });
     if let Some(d) = ws.child_mut("sheetData") {
         let mut half = false;
@@ -768,24 +792,35 @@ fn print_setup(
                 .collect()
         })
         .unwrap_or_default();
-    let two_pages = widths.iter().any(|&(c, _)| c >= OTHER_INCOME_FIRST_COL);
+    let exit_from = exit_first.unwrap_or(usize::MAX);
+    let sum = |keep: &dyn Fn(usize) -> bool| {
+        widths.iter().filter(|&&(c, _)| keep(c)).map(|&(_, w)| col_points(w)).sum::<f64>()
+    };
+    let any = |keep: &dyn Fn(usize) -> bool| widths.iter().any(|&(c, _)| keep(c));
 
     let setup = ws.child_mut("pageSetup").expect("양식에 인쇄 설정이 없습니다");
     setup.set_attr("paperSize", 9);
     setup.set_attr("orientation", "landscape");
-    // 페이지마다 들어갈 너비: 1쪽은 A~L, 2쪽은 반복하는 A열 + M~X
+    // 쪽마다 들어갈 너비: 1쪽 A~L, 2쪽 반복하는 A열 + 일용직·사업·기타소득, 마지막 쪽 A열 + 퇴직소득
+    let other = |c: usize| (OTHER_INCOME_FIRST_COL..exit_from).contains(&c);
+    // Excel repeats print-title columns on every page; the exit page needs no A column, so repeat only for other income.
+    let repeat_first = repeat_first && any(&other);
     let first_col =
         if repeat_first { widths.iter().find(|&&(c, _)| c == 1).map_or(0.0, |&(_, w)| col_points(w)) } else { 0.0 };
-    let page1: f64 = widths.iter().filter(|&&(c, _)| c < OTHER_INCOME_FIRST_COL).map(|&(_, w)| col_points(w)).sum();
-    let page2: f64 = if two_pages {
-        first_col
-            + widths.iter().filter(|&&(c, _)| c >= OTHER_INCOME_FIRST_COL).map(|&(_, w)| col_points(w)).sum::<f64>()
-    } else {
-        0.0
-    };
+    let page1 = sum(&|c| c < OTHER_INCOME_FIRST_COL);
+    let page2 = if any(&other) { first_col + sum(&other) } else { 0.0 };
+    let page3 = if exit_first.is_some() { first_col + sum(&|c| c >= exit_from) } else { 0.0 };
+    let later = page2.max(page3);
+    let mut breaks: Vec<usize> = vec![];
+    if later > 0.0 {
+        breaks.push(OTHER_INCOME_FIRST_COL - 1);
+    }
+    if page2 > 0.0 && page3 > 0.0 {
+        breaks.push(exit_from - 1);
+    }
     let default_height: f64 =
         ws.child("sheetFormatPr").and_then(|f| f.attr("defaultRowHeight")).and_then(|h| h.parse().ok()).unwrap_or(16.5);
-    let (top, bottom) = ws
+    let tall = ws
         .child("sheetData")
         .map(|d| {
             let rows: Vec<&Element> = d.children_named("row").collect();
@@ -797,19 +832,17 @@ fn print_setup(
                     .and_then(|h| h.parse().ok())
                     .unwrap_or(default_height)
             };
-            let split = exit_header.map_or(last + 1, |h| h + 1 - EXITS_GAP);
             // 엑셀은 행별로 높이를 인쇄 화소 단위로 올림한다.
-            let pages = |r: std::ops::Range<usize>| r.map(|n| ht(n) + 0.6).sum::<f64>();
-            (pages(1..split), pages(split..last + 1))
+            (1..last + 1).map(|n| ht(n) + 0.6).sum::<f64>()
         })
-        .unwrap_or((0.0, 0.0));
+        .unwrap_or(0.0);
     // [PAY-D08]
     let need = PRINT_SCALE as f64 / 100.0 + 0.01;
     let inches = |room: f64, used: f64, most: f64| {
         (((room - used * need) / 2.0 / 72.0).clamp(0.25, most) * 100.0).floor() / 100.0
     };
-    let side = inches(841.9, page1.max(page2), 0.7);
-    let vertical = inches(595.3, top.max(bottom), 0.6);
+    let side = inches(841.9, page1.max(later), 0.7);
+    let vertical = inches(595.3, tall, 0.6);
     if let Some(m) = ws.child_mut("pageMargins") {
         m.set_attr("left", side);
         m.set_attr("right", side);
@@ -819,8 +852,7 @@ fn print_setup(
             m.set_attr(edge, 0.2);
         }
     }
-    let fit =
-        ((841.9 - side * 144.0) / page1.max(page2).max(1.0)).min((595.3 - vertical * 144.0) / top.max(bottom).max(1.0));
+    let fit = ((841.9 - side * 144.0) / page1.max(later).max(1.0)).min((595.3 - vertical * 144.0) / tall.max(1.0));
     let scale = PRINT_SCALE.min((fit * 100.0).floor() as i64 - 1).clamp(10, 100);
 
     let setup = ws.child_mut("pageSetup").expect("pageSetup");
@@ -828,7 +860,7 @@ fn print_setup(
     setup.remove_attr("fitToHeight");
     setup.set_attr("scale", scale);
     setup.set_attr("pageOrder", "overThenDown");
-    if two_pages && page2 >= page1 * 0.8 {
+    if later > 0.0 && later >= page1 * 0.8 {
         if ws.child("printOptions").is_none() {
             let p = ws.position("pageMargins").expect("양식에 여백 설정이 없습니다");
             ws.children.insert(p, Node::Element(Element::new("printOptions")));
@@ -837,48 +869,17 @@ fn print_setup(
     } else if let Some(p) = ws.child_mut("printOptions") {
         p.remove_attr("horizontalCentered");
     }
-    let mut after = ws.position("headerFooter").or_else(|| ws.position("pageSetup")).expect("pageSetup");
-    if let Some(header) = exit_header {
-        let breaks = Element::new("rowBreaks").with_attr("count", 1).with_attr("manualBreakCount", 1).with_child(
-            Element::new("brk").with_attr("id", header - EXITS_GAP).with_attr("max", 16383).with_attr("man", 1),
-        );
-        after += 1;
-        ws.children.insert(after, Node::Element(breaks));
-    }
-    if !two_pages {
+    let after = ws.position("headerFooter").or_else(|| ws.position("pageSetup")).expect("pageSetup");
+    if breaks.is_empty() {
         return vec![];
     }
-    let breaks = Element::new("colBreaks").with_attr("count", 1).with_attr("manualBreakCount", 1).with_child(
-        Element::new("brk").with_attr("id", OTHER_INCOME_FIRST_COL - 1).with_attr("max", 1048575).with_attr("man", 1),
-    );
-    ws.children.insert(after + 1, Node::Element(breaks));
-    let mut names = Vec::new();
-    // 엑셀은 표와 퇴직소득의 인쇄 범위를 합치면 쓰지 않는 열까지 빈 쪽으로 인쇄한다.
-    if let (Some(header), Some(d)) = (exit_header, ws.child("sheetData")) {
-        let split = header + 1 - EXITS_GAP;
-        let rows: Vec<&Element> = d.children_named("row").collect();
-        let last_of = |from: usize, to: usize| {
-            rows.iter()
-                .filter(|r| (from..=to).contains(&(row_no(r) as usize)))
-                .flat_map(|r| r.children_named("c"))
-                .filter_map(|c| c.attr("r").map(col_index))
-                .max()
-                .unwrap_or(1)
-        };
-        let last = rows.iter().map(|r| row_no(r) as usize).max().unwrap_or(split);
-        // 퇴직소득 쪽도 1쪽(급여)과 같은 열 폭으로 잡아 가운데 맞춤이어도 1쪽과 같은 자리에 인쇄되게 한다.
-        let first_page = (OTHER_INCOME_FIRST_COL as u32 - 1).max(last_of(split, last));
-        let (table, exits) = (col_name(last_of(1, split - 1)), col_name(first_page));
-        names.push(
-            Element::new("definedName")
-                .with_attr("name", "_xlnm.Print_Area")
-                .with_attr("localSheetId", sheet_index)
-                .with_text(&format!(
-                    "'{sheet_name}'!$A$1:${table}${},'{sheet_name}'!$A${split}:${exits}${last}",
-                    split - 1
-                )),
-        );
+    let mut col_breaks =
+        Element::new("colBreaks").with_attr("count", breaks.len()).with_attr("manualBreakCount", breaks.len());
+    for id in breaks {
+        col_breaks.push(Element::new("brk").with_attr("id", id).with_attr("max", 1048575).with_attr("man", 1));
     }
+    ws.children.insert(after + 1, Node::Element(col_breaks));
+    let mut names = Vec::new();
     if repeat_first {
         names.push(
             Element::new("definedName")
@@ -1010,13 +1011,14 @@ fn set_text(grid: &mut Element, address: &str, text: &str) {
     c.push(Element::new("is").with_child(Element::new("t").with_text(text)));
 }
 
-const EXIT_LABELS: [(&str, &str); 6] =
-    [("B", "월"), ("C", "성명"), ("D", "인원수"), ("E", "퇴직소득"), ("F", "퇴직소득세"), ("G", "퇴직지방세")];
+const EXIT_LABELS: [&str; 6] = ["월", "성명", "인원수", "퇴직소득", "퇴직소득세", "퇴직지방세"];
 
-fn exit_heading(grid: &mut Element, header: usize) {
-    *cell(grid, &format!("B{}", header - 1)) = text_cell("B", header - 1, "퇴직소득");
-    for (c, label) in EXIT_LABELS {
-        *cell(grid, &format!("{c}{header}")) = text_cell(c, header, label).with_attr("s", 1);
+fn exit_heading(grid: &mut Element) {
+    let title = exit_col(0);
+    *cell(grid, &format!("{title}{EXIT_TITLE_ROW}")) = text_cell(&title, EXIT_TITLE_ROW, "퇴직소득");
+    for (i, label) in EXIT_LABELS.iter().enumerate() {
+        let c = exit_col(i);
+        *cell(grid, &format!("{c}{EXIT_HEADER_ROW}")) = text_cell(&c, EXIT_HEADER_ROW, label).with_attr("s", 1);
     }
 }
 
@@ -1250,25 +1252,33 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
         );
     }
     if !ledger.exits.is_empty() {
+        let inserted = layout.month_columns(ledger);
+        let at = |i: usize| final_col(EXIT_FIRST_COL + i, &inserted);
+        let (month, name, count) = (at(0), at(1), at(2));
+        let amounts = format!("{}·{}·{}", at(3), at(4), at(5));
         let totals = if layout.deferred {
-            "같은 달 퇴사자가 둘 이상이면 월계, 퇴사자가 있는 반기마다 계를 붙이고 D열에 인원을 적습니다. 반기 계는 급여 표처럼 1~5월·6~11월로 묶고 12월은 계 없이 따로 둡니다."
+            format!(
+                "같은 달 퇴사자가 둘 이상이면 월계, 퇴사자가 있는 반기마다 계를 붙이고 {count}열에 인원을 적습니다. 반기 계는 급여 표처럼 1~5월·6~11월로 묶고 12월은 계 없이 따로 둡니다."
+            )
         } else if layout.semiannual {
-            "같은 달 퇴사자가 둘 이상이면 월계, 퇴사자가 있는 반기마다 계를 붙이고 D열에 인원을 적습니다."
+            format!(
+                "같은 달 퇴사자가 둘 이상이면 월계, 퇴사자가 있는 반기마다 계를 붙이고 {count}열에 인원을 적습니다."
+            )
         } else {
-            "같은 달 퇴사자가 둘 이상이면 월계를 붙이고 D열에 인원을 적습니다."
+            format!("같은 달 퇴사자가 둘 이상이면 월계를 붙이고 {count}열에 인원을 적습니다.")
         };
         let retirement = if ledger.exits.iter().any(|x| x.retirement.is_some()) {
-            "퇴직소득 자료의 퇴직금·퇴직소득세·퇴직지방소득세를 E·F·G열에 적었습니다."
+            format!("퇴직소득 자료의 퇴직금·퇴직소득세·퇴직지방소득세를 {amounts}열에 적었습니다.")
         } else {
-            "퇴직금·퇴직소득세·퇴직지방소득세(E·F·G열)는 퇴직소득 자료를 넣으면 채웁니다."
+            format!("퇴직금·퇴직소득세·퇴직지방소득세({amounts}열)는 퇴직소득 자료를 넣으면 채웁니다.")
         };
-        let header = r27 + EXITS_GAP;
         line(
             "중도퇴사자",
             format!(
-                "중도퇴사자 목록 {}명을 사원코드로 급여대장과 맞춰 {sheet} 시트 {header}행(머리글 월·성명·인원수·퇴직소득·퇴직소득세·퇴직지방세) 아래 {}행부터 퇴사월(B열)과 성명(C열)으로 적었습니다. 퇴사월은 급여대장의 마지막 등재월(중도퇴사 정산월)이고 줄마다 적습니다. {totals} {retirement}",
+                "중도퇴사자 목록 {}명을 사원코드로 급여대장과 맞춰 {sheet} 시트 표 오른쪽 {month}~{}열 {EXIT_HEADER_ROW}행(머리글 월·성명·인원수·퇴직소득·퇴직소득세·퇴직지방세) 아래 {}행부터 퇴사월({month}열)과 성명({name}열)으로 적었습니다. 퇴사월은 급여대장의 마지막 등재월(중도퇴사 정산월)이고 줄마다 적습니다. {totals} {retirement} 인쇄는 급여·다른 소득 다음 쪽입니다.",
                 ledger.exits.len(),
-                header + 1
+                at(5),
+                EXIT_HEADER_ROW + 1
             ),
         );
     }

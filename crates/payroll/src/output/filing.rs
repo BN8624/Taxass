@@ -94,16 +94,16 @@ impl Changes {
             if let Some(&name) = old_names.get(key)
                 && names.get(key) != Some(&name)
             {
-                self.0.entry(r).or_default().insert(3, Red::Name(name.clone()));
+                self.0.entry(r).or_default().insert(EXIT_FIRST_COL + 1, Red::Name(name.clone()));
             }
-            for c in 4..=7 {
+            for c in EXIT_FIRST_COL + 2..=EXIT_LAST_COL {
                 let name = col(c);
                 let before = prior.get(key).and_then(|prev| old.get(&format!("{name}{prev}")));
                 self.number(r, c, new.get(&format!("{name}{r}")), before);
             }
         }
         // 정정으로 새로 생긴 사람도 반드시 보인다. 이 행은 빨간 정정값만 있고 당초 월계/반기 계 수식에서 제외한다.
-        let header = a.row(27) + EXITS_GAP;
+        let header = EXIT_HEADER_ROW;
         let mut end = new.exit_keys.keys().next_back().copied().unwrap_or(header);
         for (&r, key) in &old.exit_keys {
             let ExitKey::Person(m, _) = key else { continue };
@@ -111,25 +111,46 @@ impl Changes {
                 continue;
             }
             if end == header {
-                exit_heading(grid, header);
+                exit_heading(grid);
             }
             end += 1;
             // 새로 생긴 사람은 퇴사월까지 모두 빨간 정정값이다(당초에 없던 줄).
             let month = m.map_or(Red::Name("?".into()), |m| Red::Number(i64::from(m)));
-            self.0.entry(end).or_default().insert(2, month);
+            self.0.entry(end).or_default().insert(EXIT_FIRST_COL, month);
             // 당초 명단의 사람 줄처럼 금액 칸은 회계 서식으로 둔다(빨간 정정값도 이 서식을 따른다).
-            for a in ["E", "F", "G"] {
-                cell(grid, &format!("{a}{end}")).set_attr("s", AMOUNT_STYLE);
+            for i in 3..=5 {
+                cell(grid, &format!("{}{end}", exit_col(i))).set_attr("s", AMOUNT_STYLE);
             }
-            self.0.entry(end).or_default().insert(3, Red::Name(old_names[key].clone()));
-            for c in 5..=7 {
+            self.0.entry(end).or_default().insert(EXIT_FIRST_COL + 1, Red::Name(old_names[key].clone()));
+            for c in EXIT_FIRST_COL + 3..=EXIT_LAST_COL {
                 self.number(end, c, None, old.get(&format!("{}{r}", col(c))));
             }
         }
-        if end > header
-            && let Some(d) = sheet.child_mut("dimension")
-        {
-            d.set_attr("ref", format!("A1:X{end}"));
+        if end > header {
+            if let Some(d) = sheet.child_mut("dimension") {
+                d.set_attr("ref", format!("A1:{}{end}", exit_col(5)));
+            }
+            // Every exit was removed by the correction: the writer made no Y~AD columns, so add them for the red rows.
+            if ledger.exits.is_empty()
+                && let Some(cols) = sheet.child_mut("cols")
+            {
+                for (i, label) in EXIT_LABELS.iter().enumerate() {
+                    let mut width = if i == 0 { 6.0 } else { 8.5_f64 }.max(text_width(label));
+                    if i == 1 {
+                        for x in &original.exits {
+                            width = width.max(text_width(&x.name));
+                        }
+                    }
+                    let c = EXIT_FIRST_COL + i;
+                    cols.push(
+                        Element::new("col")
+                            .with_attr("min", c)
+                            .with_attr("max", c)
+                            .with_attr("width", fmt_width(width))
+                            .with_attr("customWidth", 1),
+                    );
+                }
+            }
         }
         Ok(())
     }
@@ -213,48 +234,54 @@ impl Changes {
         for (&r, delta) in &self.0 {
             let lower = dest(r);
             let upper = lower - 1;
-            let mut labels = vec![];
-            let last = if r > layout.row(27) {
-                labels.push("B".to_string());
-                if !delta.contains_key(&3) {
-                    labels.push("C".to_string());
-                }
-                7
-            } else if r <= 3 {
-                if r == 1 {
-                    labels.extend(["A".to_string(), "C".to_string()]);
-                }
-                6
-            } else {
-                if r <= layout.row(21) {
-                    labels.extend(month_cols.iter().cloned());
+            // A row can hold a table change (A~X) and an exit list change (Y~AD) side by side; paint each part.
+            let mut parts: Vec<(usize, usize, Vec<String>)> = vec![];
+            if delta.keys().any(|&c| c < EXIT_FIRST_COL) {
+                let mut labels = vec![];
+                let last = if r <= 3 {
+                    if r == 1 {
+                        labels.extend(["A".to_string(), "C".to_string()]);
+                    }
+                    6
                 } else {
-                    labels.push("A".to_string());
+                    if r <= layout.row(21) {
+                        labels.extend(month_cols.iter().cloned());
+                    } else {
+                        labels.push("A".to_string());
+                    }
+                    24 + inserted.len()
+                };
+                parts.push((1, last, labels));
+            }
+            if delta.keys().any(|&c| c >= EXIT_FIRST_COL) {
+                let mut labels = vec![final_col(EXIT_FIRST_COL, inserted)];
+                if !delta.contains_key(&(EXIT_FIRST_COL + 1)) {
+                    labels.push(final_col(EXIT_FIRST_COL + 1, inserted));
                 }
-                24 + inserted.len()
-            };
+                parts.push((EXIT_FIRST_COL + inserted.len(), EXIT_LAST_COL + inserted.len(), labels));
+            }
             // 같은 달/계의 두 줄만 한 색으로 묶고 월 표시는 한 번만 한다.
-            // 퇴직소득 줄은 B열부터 칠한다. A열은 쪽마다 되풀이하는 열이라 칠하면 빈 쪽(2쪽 열 범위)이 하나 더 인쇄된다.
-            let first = if r > layout.row(27) { 2 } else { 1 };
             let mut below: HashMap<String, usize> = HashMap::new();
-            for i in first..=last {
-                let a = col(i);
-                let top = format!("{a}{upper}");
-                let bottom = format!("{a}{lower}");
-                let current = cell(&mut grid, &bottom);
-                let style = current.attr("s").and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-                below.insert(a.clone(), style);
-                current.set_attr("s", pale[style]);
-                if labels.contains(&a) && !current.children.is_empty() {
-                    let mut label = current.clone();
-                    label.set_attr("r", &top);
-                    label.set_attr("s", top_styles[style]);
-                    current.remove_nodes();
-                    current.remove_attr("t");
-                    *cell(&mut grid, &top) = label;
-                    merges.push(Element::new("mergeCell").with_attr("ref", format!("{top}:{bottom}")));
-                } else {
-                    cell(&mut grid, &top).set_attr("s", top_styles[0]);
+            for (first, last, labels) in parts {
+                for i in first..=last {
+                    let a = col(i);
+                    let top = format!("{a}{upper}");
+                    let bottom = format!("{a}{lower}");
+                    let current = cell(&mut grid, &bottom);
+                    let style = current.attr("s").and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+                    below.insert(a.clone(), style);
+                    current.set_attr("s", pale[style]);
+                    if labels.contains(&a) && !current.children.is_empty() {
+                        let mut label = current.clone();
+                        label.set_attr("r", &top);
+                        label.set_attr("s", top_styles[style]);
+                        current.remove_nodes();
+                        current.remove_attr("t");
+                        *cell(&mut grid, &top) = label;
+                        merges.push(Element::new("mergeCell").with_attr("ref", format!("{top}:{bottom}")));
+                    } else {
+                        cell(&mut grid, &top).set_attr("s", top_styles[0]);
+                    }
                 }
             }
             for (&c, value) in delta {

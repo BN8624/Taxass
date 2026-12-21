@@ -33,6 +33,21 @@ fn formula(sheet: &Element, address: &str) -> String {
     read(sheet, address).child("f").unwrap().text()
 }
 
+/// 중도퇴사자 목록 성명 열의 미리보기 칸 번호(머리글에서 '월' 바로 오른쪽). 인원수·금액은 그 오른쪽이다.
+fn exit_name(p: &Preview) -> usize {
+    p.iter().find_map(|r| r.windows(2).position(|w| w[0].0 == "월" && w[1].0 == "성명")).unwrap() + 1
+}
+
+/// 중도퇴사자 목록 머리글(5행)에서 그 이름의 열 문자
+fn exit_letter(sheet: &Element, label: &str) -> String {
+    let c = sheet
+        .descendants("c")
+        .into_iter()
+        .find(|c| c.attr("r").is_some_and(|r| r.trim_start_matches(char::is_alphabetic) == "5") && c.text() == label)
+        .unwrap();
+    c.attr("r").unwrap().trim_end_matches(|ch: char| ch.is_ascii_digit()).to_string()
+}
+
 #[test]
 fn same_layout_and_cross_company_guard() {
     let old = sample();
@@ -163,24 +178,26 @@ fn retirement_rows_match_people_not_positions_and_show_added_people_in_red() {
     let bytes = review_bytes(&cur, &old).unwrap();
     let p = preview(&bytes).unwrap();
     let ws = sheet(&bytes);
-    let matched = p.iter().position(|r| r[2].0 == "가상이").unwrap();
-    assert_eq!(p[matched][4], ("1,200,000".into(), true));
-    assert_eq!(p[matched + 1][4], ("1,000,000".into(), false));
-    assert_eq!(p[matched + 1][6].0, "1,000");
-    assert_eq!(p[matched][5], ("12,000".into(), true));
-    assert_eq!(p[matched][6], ("1,200".into(), true));
-    assert_eq!(p[matched + 2][3], ("2".into(), true));
-    assert_eq!(p[matched + 3][3].0, "1");
-    assert_eq!(p[matched + 2][4], ("1,210,000".into(), true));
-    assert_eq!(p[matched + 3][4].0, "1,000,000");
-    assert_eq!(formula(&ws, &format!("E{}", matched + 4)), format!("SUM(E{})", matched + 2));
-    let removed = p.iter().position(|r| r[2].0 == "가상사").unwrap();
-    assert_eq!(p[removed][4], ("-".into(), true));
-    assert_eq!(p[removed + 1][4], ("2,000,000".into(), false));
-    let added = p.iter().position(|r| r[2] == ("추가가상".into(), true)).unwrap();
-    assert_eq!(p[added][4], ("10,000".into(), true));
-    assert_eq!(p[added + 1][2].0, "");
-    assert_eq!(p[added + 1][4].0, "");
+    let n = exit_name(&p);
+    let matched = p.iter().position(|r| r[n].0 == "가상이").unwrap();
+    assert_eq!(p[matched][n + 2], ("1,200,000".into(), true));
+    assert_eq!(p[matched + 1][n + 2], ("1,000,000".into(), false));
+    assert_eq!(p[matched + 1][n + 4].0, "1,000");
+    assert_eq!(p[matched][n + 3], ("12,000".into(), true));
+    assert_eq!(p[matched][n + 4], ("1,200".into(), true));
+    assert_eq!(p[matched + 2][n + 1], ("2".into(), true));
+    assert_eq!(p[matched + 3][n + 1].0, "1");
+    assert_eq!(p[matched + 2][n + 2], ("1,210,000".into(), true));
+    assert_eq!(p[matched + 3][n + 2].0, "1,000,000");
+    let amount = exit_letter(&ws, "퇴직소득");
+    assert_eq!(formula(&ws, &format!("{amount}{}", matched + 4)), format!("SUM({amount}{})", matched + 2));
+    let removed = p.iter().position(|r| r[n].0 == "가상사").unwrap();
+    assert_eq!(p[removed][n + 2], ("-".into(), true));
+    assert_eq!(p[removed + 1][n + 2], ("2,000,000".into(), false));
+    let added = p.iter().position(|r| r[n] == ("추가가상".into(), true)).unwrap();
+    assert_eq!(p[added][n + 2], ("10,000".into(), true));
+    assert_eq!(p[added + 1][n].0, "");
+    assert_eq!(p[added + 1][n + 2].0, "");
 }
 
 #[test]
@@ -329,12 +346,19 @@ fn print_salary_on_page_one_other_income_next_and_exits_last() {
         employee: None,
         retirement: Some([1_000_000, 0, 0]),
     });
-    let ws = sheet(&review_bytes(&l, &l).unwrap());
+    let bytes = review_bytes(&l, &l).unwrap();
+    let ws = sheet(&bytes);
     let setup = ws.child("pageSetup").unwrap();
     assert_eq!(setup.attr("pageOrder"), Some("overThenDown"));
     assert_eq!(setup.attr("scale"), Some("66"));
-    let brk = ws.child("rowBreaks").unwrap().child("brk").unwrap();
-    assert_eq!(brk.attr("id"), Some("27"));
+    assert!(ws.child("rowBreaks").is_none(), "퇴직소득은 표 아래가 아니라 오른쪽");
+    // 1쪽 A~L, 2쪽 일용직·사업·기타소득, 3쪽 퇴직소득(Y~AD, 월 열을 넣었으면 그만큼 오른쪽)
+    let title = exit_letter(&ws, "월");
+    let first = col_index(&format!("{title}1"));
+    let breaks: Vec<String> =
+        ws.child("colBreaks").unwrap().children_named("brk").map(|b| b.attr("id").unwrap().to_string()).collect();
+    assert_eq!(breaks, ["12".to_string(), (first - 1).to_string()]);
+    assert_eq!(read(&ws, &format!("{title}4")).text(), "퇴직소득");
     let names: Vec<&str> = ws
         .children
         .iter()
@@ -344,7 +368,28 @@ fn print_salary_on_page_one_other_income_next_and_exits_last() {
         })
         .collect();
     let at = |n: &str| names.iter().position(|x| *x == n).unwrap();
-    assert!(at("pageSetup") < at("rowBreaks") && at("rowBreaks") < at("colBreaks"));
+    assert!(at("pageSetup") < at("colBreaks"));
+    let p = preview(&bytes).unwrap();
+    let n = exit_name(&p);
+    let person = p.iter().position(|r| r[n].0 == "퇴사자").unwrap();
+    assert_eq!(person, 5, "6행부터 적는다");
+    assert_eq!(p[person][n - 1].0, "3");
+    assert_eq!(p[person][n + 2].0, "1,000,000");
+
+    // 다른 소득이 없으면 2쪽이 바로 퇴직소득이다.
+    for m in 0..=12 {
+        for c in 13..=24 {
+            l.v[m][c] = None;
+        }
+    }
+    (l.day_records, l.biz_records, l.other_records) = (0, 0, 0);
+    let bytes = review_bytes(&l, &l).unwrap();
+    let ws = sheet(&bytes);
+    let breaks: Vec<&str> = ws.child("colBreaks").unwrap().children_named("brk").filter_map(|b| b.attr("id")).collect();
+    assert_eq!(breaks, ["12"]);
+    // 엑셀은 반복 열을 모든 쪽에 붙인다. 퇴직소득 쪽에는 A열(월)이 필요 없다.
+    let book = preview::part(&bytes, "xl/workbook.xml").unwrap();
+    assert!(book.descendants("definedName").iter().all(|n| n.attr("name") != Some("_xlnm.Print_Titles")));
 }
 #[test]
 fn result_carries_the_office_printer_tray_setting() {
@@ -455,13 +500,14 @@ fn every_kind_of_correction_gets_a_red_line() {
     }
     let total = row("총계");
     assert!(p[total][2].1 && !p[total + 1][2].1, "총계 급여");
-    let kept = p.iter().position(|r| r[2].0 == "가상이").unwrap();
-    assert_eq!(p[kept][4], ("1,200,000".into(), true));
-    assert_eq!(p[kept + 1][4], ("1,000,000".into(), false));
-    let removed = p.iter().position(|r| r[2].0 == "가상사").unwrap();
-    assert_eq!(p[removed][4], ("-".into(), true), "빠진 사람");
-    let added = p.iter().position(|r| r[2] == ("추가가상".into(), true)).unwrap();
-    assert_eq!(p[added][4], ("10,000".into(), true), "새로 생긴 사람");
+    let n = exit_name(&p);
+    let kept = p.iter().position(|r| r[n].0 == "가상이").unwrap();
+    assert_eq!(p[kept][n + 2], ("1,200,000".into(), true));
+    assert_eq!(p[kept + 1][n + 2], ("1,000,000".into(), false));
+    let removed = p.iter().position(|r| r[n].0 == "가상사").unwrap();
+    assert_eq!(p[removed][n + 2], ("-".into(), true), "빠진 사람");
+    let added = p.iter().position(|r| r[n] == ("추가가상".into(), true)).unwrap();
+    assert_eq!(p[added][n + 2], ("10,000".into(), true), "새로 생긴 사람");
     assert!(!p.iter().flatten().any(|(t, _)| t == "없음" || t == "추가"), "글자를 넣지 않는다");
     let scale = |b: &[u8]| sheet(b).child("pageSetup").unwrap().attr("scale").map(String::from);
     assert_eq!(scale(&bytes).as_deref(), Some("66"), "정정이 많아도 배율은 같다");

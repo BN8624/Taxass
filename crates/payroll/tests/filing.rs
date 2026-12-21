@@ -317,7 +317,7 @@ fn partial_year_cutoff_is_not_an_exit_and_later_salary_can_resolve_it() {
     let mut b = db.load(company("A"), 2024, true, false).unwrap();
     let (review, cells) = b.review("").unwrap();
     assert_eq!(b.ledger().exits[0].month, None);
-    assert!(cells.iter().any(|r| r[1].0 == "?" && r[4].0 == "2,000,000"));
+    assert!(cells.iter().any(|r| r.windows(4).any(|w| w[0].0 == "?" && w[3].0 == "2,000,000")));
     assert!(db.change(&mut b, Change::Close(First, &review)).is_err());
     let rest: Vec<_> = (7..=10).map(|m| mock(MONTHLY, m, 450_000)).collect();
     import(&mut db, &mut b, Second, &rest, &[11, 12], &[1, 2, 3]);
@@ -336,7 +336,7 @@ fn partial_year_later_hire_does_not_abort_receipt_or_disappear() {
     import(&mut db, &mut b, First, &[other, list, pay], &[1, 2, 3, 5, 6], &[1, 2, 3]);
     assert_eq!(b.ledger().v[4][3], Some(1_240_000));
     let (review, cells) = b.review("").unwrap();
-    assert!(cells.iter().any(|r| r[1].0 == "?" && r[4].0 == "2,000,000"));
+    assert!(cells.iter().any(|r| r.windows(4).any(|w| w[0].0 == "?" && w[3].0 == "2,000,000")));
     assert!(db.change(&mut b, Change::Close(First, &review)).is_err());
     let [list, pay] = annual_exit("2024-10", None);
     import(&mut db, &mut b, Second, &[mock(MONTHLY, 10, 450_000), list, pay], &[7, 8, 9, 11, 12], &[1, 2, 3]);

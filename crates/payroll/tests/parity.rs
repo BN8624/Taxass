@@ -133,6 +133,25 @@ fn value(cells: &std::collections::BTreeMap<String, (String, String)>, a: &str) 
 
 const SHEET: &str = "xl/worksheets/sheet1.xml";
 
+/// 중도퇴사자 목록의 열 문자(월·성명·인원수·퇴직소득·퇴직소득세·퇴직지방세). 표 오른쪽, 4행 제목, 5행 머리글, 6행부터 사람.
+fn exit_cols(cells: &std::collections::BTreeMap<String, (String, String)>) -> Vec<String> {
+    let index = |a: &str| a.bytes().fold(0usize, |n, b| n * 26 + usize::from(b - b'A' + 1));
+    let name = |mut n: usize| {
+        let mut s = String::new();
+        while n > 0 {
+            s.insert(0, char::from(b'A' + ((n - 1) % 26) as u8));
+            n = (n - 1) / 26;
+        }
+        s
+    };
+    let first = cells
+        .iter()
+        .find(|(a, (_, v))| a.trim_start_matches(char::is_alphabetic) == "5" && v == "성명")
+        .map(|(a, _)| index(a.trim_end_matches(|c: char| c.is_ascii_digit())) - 1)
+        .expect("중도퇴사자 목록 머리글");
+    (first..first + 6).map(name).collect()
+}
+
 #[test]
 fn employer_name_in_a1() {
     let l = ledger("full");
@@ -349,34 +368,34 @@ fn exit_list_with_month_and_half_totals_and_retirement_pay() {
 
     let bytes = payroll::workbook_bytes(&l).unwrap();
     let c = cells(&bytes, SHEET);
-    // 27행(계) 다음 한 행을 비우고 29행 B열에 제목, 30행에 열 머리글, 31행부터 퇴사월(B, 줄마다)·성명(C)·
-    // 퇴직금(E)·퇴직소득세(F)·퇴직지방소득세(G). 월계·반기 계는 C열 이름표와 D열 인원.
-    assert_eq!(value(&c, "B29"), "퇴직소득");
-    let header: Vec<String> = ["B", "C", "D", "E", "F", "G"].iter().map(|a| value(&c, &format!("{a}30"))).collect();
+    // 표 오른쪽(다른 소득 다음) Y열부터: 4행 제목, 5행 머리글, 6행부터 퇴사월(줄마다)·성명·퇴직금·퇴직소득세·퇴직지방소득세.
+    // 월계·반기 계는 성명 열 이름표와 인원수 열 인원.
+    let x = exit_cols(&c);
+    assert_eq!(x, ["Y", "Z", "AA", "AB", "AC", "AD"]);
+    assert_eq!(value(&c, "Y4"), "퇴직소득");
+    let header: Vec<String> = x.iter().map(|a| value(&c, &format!("{a}5"))).collect();
     assert_eq!(header, ["월", "성명", "인원수", "퇴직소득", "퇴직소득세", "퇴직지방세"]);
-    let row = |r: usize| -> Vec<String> {
-        ["A", "B", "C", "D", "E", "F", "G"].iter().map(|a| value(&c, &format!("{a}{r}"))).collect()
-    };
-    let expect: [(usize, [&str; 7]); 8] = [
-        (31, ["", "5", "가상이", "", "1000000", "10000", "1000"]),
-        (32, ["", "", "계", "1", "1000000", "10000", "1000"]),
-        (33, ["", "8", "가상삼", "", "", "", ""]),
-        (34, ["", "12", "가상사", "", "2000000", "20000", "2000"]),
-        (35, ["", "12", "가상일", "", "500000", "0", "0"]),
-        (36, ["", "", "월계", "2", "2500000", "20000", "2000"]),
-        (37, ["", "", "계", "3", "2500000", "20000", "2000"]),
-        (38, ["", "?", "없는사람", "", "", "", ""]),
+    let row = |r: usize| -> Vec<String> { x.iter().map(|a| value(&c, &format!("{a}{r}"))).collect() };
+    let expect: [(usize, [&str; 6]); 8] = [
+        (6, ["5", "가상이", "", "1000000", "10000", "1000"]),
+        (7, ["", "계", "1", "1000000", "10000", "1000"]),
+        (8, ["8", "가상삼", "", "", "", ""]),
+        (9, ["12", "가상사", "", "2000000", "20000", "2000"]),
+        (10, ["12", "가상일", "", "500000", "0", "0"]),
+        (11, ["", "월계", "2", "2500000", "20000", "2000"]),
+        (12, ["", "계", "3", "2500000", "20000", "2000"]),
+        (13, ["?", "없는사람", "", "", "", ""]),
     ];
     for (r, want) in expect {
         assert_eq!(row(r), want, "{r}행");
     }
-    assert!(!c.contains_key("A28") && !c.contains_key("B28") && !c.contains_key("C39"));
-    assert_eq!(c["E36"].0, "SUM(E34,E35)");
-    assert_eq!(c["E37"].0, "SUM(E33,E34,E35)");
+    assert!(row(14).iter().all(String::is_empty) && !c.contains_key("Y28") && !c.contains_key("B30"));
+    assert_eq!(c["AB11"].0, "SUM(AB9,AB10)");
+    assert_eq!(c["AB12"].0, "SUM(AB8,AB9,AB10)");
     let text = part(&bytes, SHEET);
-    assert!(text.contains(r#"<dimension ref="A1:X38" />"#));
+    assert!(text.contains(r#"<dimension ref="A1:AD27" />"#));
     // 금액 칸은 값이 없어도 회계 서식
-    assert!(text.contains(r#"<c r="E33" s="4" />"#), "{}", &text[text.find(r#"r="E33""#).unwrap() - 5..][..60]);
+    assert!(text.contains(r#"<c r="AB8" s="4" />"#), "{}", &text[text.find(r#"r="AB8""#).unwrap() - 5..][..60]);
 
     // 다르면 알린다: 목록에만 있는 사원, 급여대장에 없는 사원, 목록에 없는 퇴직소득
     let notes = l.review_notes([22, 23]).join("\n");
@@ -385,17 +404,17 @@ fn exit_list_with_month_and_half_totals_and_retirement_pay() {
     assert!(notes.contains("888 모르는사람 · 퇴직소득 자료에 있지만 중도퇴사자 목록에 없어"), "{notes}");
     assert!(!notes.contains("목록에 없습니다."), "{notes}");
 
-    // 월별 신고: 반기 계 없이 25행(계) 다음 한 행 비우고 27행 제목, 28행 머리글, 29행부터
+    // 월별 신고: 반기 계 없이 같은 자리(4행 제목, 5행 머리글, 6행부터)
     let mut monthly = l.clone();
     monthly.semiannual = false;
     let c = cells(&payroll::workbook_bytes(&monthly).unwrap(), SHEET);
-    assert_eq!(value(&c, "B27"), "퇴직소득");
-    assert_eq!(value(&c, "C28"), "성명");
+    let x = exit_cols(&c);
+    assert_eq!(value(&c, &format!("{}4", x[0])), "퇴직소득");
     let lines: Vec<(String, String)> =
-        (29..=34).map(|r| (value(&c, &format!("B{r}")), value(&c, &format!("C{r}")))).collect();
+        (6..=11).map(|r| (value(&c, &format!("{}{r}", x[0])), value(&c, &format!("{}{r}", x[1])))).collect();
     let want = [("5", "가상이"), ("8", "가상삼"), ("12", "가상사"), ("12", "가상일"), ("", "월계"), ("?", "없는사람")];
     assert_eq!(lines, want.map(|(a, b)| (a.to_string(), b.to_string())));
-    assert_eq!(value(&c, "D33"), "2");
+    assert_eq!(value(&c, &format!("{}10", x[2])), "2");
 }
 
 #[test]
@@ -410,7 +429,8 @@ fn deferred_pay_exit_list_halves_follow_the_salary_table() {
     let mut l = full_with(vec![prior_december(), exits]);
     l.deferred = true;
     let c = cells(&payroll::workbook_bytes(&l).unwrap(), SHEET);
-    let lines: Vec<[String; 3]> = (31..=38).map(|r| ["B", "C", "D"].map(|a| value(&c, &format!("{a}{r}")))).collect();
+    let x = exit_cols(&c);
+    let lines: Vec<[String; 3]> = (6..=13).map(|r| [0, 1, 2].map(|i| value(&c, &format!("{}{r}", x[i])))).collect();
     let want = [
         ["5", "가상이", ""],
         ["", "계", "1"],
@@ -442,10 +462,11 @@ fn inferred_exit_missing_from_list_is_reported() {
     );
     assert_eq!(notes.matches("중도퇴사자 목록").count(), 1, "{notes}");
     let c = cells(&payroll::workbook_bytes(&l).unwrap(), SHEET);
-    let col = |a: &str| -> Vec<String> { (31..=34).map(|r| value(&c, &format!("{a}{r}"))).collect() };
-    assert_eq!(col("B"), ["5", "", "8", ""]);
-    assert_eq!(col("C"), ["가상이", "계", "가상삼", "계"]);
-    assert_eq!(col("E"), ["", "", "", ""]);
+    let x = exit_cols(&c);
+    let col = |i: usize| -> Vec<String> { (6..=9).map(|r| value(&c, &format!("{}{r}", x[i]))).collect() };
+    assert_eq!(col(0), ["5", "", "8", ""]);
+    assert_eq!(col(1), ["가상이", "계", "가상삼", "계"]);
+    assert_eq!(col(3), ["", "", "", ""]);
 }
 
 #[test]
