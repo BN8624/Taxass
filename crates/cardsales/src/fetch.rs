@@ -115,7 +115,8 @@ pub async fn fetch(job: &FetchJob, log: &(dyn Fn(String) + Sync)) -> Result<Fetc
     for (((mi, from, to), req), res) in windows.iter().zip(&term_reqs).zip(&term_results) {
         ensure_ok(res, &format!("{from} ~ {to} 조회"))?;
         let html = std::fs::read_to_string(&req.save_as).context("조회 결과 파일을 읽을 수 없습니다")?;
-        let days = site::parse_term_page(&html, &from.to_string(), &to.to_string())?;
+        let days = site::parse_term_page(&html, &from.to_string(), &to.to_string())
+            .with_context(|| format!("{from} ~ {to} 일별 조회"))?;
         month_days[*mi].1.extend(days);
     }
 

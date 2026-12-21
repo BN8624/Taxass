@@ -138,13 +138,18 @@ pub fn parse_term_page(html: &str, expected_start: &str, expected_end: &str) -> 
                 && !explicit_empty
                 && matches!(
                     text.trim().trim_end_matches('.'),
-                    "조회된 내역이 없습니다" | "조회된 데이터가 없습니다" | "조회 결과가 없습니다"
+                    "조회된 내역이 없습니다"
+                        | "조회된 데이터가 없습니다"
+                        | "조회 결과가 없습니다"
+                        | "조회된 결과가 없습니다"
                 )
             {
                 explicit_empty = true;
                 continue;
             }
-            bail!("조회 결과 행에서 매입일자를 찾지 못했습니다");
+            // 실제 빈 조회 문구를 확인할 수 있게 행 문구를 남긴다(R-4). 거래 행이 아니므로 짧게 자른다.
+            let shown: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
+            bail!("조회 결과 행에서 매입일자를 찾지 못했습니다 (행 문구: \"{shown}\")");
         };
         let parsed = NaiveDate::parse_from_str(date, "%Y%m%d").context("매입일자가 올바르지 않습니다")?;
         if explicit_empty || !(from..=to).contains(&parsed) || !seen.insert(parsed) {
@@ -218,8 +223,13 @@ mod tests {
         assert!(parse_term_page(&blank, "2026-11-01", "2026-11-30").is_err());
         let empty = blank.replace("</tbody>", "<tr><td>조회된 내역이 없습니다.</td></tr></tbody>");
         assert!(parse_term_page(&empty, "2026-11-01", "2026-11-30").unwrap().is_empty());
+        let observed = blank.replace("</tbody>", "<tr><td colspan=\"5\">조회된 결과가 없습니다.</td></tr></tbody>");
+        assert!(parse_term_page(&observed, "2026-11-01", "2026-11-30").unwrap().is_empty());
         assert!(parse_term_page(&page(&[], "2026-10-01"), "2026-11-01", "2026-11-30").is_err());
         assert!(parse_term_page("<html>login</html>", "2026-11-01", "2026-11-30").is_err());
+        let other = blank.replace("</tbody>", "<tr><td>검색 결과   없음</td></tr></tbody>");
+        let error = parse_term_page(&other, "2026-11-01", "2026-11-30").unwrap_err().to_string();
+        assert!(error.contains("\"검색 결과 없음\""), "{error}");
     }
 
     #[test]
