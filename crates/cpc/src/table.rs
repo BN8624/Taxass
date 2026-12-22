@@ -128,7 +128,57 @@ pub(crate) fn source_sheet(bytes: &[u8]) -> Result<Table, String> {
         table.rows = rows.filter(|r: &Vec<Cell>| r.iter().any(|c| !c.is_empty())).collect();
         found = Some((name, table));
     }
+    if let Some((_, table)) = &mut found
+        && let Ok((date, _)) = table.source_columns()
+        && uses_1904(bytes)
+    {
+        for cell in table.rows.iter_mut().filter_map(|r| r.get_mut(date)) {
+            // 날짜 서식이 붙은 칸은 to_cell에서 이미 맞췄다. `YYYYMMDD` 숫자는 일련번호가 아니다.
+            if let Cell::Number(v) = cell
+                && *v < 10_000_000.0
+            {
+                *v += 1462.0;
+            }
+        }
+    }
     found.map(|(_, table)| table).ok_or_else(|| "날짜·금액 열이 있는 자료 시트를 찾을 수 없습니다.".into())
+}
+
+/// 통합 문서가 1904 기준일을 쓰는지. calamine은 날짜 서식 없는 숫자에 기준일을 알려 주지 않는다.
+fn uses_1904(bytes: &[u8]) -> bool {
+    use std::io::Read;
+    static FLAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"<(?:\w+:)?workbookPr\b[^>]*\bdate1904\s*=\s*["'](?:1|true)["']"#).unwrap()
+    });
+    if bytes.starts_with(b"PK") {
+        let mut xml = String::new();
+        return zip::ZipArchive::new(Cursor::new(bytes))
+            .ok()
+            .and_then(|mut z| z.by_name("xl/workbook.xml").ok()?.read_to_string(&mut xml).ok())
+            .is_some_and(|_| FLAG.is_match(&xml));
+    }
+    let Ok(mut file) = cfb::CompoundFile::open(Cursor::new(bytes)) else { return false };
+    let mut data = Vec::new();
+    if !["Workbook", "Book"]
+        .iter()
+        .any(|name| file.open_stream(name).is_ok_and(|mut s| s.read_to_end(&mut data).is_ok()))
+    {
+        return false;
+    }
+    biff_1904(&data)
+}
+
+/// xls: 첫 묶음(통합 문서 정보)이 끝나기 전의 DATEMODE(0x0022) 레코드
+fn biff_1904(mut data: &[u8]) -> bool {
+    while let [a, b, c, d, rest @ ..] = data {
+        let (kind, len) = (u16::from_le_bytes([*a, *b]), usize::from(u16::from_le_bytes([*c, *d])));
+        match kind {
+            0x0022 => return rest.first() == Some(&1),
+            0x000A => return false,
+            _ => data = rest.get(len..).unwrap_or_default(),
+        }
+    }
+    false
 }
 
 /// 결과를 `매출자료 & 매입자료` 시트 하나짜리 엑셀로 저장한다.
@@ -182,6 +232,52 @@ mod tests {
             let cell = to_cell(&Data::DateTime(date));
             assert_eq!(parse_date(&cell, DateOrder::Mdy).unwrap().to_string(), "2024-01-05");
         }
+    }
+
+    #[test]
+    fn plain_serial_dates_follow_the_workbook_epoch() {
+        use crate::parse::{DateOrder, parse_date};
+        use std::io::{Read, Write};
+        let mut wb = Workbook::new();
+        let ws = wb.add_worksheet();
+        ws.write_row(0, 0, ["전표일자", "합계"]).unwrap();
+        for (r, date) in [43834.0, 20240105.0].into_iter().enumerate() {
+            ws.write_row(r as u32 + 1, 0, [date, 10_000.0]).unwrap();
+        }
+        let date_cell = rust_xlsxwriter::Format::new().set_num_format("yyyy-mm-dd");
+        ws.write_number_with_format(3, 0, 43834.0, &date_cell).unwrap();
+        let plain = wb.save_to_buffer().unwrap();
+        assert!(!uses_1904(&plain));
+        let mut from = zip::ZipArchive::new(Cursor::new(plain)).unwrap();
+        let mut to = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..from.len() {
+            let mut part = from.by_index(i).unwrap();
+            let name = part.name().unwrap().to_string();
+            let mut body = Vec::new();
+            part.read_to_end(&mut body).unwrap();
+            if name == "xl/workbook.xml" {
+                let xml = String::from_utf8(body).unwrap();
+                body = xml.replacen("<workbookPr ", "<workbookPr date1904=\"1\" ", 1).into_bytes();
+            }
+            to.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            to.write_all(&body).unwrap();
+        }
+        let table = source_sheet(&to.finish().unwrap().into_inner()).unwrap();
+        for row in &table.rows {
+            assert_eq!(parse_date(&row[0], DateOrder::Mdy).unwrap().to_string(), "2024-01-05");
+        }
+        assert_eq!(table.rows[0][1], Cell::Number(10_000.0), "금액은 옮기지 않는다");
+    }
+
+    #[test]
+    fn xls_epoch_record_is_read_from_the_workbook_part_only() {
+        let bof = [0x09, 0x08, 2, 0, 0, 6];
+        let mode = |v: u8| [0x22, 0, 2, 0, v, 0];
+        let end = [0x0A, 0, 0, 0];
+        assert!(biff_1904(&[&bof[..], &mode(1), &end].concat()));
+        assert!(!biff_1904(&[&bof[..], &mode(0), &end].concat()));
+        assert!(!biff_1904(&[&bof[..], &end, &mode(1)].concat()));
+        assert!(!biff_1904(&[0x22, 0, 2]));
     }
 
     #[test]

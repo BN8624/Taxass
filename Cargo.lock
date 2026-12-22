@@ -1050,12 +1050,14 @@ name = "cpc"
 version = "0.1.0"
 dependencies = [
  "calamine",
+ "cfb",
  "chrono",
  "regex",
  "rust_xlsxwriter",
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "zip",
 ]
 
 [[package]]
