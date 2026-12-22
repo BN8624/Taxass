@@ -769,7 +769,9 @@ fn table_sheet(
     for (i, record) in records.iter().enumerate() {
         let row = i + 4;
         let alert = alert_column.is_some_and(|col| {
-            record.iter().any(|(k, v)| k == col && matches!(v, V::Text(s) if s == "실패" || s == "미분류"))
+            record
+                .iter()
+                .any(|(k, v)| k == col && matches!(v, V::Text(s) if s == "실패" || s == "확인 필요" || s == "미분류"))
         });
         for (c, (field, _)) in headers.iter().enumerate() {
             let value = record.iter().find(|(k, _)| k == field).map(|(_, v)| v.clone()).unwrap_or(V::Blank);

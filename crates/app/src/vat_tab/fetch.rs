@@ -114,19 +114,15 @@ impl VatTab {
         self.fetch.log.push((format!("받은 파일: {}", super::file_name(file)), false));
         self.file = Some(file.clone());
         self.direct_source = Some((file.clone(), settings.name.clone()));
+        let matched = matches!(totals, Trial::Match(_));
+        self.unmatched_file = (!matched).then(|| file.clone());
         self.process_file(file.clone(), Ok(settings), super::InputKind::Direct);
         match (&self.processed, &mut self.notice) {
-            (Some(p), notice) => {
+            (Some(p), notice) if matched => {
                 let count = super::money(p.source.len().into());
-                *notice = match totals {
-                    Trial::Match(_) => {
-                        Notice::ok(format!("거래 {count}건을 받았습니다. 위하고 월계와 건수·금액이 같습니다."))
-                    }
-                    Trial::Noted | Trial::Unknown => Notice::bad(format!(
-                        "거래 {count}건을 받았지만 위하고 월계와 같은지 확인하지 못했습니다.\n자세한 기록을 보고 위하고 매입매출장의 합계와 비교하세요."
-                    )),
-                };
+                *notice = Notice::ok(format!("거래 {count}건을 받았습니다. 위하고 월계와 건수·금액이 같습니다."));
             }
+            (Some(_), _) => {}
             (None, Some(notice)) => {
                 notice.again = true;
                 self.fetch.log.push((notice.text.clone(), true));
@@ -236,6 +232,7 @@ mod tests {
             company: settings.name.clone(),
             file: None,
             direct_source: None,
+            unmatched_file: None,
             processed: None,
             status: String::new(),
             notice: None,
@@ -286,9 +283,9 @@ mod tests {
         for (state, good) in [(Trial::Match(2), true), (Trial::Noted, false), (Trial::Unknown, false)] {
             let mut tab = tab(dir.path());
             tab.finish(vec![input.clone()], vec![], state).unwrap();
-            let notice = tab.notice.clone().unwrap();
-            assert_eq!(notice.good, good, "{state:?} {}", notice.text);
-            assert_eq!(notice.text.contains("월계와 건수·금액이 같습니다"), good, "{}", notice.text);
+            let green = tab.notice.as_ref().is_some_and(|n| n.good && n.text.contains("월계와 건수·금액이 같습니다"));
+            assert_eq!(green, good, "{state:?} {:?}", tab.notice);
+            assert_eq!(tab.processed.as_ref().unwrap().unmatched_message().is_none(), good, "{state:?}");
         }
         let mut tab = tab(dir.path());
         let broken = dir.path().join("깨진 파일.xlsx");
@@ -301,6 +298,73 @@ mod tests {
         assert!(tab.notice.as_ref().is_some_and(|n| !n.good && !n.again));
         tab.choose_file(input);
         assert!(tab.notice.is_none(), "새 파일을 고르면 앞 안내를 지운다");
+    }
+
+    /// [VAT-D02] 월계와 맞춰 보지 못한 사실은 과세기간을 바꾸거나 다시 처리해도 화면과 결과 엑셀에 남는다.
+    #[test]
+    fn unmatched_totals_stay_on_screen_and_in_the_saved_workbook() {
+        let dir = tempfile::tempdir().unwrap();
+        let received =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct/가상상사-매입매출장-2026.xlsx");
+        let input = dir.path().join("받은 원장.xlsx");
+        std::fs::copy(received, &input).unwrap();
+        let shown = |tab: &mut VatTab| {
+            let ctx = eframe::egui::Context::default();
+            crate::style::install(&ctx);
+            let mut texts = vec![];
+            for _ in 0..2 {
+                let screen_rect =
+                    Some(eframe::egui::Rect::from_min_size(Default::default(), eframe::egui::vec2(1280.0, 800.0)));
+                let mut out =
+                    ctx.run_ui(eframe::egui::RawInput { screen_rect, ..Default::default() }, |ui| tab.notices_ui(ui));
+                out.textures_delta.clear();
+                texts = (out.shapes.iter())
+                    .filter_map(|s| match &s.shape {
+                        eframe::egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            texts.iter().any(|t| t.contains("확인하지 못했습니다"))
+        };
+        let saved = |tab: &mut VatTab, name: &str| {
+            let out = dir.path().join(name);
+            let p = tab.processed.as_mut().unwrap();
+            p.confirm_manual_checks(|_| true).unwrap();
+            p.export_to(&out).unwrap();
+            let grids = vat::parse::read_grids(&out).unwrap();
+            let checks = grids.iter().find(|sheet| sheet.name == "검산").unwrap();
+            let label = vat::parse::Value::Str("위하고 월계 대조".into());
+            checks.rows.iter().filter(|row| row.contains(&label)).count()
+        };
+        for (state, warned) in [(Trial::Match(2), false), (Trial::Noted, true), (Trial::Unknown, true)] {
+            let mut tab = tab(dir.path());
+            tab.finish(vec![input.clone()], vec![], state).unwrap();
+            assert_eq!((shown(&mut tab), saved(&mut tab, "a.xlsx")), (warned, warned as usize), "{state:?} 받은 뒤");
+            let labels: Vec<String> =
+                tab.processed.as_ref().unwrap().result.periods.iter().map(|p| p.label()).collect();
+            assert!(labels.len() > 1);
+            for label in &labels {
+                tab.notice = Notice::ok("결과 엑셀을 저장했습니다.");
+                assert_eq!(shown(&mut tab), warned, "저장 줄이 경고를 가리지 않는다");
+                let same = tab.processed.as_ref().unwrap().result.period.unwrap().label() == *label;
+                tab.change_period(label);
+                assert!(tab.notice.is_none(), "앞 기간의 저장 줄은 지운다 {same}");
+                assert_eq!(
+                    (shown(&mut tab), saved(&mut tab, "b.xlsx")),
+                    (warned, warned as usize),
+                    "{state:?} {label}"
+                );
+            }
+            tab.process();
+            assert_eq!((shown(&mut tab), saved(&mut tab, "c.xlsx")), (warned, warned as usize), "{state:?} 다시 처리");
+            tab.choose_file(dir.path().join("다른 원장.xlsx"));
+            assert!(!shown(&mut tab), "다른 파일을 고르면 앞 파일의 경고를 지운다");
+        }
+        let mut tab = tab(dir.path());
+        tab.finish(vec![input.clone()], vec![], Trial::Noted).unwrap();
+        tab.finish(vec![input.clone()], vec![], Trial::Match(2)).unwrap();
+        assert!(!shown(&mut tab), "다시 받아 같으면 지운다");
     }
 
     #[test]

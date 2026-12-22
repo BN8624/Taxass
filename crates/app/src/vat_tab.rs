@@ -185,6 +185,8 @@ struct Processed {
     /// 머리말 조회기간 밖의 거래가 있을 때의 안내. 그 거래를 빼고 저장하지 않는다.
     outside_range: Option<String>,
     manual_checks_confirmed: bool,
+    /// 위하고 월계와 같다고 확인되지 않은 채 받은 원장. 과세기간을 바꿔도 결과에 남긴다. [VAT-D02]
+    unmatched: bool,
     company: String,
     settings: CompanySettings,
     source: Vec<Transaction>,
@@ -209,6 +211,7 @@ impl Processed {
             query_header,
             outside_range,
             manual_checks_confirmed: false,
+            unmatched: false,
             company: settings.name.clone(),
             settings,
             source,
@@ -230,8 +233,35 @@ impl Processed {
         if self.result.period != Some(period) {
             self.result = vat::process_transactions(&self.source, &self.settings, Some(period))?;
             self.manual_checks_confirmed = false;
+            self.note_unmatched();
         }
         Ok(())
+    }
+
+    fn mark_unmatched(&mut self) {
+        self.unmatched = true;
+        self.note_unmatched();
+    }
+
+    fn note_unmatched(&mut self) {
+        if self.unmatched {
+            let row = CheckRow {
+                check: "위하고 월계 대조".into(),
+                status: "확인 필요",
+                expected: CheckValue::Empty,
+                actual: CheckValue::Text("확인하지 못함".into()),
+                difference: CheckValue::Empty,
+                detail: "받은 거래의 건수·금액이 위하고 월계와 같은지 확인하지 못했습니다. 위하고 매입매출장의 합계와 비교하세요.".into(),
+            };
+            self.result.validation.insert(0, row);
+        }
+    }
+
+    fn unmatched_message(&self) -> Option<String> {
+        self.unmatched.then(|| format!(
+            "거래 {}건을 받았지만 위하고 월계와 같은지 확인하지 못했습니다.\n자세한 기록을 보고 위하고 매입매출장의 합계와 비교하세요.",
+            money(self.source.len().into())
+        ))
     }
 
     fn range_error(&self) -> Option<String> {
@@ -380,6 +410,8 @@ pub struct VatTab {
     company: String,
     file: Option<PathBuf>,
     direct_source: Option<(PathBuf, String)>,
+    /// 위하고 월계와 같다고 확인되지 않은 채 받은 파일. ‘처리 시작’으로 다시 처리해도 알린다.
+    unmatched_file: Option<PathBuf>,
     processed: Option<Processed>,
     status: String,
     /// 제목 아래 결과 줄(받음·저장·문제)
@@ -400,6 +432,7 @@ impl Default for VatTab {
             company: String::new(),
             file: None,
             direct_source: None,
+            unmatched_file: None,
             processed: None,
             status: "업체와 엑셀 파일을 선택하세요.".into(),
             notice: None,
@@ -560,11 +593,14 @@ impl VatTab {
         self.processed = None;
         self.notice = None;
         let loaded = settings.and_then(|s| {
-            Processed::load(file, s, input_kind)
+            Processed::load(file.clone(), s, input_kind)
                 .map_err(|e| format!("{e}\n위하고에서 다시 받거나 다른 엑셀을 골라 주세요."))
         });
         match loaded {
-            Ok(p) => {
+            Ok(mut p) => {
+                if self.unmatched_file.as_ref().is_some_and(|f| *f == file || crate::paths::same_file(f, &file)) {
+                    p.mark_unmatched();
+                }
                 // 화면의 '재처리 필요' 판단이 방금 읽은 설정과 같은 값을 보게 한다.
                 self.companies.insert(p.company.clone(), p.settings.clone());
                 self.processed = Some(p);
@@ -586,7 +622,7 @@ impl VatTab {
         let Some(period) = p.result.periods.iter().find(|x| x.label() == label).copied() else { return };
         match p.select_period(period) {
             Ok(()) => {
-                self.notice.take_if(|n| !n.good);
+                self.notice = None;
                 self.update_status();
                 self.warn_review();
             }
@@ -754,9 +790,7 @@ impl VatTab {
         self.poll_fetch(&ctx);
 
         ui.add_space(6.0);
-        if self.notice.as_ref().is_some_and(|n| n.ui(ui)) {
-            self.start_fetch();
-        }
+        self.notices_ui(ui);
         match self.view {
             View::Work => self.input_ui(ui),
             View::Result => self.period_ui(ui),
@@ -767,6 +801,17 @@ impl VatTab {
         match self.view {
             View::Work => self.log_ui(ui),
             View::Result => self.result_ui(ui),
+        }
+    }
+
+    /// 결과 줄과, 받은 원장을 쓰는 동안 계속 남는 월계 경고
+    fn notices_ui(&mut self, ui: &mut egui::Ui) {
+        if self.notice.as_ref().is_some_and(|n| n.ui(ui)) {
+            self.start_fetch();
+        }
+        let unmatched = self.processed.as_ref().and_then(Processed::unmatched_message).and_then(Notice::bad);
+        if unmatched.is_some_and(|n| Notice { again: true, ..n }.ui(ui)) {
+            self.start_fetch();
         }
     }
 
@@ -1070,7 +1115,7 @@ impl VatTab {
                 for c in &r.validation {
                     let color = match c.status {
                         "통과" => style::OK,
-                        "실패" => style::ERROR,
+                        "실패" | "확인 필요" => style::ERROR,
                         _ => style::MUTED,
                     };
                     let actual = match &c.actual {
