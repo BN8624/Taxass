@@ -364,7 +364,10 @@ impl LedgerTab {
             Ok(out) => out,
             Err(e) => return self.report_error(ctx, format!("{e:#}")),
         };
-        let Some(mut path) = choose(&name, self.files.first().and_then(|p| p.parent())) else { return };
+        let Some(mut path) = choose(&name, self.files.first().and_then(|p| crate::paths::save_dir(p)).as_deref())
+        else {
+            return;
+        };
         if path.extension().is_none() {
             path.set_extension("xlsx");
         }

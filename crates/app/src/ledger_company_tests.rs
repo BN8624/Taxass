@@ -73,6 +73,31 @@ fn confirm_in_preview_and_reject_an_overwritten_source() -> Result<()> {
 }
 
 #[test]
+fn saving_never_starts_in_the_folder_that_is_cleared() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ledger = dir.path().join("원장.xlsx");
+    let opening = dir.path().join("이월.xlsx");
+    std::fs::write(&ledger, fixture::book(false, &[Some("갑"), Some("갑")], false)?)?;
+    std::fs::write(&opening, fixture::book(true, &[Some("갑"), Some("갑")], false)?)?;
+    let files = vec![ledger, opening];
+    let report = ledger::review_paths(&files)?;
+    let mut tab = LedgerTab { review: Some(Review::new(report, &files)), files, ..Default::default() };
+    let received = crate::paths::received_dir();
+    let started = |tab: &mut LedgerTab| {
+        let mut seen = None;
+        tab.save_with(&egui::Context::default(), vec!["112:000001".into()], |_, d| {
+            seen = Some(d.map(std::path::Path::to_path_buf));
+            None
+        });
+        seen.expect("저장 창까지 가지 않음")
+    };
+    assert_eq!(started(&mut tab).as_deref(), Some(dir.path()), "직접 넣은 파일은 그 파일의 폴더");
+    tab.files[0] = received.join("Taxass 거래처원장").join("가상 1-2").join("가상-계정별원장.xlsx");
+    assert!(started(&mut tab).is_none_or(|d| !d.starts_with(&received)));
+    Ok(())
+}
+
+#[test]
 fn replacing_a_confirmed_input_while_choosing_a_filename_keeps_existing_output() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let ledger = dir.path().join("원장.xlsx");

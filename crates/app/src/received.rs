@@ -1,10 +1,14 @@
 //! 위하고에서 받은 원천 엑셀을 앱 폴더에 둔다. [EXT-D09]
-//! 확장이 만든 엑셀은 내용을 바로 받아 쓰고(store), 위하고 화면이 내려받은 것은 다운로드 폴더에서 옮긴다(adopt). 부가세·원장은 저장 때 원천을 다시 읽으므로 앱을 켜 둔 동안은 두고, 다음에 켤 때 지운다.
+//! 확장이 만든 엑셀은 내용을 바로 받아 쓰고(store), 위하고 화면이 내려받은 것은 다운로드 폴더에서 옮긴다(adopt). 부가세·원장은 저장 때 원천을 다시 읽으므로 앱을 켜 둔 동안은 두고, 다음에 켤 때 지운다(clear).
+//! 사용자가 이 폴더에 결과를 저장했을 수 있으므로 폴더째 지우지 않고 목록(LIST)에 적은 것만 지운다.
 
 use std::path::{Component, Path, PathBuf};
 
 /// content.js가 저장하는 폴더 이름
 const FOLDERS: [&str; 3] = ["Taxass 급여자료", "Taxass 부가세자료", "Taxass 거래처원장"];
+
+/// 앱이 이 폴더에 넣은 파일의 상대 경로를 한 줄씩 적는다.
+const LIST: &str = "received.txt";
 
 /// 확장이 넘긴 내용(base64)을 쓴다. path는 확장이 정한 폴더로 시작하는 상대 경로다.
 pub fn store(root: &Path, path: &str, data: &str) -> Result<PathBuf, String> {
@@ -15,9 +19,10 @@ pub fn store(root: &Path, path: &str, data: &str) -> Result<PathBuf, String> {
     if bytes.is_empty() {
         return Err("받은 파일이 비었습니다.".into());
     }
-    let target = root.join(inner);
+    let target = root.join(&inner);
     std::fs::create_dir_all(target.parent().unwrap_or(root)).map_err(|e| e.to_string())?;
     std::fs::write(&target, bytes).map_err(|e| e.to_string())?;
+    note(root, &inner);
     Ok(target)
 }
 
@@ -35,19 +40,44 @@ pub fn adopt(files: &mut [PathBuf], root: &Path) -> usize {
             left += 1;
             continue;
         }
-        // 비어 있을 때만 지워진다.
-        for dir in inner.ancestors().skip(1).filter(|d| !d.as_os_str().is_empty()) {
-            if std::fs::remove_dir(base.join(dir)).is_err() {
-                break;
-            }
-        }
+        note(root, &inner);
+        remove_empty(&base, &inner);
         *file = target;
     }
     left
 }
 
 pub fn clear(root: &Path) {
-    let _ = std::fs::remove_dir_all(root);
+    let list = root.join(LIST);
+    let Ok(text) = std::fs::read_to_string(&list) else { return };
+    let mut left = String::new();
+    for line in text.lines() {
+        let Some((_, inner)) = split(Path::new(line)).filter(|(base, _)| base.as_os_str().is_empty()) else { continue };
+        let file = root.join(&inner);
+        if file.is_file() && std::fs::remove_file(&file).is_err() {
+            left += line;
+            left.push('\n');
+        }
+        remove_empty(root, &inner);
+    }
+    let _ = if left.is_empty() { std::fs::remove_file(&list) } else { std::fs::write(&list, left) };
+    let _ = std::fs::remove_dir(root);
+}
+
+fn note(root: &Path, inner: &Path) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(root.join(LIST)) {
+        let _ = writeln!(f, "{}", inner.display());
+    }
+}
+
+/// inner가 있던 폴더를 안쪽부터 비어 있을 때만 지운다.
+fn remove_empty(base: &Path, inner: &Path) {
+    for dir in inner.ancestors().skip(1).filter(|d| !d.as_os_str().is_empty()) {
+        if std::fs::remove_dir(base.join(dir)).is_err() {
+            break;
+        }
+    }
 }
 
 fn split(file: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -103,6 +133,26 @@ mod tests {
         assert_eq!(std::fs::read_dir(&downloads).unwrap().count(), 0);
         clear(&root);
         assert!(!root.exists() && downloads.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_result_saved_among_the_received_files_survives_the_next_start() {
+        let dir = temp("result");
+        let root = dir.join("received");
+        let first = store(&root, "Taxass 거래처원장/가상 1-2/n1/가상-계정별원장.xlsx", "UEs=").unwrap();
+        let second = store(&root, "Taxass 거래처원장/가상 1-2/n2/가상-계정별원장.xlsx", "UEs=").unwrap();
+        let result = put(&first.with_file_name("전체_거래처원장.xlsx"), "결과");
+        let outside = put(&dir.join("가상.xlsx"), "밖");
+        let list = root.join(LIST);
+        let text = std::fs::read_to_string(&list).unwrap();
+        std::fs::write(&list, text + "../가상.xlsx\nTaxass 거래처원장/../../가상.xlsx\n").unwrap();
+        clear(&root);
+        assert!(!first.exists() && !second.parent().unwrap().exists() && !list.exists());
+        assert_eq!(std::fs::read_to_string(&result).unwrap(), "결과");
+        assert!(outside.exists());
+        clear(&root);
+        assert!(result.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
