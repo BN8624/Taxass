@@ -77,7 +77,10 @@
 
   async function handle(msg) {
     const tab = await siteTab(msg.base, msg.tabId);
-    if (!tab) return { type: "no_tab" };
+    if (!tab) {
+      await taxassNeedAccess(msg.base + "/*", "카드매출");
+      return { type: "no_tab" };
+    }
     if (msg.type === "session") {
       const r = await inTab(tab.id, pageSession, [msg.base]);
       return r.loggedIn ? { type: "session", tabId: tab.id, memberId: r.memberId, groups: r.groups } : { type: "not_logged_in" };

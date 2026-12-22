@@ -8,6 +8,17 @@ const script = (name) => readFileSync(join(__dirname, "../extension", name), "ut
 const event = () => ({ addListener(fn) { this.emit = fn; } });
 const site = "blob:https://smarta.wehagot.com/test";
 
+// 사이트 접근 권한과 허용 화면 탭만 흉내 낸다.
+function allowScreen(chrome, access) {
+  chrome.permissions = { contains: async ({ origins }) => { access.asked.push(...origins); return access.granted; } };
+  chrome.runtime.getURL = (path) => "chrome-extension://test/" + path;
+  chrome.runtime.getContexts = async () => []; // 막 연 탭은 실제 크롬에서도 아직 안 나온다.
+  const update = chrome.tabs.update;
+  chrome.tabs.update = async (id, change) => (id === 99 ? { id, windowId: 1 } : update?.(id, change));
+  chrome.tabs.create = async ({ url }) => { access.opened.push(url); return { id: 99, windowId: 1 }; };
+  chrome.windows ??= { update() {} };
+}
+
 // 두 스크립트 사이의 메시지와 다운로드 이벤트만 흉내 낸다. 실제 파일이나 사이트는 쓰지 않는다.
 const scoped = {
   type: "runScoped", id: 2, company: "가상상사", year: 2026, tabId: 7,
@@ -48,7 +59,9 @@ async function browser(manual = false, start = scoped) {
     downloads: { onDeterminingFilename: event(), onChanged: event(), search: ({ id }, cb) => cb([items[id]]) },
   };
   const background = { chrome, navigator: { userAgent: "Chrome" }, URL, crypto, setTimeout };
-  vm.runInNewContext(script("background.js"), background);
+  const access = { granted: true, opened: [], asked: [] };
+  allowScreen(chrome, access);
+  vm.runInNewContext(script("access.js") + script("background.js"), background);
   async function send(msg) {
     port.onMessage.emit(msg);
     await new Promise(setImmediate);
@@ -187,7 +200,7 @@ async function browser(manual = false, start = scoped) {
     assert.equal((await send(start)).type, "started");
   }
   return {
-    tabs, activated, runs, sent, send, message, env, reloads, background, terminal,
+    access, tabs, activated, runs, sent, send, message, env, reloads, background, terminal,
     reload: async () => {
       chrome.tabs.onUpdated.emit(tab.id, { status: "loading" });
       chrome.tabs.onUpdated.emit(tab.id, { status: "complete" });
@@ -215,6 +228,21 @@ test("엑셀변환 실패 뒤 재시도해도 다음 종류의 파일을 덮어�
     assert.equal(await b.get(path, () => b.offer("export.xlsx").complete()), path);
   }
   assert.deepEqual(await b.finish(), ["daily.xlsx", "exits.xlsx"]);
+});
+
+test("위하고 탭이 안 보일 때 권한이 꺼져 있으면 허용 화면을 한 번만 열고, 켜져 있으면 탭 안내를 한다", async () => {
+  const b = await browser(true);
+  b.tabs.length = 0;
+  const none = await b.send({ type: "probe", id: 1 });
+  assert.match(none.message, /업체 화면이 없습니다/);
+  assert.deepEqual(b.access.opened, []);
+  b.access.granted = false;
+  for (const [id, type] of [[2, "probe"], [3, "probeVat"]]) {
+    const denied = await b.send({ type, id });
+    assert.equal(denied.type, "refused");
+    assert.match(denied.message, /위하고 사이트 접근 권한이 꺼져/);
+  }
+  assert.deepEqual(b.access.opened, ["chrome-extension://test/access.html"]);
 });
 
 test("앱 연결이 끊기면 대기 중인 파일의 경로를 해제하고 즉시 실패한다", async () => {
@@ -1231,7 +1259,9 @@ test("카드매출: 받기를 시작한 탭만 사용하고 닫혔으면 다른 
       return [{result}];
     } },
   };
-  vm.runInNewContext(script("card.js"), { chrome, navigator: {userAgent: "Chrome"}, URL });
+  const access = { granted: true, opened: [], asked: [] };
+  allowScreen(chrome, access);
+  vm.runInNewContext(script("access.js") + script("card.js"), { chrome, navigator: {userAgent: "Chrome"}, URL, console });
   const send = (m) => new Promise((resolve) => { answer = resolve; port.onMessage.emit({...m, id: 1, base}); });
   const first = await send({type:"session"});
   assert.equal(first.tabId, 3);
@@ -1243,6 +1273,14 @@ test("카드매출: 받기를 시작한 탭만 사용하고 닫혔으면 다른 
   tabs = tabs.filter(tab => tab.id !== first.tabId);
   assert.equal((await send({type:"session", tabId:first.tabId})).type, "no_tab");
   assert.equal((await send({type:"fetch", tabId:first.tabId, url:"/file"})).type, "no_tab");
+  assert.deepEqual(access.opened, []);
+  tabs = [];
+  access.granted = false;
+  const denied = await send({type:"session"});
+  assert.equal(denied.type, "error");
+  assert.match(denied.message, /카드매출 사이트 접근 권한이 꺼져/);
+  assert.equal(access.asked.at(-1), base + "/*");
+  assert.deepEqual(access.opened, ["chrome-extension://test/access.html"]);
   assert.deepEqual(calls,[3,3]);
   assert.deepEqual(network,[["/page/api/commonCode/merGrpCode","no-store"],["/page/purchase/term","no-store"],["/file","no-store"]]);
 });

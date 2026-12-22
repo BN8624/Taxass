@@ -1,5 +1,6 @@
 // Taxass 도우미의 배경 스크립트(급여 부분): Taxass 급여 화면과 이어져 위하고 메인화면 탭에 받기를 시키고, 받은 엑셀을 업체·연도 폴더에 저장해 앱에 알린다.
 // 로그인·설정은 건드리지 않는다. 앱이 부탁할 때만 위하고 탭을 움직인다. 카드매출 부분은 card.js에 따로 있다.
+if (typeof importScripts === "function") importScripts("access.js");
 try {
   if (typeof importScripts === "function") importScripts("card.js");
 } catch (e) {
@@ -151,6 +152,7 @@ async function prepare(msg, previous) {
   if (vat && msg.type.startsWith("run") && (!sameSite(previous, msg) || !previous.vat || previous.ledger !== ledger)) throw Error(SITE_CHANGED);
   const tabs = await chrome.tabs.query({ url: SITE });
   const mains = tabs.filter((t) => (t.title || "").startsWith("메인화면"));
+  if (!tabs.length) await taxassNeedAccess(SITE, "위하고");
   if (!mains.length) {
     throw Error(tabs.length
       ? "위하고 탭을 업체 메인화면으로 돌려 둔 뒤 다시 눌러 주세요."

@@ -4,11 +4,14 @@
 
 use std::path::Path;
 
-pub const EXTENSION_FILES: [(&str, &str); 4] = [
+pub const EXTENSION_FILES: [(&str, &str); 7] = [
     ("manifest.json", include_str!("../extension/manifest.json")),
     ("background.js", include_str!("../extension/background.js")),
     ("content.js", include_str!("../extension/content.js")),
     ("card.js", include_str!("../extension/card.js")),
+    ("access.js", include_str!("../extension/access.js")),
+    ("access.html", include_str!("../extension/access.html")),
+    ("access-page.js", include_str!("../extension/access-page.js")),
 ];
 
 /// 담긴 manifest.json의 버전. 크롬이 읽어 둔 확장이 이와 다르면 앱이 확장에게 다시 불러오라고 한다.
@@ -46,6 +49,11 @@ mod tests {
         // 카드매출 부분은 배경 스크립트가 importScripts로 부른다.
         assert!(EXTENSION_FILES[1].1.contains("importScripts(\"card.js\")"));
         assert!(EXTENSION_FILES.iter().any(|(n, _)| *n == "card.js"));
+        // 권한 허용 화면은 access.js가 연다.
+        assert!(EXTENSION_FILES[1].1.contains("importScripts(\"access.js\")"));
+        for file in ["access.js", "access.html", "access-page.js"] {
+            assert!(EXTENSION_FILES.iter().any(|(n, _)| *n == file), "{file}가 담겨 있지 않음");
+        }
         assert!(manifest.contains("https://www.cardsales.or.kr/*"), "카드매출 사이트 권한");
     }
 
