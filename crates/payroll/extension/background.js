@@ -157,6 +157,8 @@ async function diagnose() {
   const mains = wehago.tabs.map((t) => t.title || "").filter((title) => title.startsWith("메인화면"));
   const screen = mains.length !== 1 ? null : MAIN_TITLE.test(mains[0]) ? "year" : VAT_TITLE.test(mains[0]) ? "term" : null;
   return {
+    // 화면에 보이는 수와 다르면 도우미가 다른 브라우저·프로필에 붙은 것이다. tabs 권한이 없어도 개수는 나온다.
+    windows: (await chrome.windows.getAll()).length, allTabs: (await chrome.tabs.query({})).length,
     wehago: { access: wehago.access, tabs: wehago.tabs.length, mains: mains.length, screen },
     card: { access: card.access, tabs: card.tabs.length },
   };

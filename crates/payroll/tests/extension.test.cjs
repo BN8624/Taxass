@@ -42,7 +42,7 @@ async function browser(manual = false, start = scoped) {
       reload: () => reloads.push(Date.now()),
     },
     tabs: {
-      query: async () => tabs, update: (id) => activated.push(id), onRemoved: event(), onUpdated: event(),
+      query: async ({ url }) => (url ? tabs : [...tabs, { id: 50 }, { id: 51 }]), update: (id) => activated.push(id), onRemoved: event(), onUpdated: event(),
       async sendMessage(id, m) {
         if (m.type === "runScoped" && !manual) { runs.push(m); return { started: true }; }
         let reply;
@@ -54,7 +54,7 @@ async function browser(manual = false, start = scoped) {
         return reply;
       },
     },
-    windows: { update() {} },
+    windows: { update() {}, getAll: async () => [{ id: 1 }, { id: 2 }] },
     alarms: { create() {}, onAlarm: event() },
     downloads: { onDeterminingFilename: event(), onChanged: event(), search: ({ id }, cb) => cb([items[id]]) },
   };
@@ -255,7 +255,7 @@ test("연결 진단은 받는 중에도 권한·탭 개수·화면 종류만 답
     return JSON.parse(JSON.stringify(b.sent.at(-1)));
   };
   assert.deepEqual(await ask(3), {
-    type: "diagnosis", round: 3,
+    type: "diagnosis", round: 3, windows: 2, allTabs: 3,
     wehago: { access: true, tabs: 1, mains: 1, screen: "year" }, card: { access: true, tabs: 1 },
   });
   assert.equal(b.sent.some((m) => m.type === "failed"), false);
@@ -268,7 +268,9 @@ test("연결 진단은 받는 중에도 권한·탭 개수·화면 종류만 답
   assert.equal((await ask(6)).wehago.mains, 0);
   b.access.granted = false;
   b.tabs.length = 0;
-  assert.deepEqual((await ask(7)).wehago, { access: false, tabs: 0, mains: 0, screen: null });
+  const none = await ask(7);
+  assert.deepEqual(none.wehago, { access: false, tabs: 0, mains: 0, screen: null });
+  assert.deepEqual([none.windows, none.allTabs], [2, 2], "사이트 탭을 못 봐도 전체 개수는 보낸다");
   assert.deepEqual(b.access.opened, [], "진단만으로는 허용 화면을 열지 않는다");
 });
 

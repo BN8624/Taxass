@@ -122,15 +122,24 @@ fn inspect(target: Target, b: &Seen, expected: &str, lines: &mut Vec<(Mark, Stri
     let tabs = state["tabs"].as_u64().unwrap_or(0);
     if tabs == 0 {
         line(Mark::Bad, format!("{site} 탭 없음"));
+        let all = answer["windows"].as_u64().zip(answer["allTabs"].as_u64());
+        if let Some((windows, tabs)) = all {
+            line(Mark::Info, format!("도우미가 보는 창 {windows}개, 탭 {tabs}개 (모든 사이트)"));
+        }
         let open = if target == Target::Card {
             "cardsales.or.kr에 로그인해 탭을 열어 두세요."
         } else {
             "위하고 T에서 업체를 열어 메인화면에 두세요."
         };
+        let compare = if all.is_some() {
+            " 위의 창·탭 수가 화면에 보이는 수와 다르면 도우미가 다른 브라우저·프로필에 연결된 것이고, 같으면 이 결과를 보내 주세요."
+        } else {
+            ""
+        };
         return Some((
             2,
             format!(
-                "도우미가 설치된 브라우저로 {open} 이미 열려 있다면 시크릿 창이거나, 도우미가 없는 브라우저·프로필에서 연 것입니다."
+                "도우미가 설치된 브라우저로 {open} 이미 열려 있다면 시크릿 창이거나, 도우미가 없는 브라우저·프로필에서 연 것입니다.{compare}"
             ),
         ));
     }
@@ -411,6 +420,22 @@ mod tests {
         assert!(advice(Payroll, vec![silent]).contains("껐다 켜고"));
         let old = Seen { browser: "Edge".into(), version: Some("0.9".into()), answer: None };
         assert!(advice(Payroll, vec![old]).contains("예전 버전"));
+    }
+
+    #[test]
+    fn a_missing_tab_shows_how_much_the_helper_can_see() {
+        let text = |counts: Option<(u64, u64)>| {
+            let mut b = seen("Chrome", json!({"access": true, "tabs": 0, "mains": 0}));
+            if let Some((windows, tabs)) = counts {
+                let answer = b.answer.as_mut().unwrap();
+                (answer["windows"], answer["allTabs"]) = (json!(windows), json!(tabs));
+            }
+            examine(Target::Payroll, &input(vec![b])).text()
+        };
+        let old = text(None);
+        assert!(!old.contains("도우미가 보는 창") && !old.contains("위의 창·탭 수"), "{old}");
+        let new = text(Some((2, 9)));
+        assert!(new.contains("도우미가 보는 창 2개, 탭 9개") && new.contains("위의 창·탭 수"), "{new}");
     }
 
     #[test]
