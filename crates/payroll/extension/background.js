@@ -51,6 +51,10 @@ function connect() {
       return;
     }
     if (msg.type === "reload") return reloadWhenIdle();
+    if (msg.type === "diagnose") {
+      return void diagnose().then((found) => { if (owner === port) send({ type: "diagnosis", round: msg.round, ...found }); },
+        (e) => console.error("진단하지 못했습니다", e));
+    }
     if (job || pending) return send({ id: msg.id, type: "refused", message: "이미 위하고 요청을 처리 중입니다." });
     if (!REQUESTS.includes(msg.type)) {
       return send({ id: msg.id, type: "refused", message: "Taxass를 업데이트한 뒤 위하고 업체를 다시 확인해 주세요." });
@@ -68,7 +72,7 @@ function connect() {
         if (pending !== msg) return;
         pending = null;
         if (job?.id === msg.id) return failJob("위하고 탭과의 연결이 끊겼습니다. 다시 확인해 주세요.");
-        send({ id: msg.id, type: "refused", message: String((e && e.message) || e) });
+        send({ id: msg.id, type: "refused", message: String((e && e.message) || e), elsewhere: e?.elsewhere });
       },
     );
   });
@@ -142,6 +146,22 @@ function validScope({ kinds, months }) {
     new Set(months).size === months.length && kinds.some((k) => k !== "monthly" || months.length);
 }
 
+// Taxass의 연결 진단. 받는 일과 확인 번호를 건드리지 않고 탭만 센다.
+// 결과를 사용자가 메신저로 보내므로 업체명이 든 제목·주소는 보내지 않고 개수와 화면 종류만 보낸다.
+async function diagnose() {
+  const look = async (origin) => ({
+    access: await chrome.permissions.contains({ origins: [origin] }),
+    tabs: await chrome.tabs.query({ url: origin }),
+  });
+  const wehago = await look(SITE), card = await look("https://www.cardsales.or.kr/*");
+  const mains = wehago.tabs.map((t) => t.title || "").filter((title) => title.startsWith("메인화면"));
+  const screen = mains.length !== 1 ? null : MAIN_TITLE.test(mains[0]) ? "year" : VAT_TITLE.test(mains[0]) ? "term" : null;
+  return {
+    wehago: { access: wehago.access, tabs: wehago.tabs.length, mains: mains.length, screen },
+    card: { access: card.access, tabs: card.tabs.length },
+  };
+}
+
 async function prepare(msg, previous) {
   const ledger = msg.type === "probeLedger" || msg.type === "runLedger";
   const vat = ledger || msg.type === "probeVat" || msg.type === "runVat";
@@ -154,9 +174,10 @@ async function prepare(msg, previous) {
   const mains = tabs.filter((t) => (t.title || "").startsWith("메인화면"));
   if (!tabs.length) await taxassNeedAccess(SITE, "위하고");
   if (!mains.length) {
-    throw Error(tabs.length
+    // elsewhere: 앱이 이 답을 보면 도우미가 연결된 다른 브라우저에 같은 확인을 부탁한다.
+    throw Object.assign(Error(tabs.length
       ? "위하고 탭을 업체 메인화면으로 돌려 둔 뒤 다시 눌러 주세요."
-      : "크롬에 위하고 T 업체 화면이 없습니다. 받을 업체·연도를 열어 메인화면에 둔 뒤 다시 눌러 주세요.");
+      : "크롬에 위하고 T 업체 화면이 없습니다. 받을 업체·연도를 열어 메인화면에 둔 뒤 다시 눌러 주세요."), { elsewhere: "tab" });
   }
   if (mains.length > 1) throw Error("위하고 메인화면이 여러 개입니다. 받을 업체의 메인화면 하나만 남겨 주세요.");
   const tab = mains[0];

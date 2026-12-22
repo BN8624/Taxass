@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{Datelike, NaiveDate};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 /// 확장 프로그램이 찾는 연결 도우미 이름 (crates/payroll/extension/background.js 의 HOST와 같아야 함).
 pub const HOST_NAME: &str = "com.taxass.payroll";
@@ -220,21 +220,51 @@ enum Request {
     Run,
 }
 
+/// 붙어 있는 브라우저 하나.
+struct Client {
+    id: u64,
+    browser: String,
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
+    /// 인사말에 적은 확장 버전. 인사말 전에는 None.
+    version: Option<String>,
+    /// 진단을 물은 차례와 그 답.
+    asked: u64,
+    answer: Option<Value>,
+}
+
+/// 진단에 쓰는 브라우저 하나의 상태.
+pub struct Seen {
+    pub browser: String,
+    pub version: Option<String>,
+    pub answer: Option<Value>,
+}
+
+/// 답을 기다리는 확인 요청. 받을 화면이 없다고 하면 아직 묻지 않은 브라우저에 같은 요청을 보낸다.
+struct Asking {
+    msg: String,
+    tried: BTreeSet<u64>,
+    /// 모두 없다고 했을 때 알릴 이유. 권한이 꺼졌다는 답을 화면이 없다는 답보다 앞세운다.
+    why: Option<String>,
+}
+
 #[derive(Default)]
 struct State {
-    /// 지금 붙어 있는 브라우저: (연결 번호, 이름, 보낼 통로)
-    client: Option<(u64, String, tokio::sync::mpsc::UnboundedSender<String>)>,
+    /// 붙어 있는 브라우저들. 도우미를 여러 브라우저·프로필에 설치하면 둘 이상이다.
+    /// 하나만 남기고 끊으면 끊긴 쪽이 곧바로 다시 붙어 서로 밀어내므로 모두 둔다.
+    clients: Vec<Client>,
+    /// 요청을 보낼 브라우저. 확인에 답한 쪽에서 이어서 받는다.
+    active: Option<u64>,
+    asking: Option<Asking>,
+    diagnosis: u64,
     events: Vec<Event>,
     /// 파이프를 열지 못한 이유 (예: Taxass가 이미 하나 더 켜져 있음).
     error: Option<String>,
     next_id: u64,
     waiting: Option<Request>,
-    /// 붙어 있는 확장이 인사말에 적은 버전. 인사말 전에는 None.
-    version: Option<String>,
     /// 이 Taxass가 폴더에 푼 확장의 버전. 풀기 전에는 None이라 버전을 따지지 않는다.
     expected: Option<String>,
-    /// 확장에게 다시 불러오라고 보낸 때. 한 번만 보낸다(같은 예전 버전이 다시 붙어도 되풀이하지 않는다).
-    reload_at: Option<Instant>,
+    /// 브라우저별로 확장에게 다시 불러오라고 보낸 때. 한 번만 보낸다(같은 예전 버전이 다시 붙어도 되풀이하지 않는다).
+    reload_at: HashMap<String, Instant>,
 }
 
 /// 다시 불러오라고 보낸 뒤 새 버전이 붙기를 기다리는 시간. 지나면 손으로 새로고침하라고 안내한다.
@@ -242,24 +272,54 @@ const RELOAD_WAIT: Duration = Duration::from_secs(20);
 
 #[cfg(any(windows, test))]
 impl State {
-    fn disconnect(&mut self) {
-        self.client = None;
-        self.version = None;
+    fn connect(&mut self, id: u64, tx: tokio::sync::mpsc::UnboundedSender<String>) {
+        self.clients.push(Client { id, browser: "브라우저".into(), tx, version: None, asked: 0, answer: None });
+        self.active.get_or_insert(id);
+    }
+
+    fn disconnect(&mut self, id: u64) {
+        self.clients.retain(|c| c.id != id);
+        if self.active != Some(id) {
+            return;
+        }
+        self.active = self.clients.first().map(|c| c.id);
+        self.asking = None;
         if self.waiting.take().is_some() {
             self.events.push(Event::Failed("크롬 연결이 끊겨 받기를 중단했습니다. 연결되면 다시 눌러 주세요.".into()));
         }
     }
+
+    /// 이 브라우저에는 받을 화면이 없다. 다음 브라우저에 물었으면 None, 더 없으면 알릴 이유.
+    fn ask_next(&mut self, why: String, no_access: bool) -> Option<String> {
+        let Some(asking) = &mut self.asking else { return Some(why) };
+        asking.tried.extend(self.active);
+        if no_access || asking.why.is_none() {
+            asking.why = Some(why);
+        }
+        for c in &self.clients {
+            let usable = self.expected.is_none() || c.version == self.expected;
+            if usable && asking.tried.insert(c.id) && c.tx.send(asking.msg.clone()).is_ok() {
+                self.active = Some(c.id);
+                return None;
+            }
+        }
+        self.asking.take().and_then(|a| a.why)
+    }
 }
 
 impl State {
-    /// 붙어 있는 확장이 폴더의 확장과 버전이 다르면 그 이유. 버전을 아직 모르면 따지지 않는다.
+    fn client(&self) -> Option<&Client> {
+        self.clients.iter().find(|c| Some(c.id) == self.active)
+    }
+
+    /// 요청을 보낼 확장이 폴더의 확장과 버전이 다르면 그 이유. 버전을 아직 모르면 따지지 않는다.
     fn outdated(&self) -> Option<String> {
-        let (expected, version) = (self.expected.as_deref()?, self.version.as_deref()?);
-        self.client.as_ref()?;
+        let client = self.client()?;
+        let (expected, version) = (self.expected.as_deref()?, client.version.as_deref()?);
         if version == expected {
             return None;
         }
-        Some(match self.reload_at {
+        Some(match self.reload_at.get(&client.browser) {
             Some(at) if at.elapsed() < RELOAD_WAIT => {
                 format!("위하고 확장 프로그램을 새 버전({expected})으로 바꾸는 중입니다. 몇 초 뒤 다시 눌러 주세요.")
             }
@@ -272,13 +332,17 @@ impl State {
 
     /// 버전이 다르면 확장에게 한 번 다시 불러오라고 한다. 받는 중에는 보내지 않는다.
     fn reload_if_outdated(&mut self) {
-        if self.reload_at.is_some() || self.waiting.is_some() || self.outdated().is_none() {
+        if self.waiting.is_some() || self.expected.is_none() {
             return;
         }
-        if let Some((_, _, tx)) = &self.client
-            && tx.send(json!({"type": "reload"}).to_string()).is_ok()
-        {
-            self.reload_at = Some(Instant::now());
+        for c in &self.clients {
+            if c.version.is_some()
+                && c.version != self.expected
+                && !self.reload_at.contains_key(&c.browser)
+                && c.tx.send(json!({"type": "reload"}).to_string()).is_ok()
+            {
+                self.reload_at.insert(c.browser.clone(), Instant::now());
+            }
         }
     }
 }
@@ -345,7 +409,10 @@ impl Link {
     #[cfg(test)]
     pub fn connected() -> (Self, tokio::sync::mpsc::UnboundedReceiver<String>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        (Self { state: Mutex::new(State { client: Some((1, "Chrome".into(), tx)), ..State::default() }) }, rx)
+        let mut state = State::default();
+        state.connect(1, tx);
+        state.clients[0].browser = "Chrome".into();
+        (Self { state: Mutex::new(state) }, rx)
     }
 
     #[cfg(test)]
@@ -355,9 +422,34 @@ impl Link {
         s.events.push(e);
     }
 
-    /// 붙어 있는 브라우저 이름(없으면 None).
+    /// 붙어 있는 브라우저 이름들(없으면 None).
     pub fn browser(&self) -> Option<String> {
-        self.state.lock().unwrap().client.as_ref().map(|c| c.1.clone())
+        let s = self.state.lock().unwrap();
+        let names: Vec<_> = s.clients.iter().map(|c| c.browser.as_str()).collect();
+        (!names.is_empty()).then(|| names.join(", "))
+    }
+
+    /// 새 진단을 시작하고 차례 번호를 돌려준다.
+    pub fn begin_diagnosis(&self) -> u64 {
+        let mut s = self.state.lock().unwrap();
+        s.diagnosis += 1;
+        s.diagnosis
+    }
+
+    /// 아직 묻지 않은 브라우저(그 사이 붙은 것도)에 상태를 묻고 지금까지의 답을 돌려준다. 받는 중에도 된다.
+    pub fn diagnose(&self, round: u64) -> Vec<Seen> {
+        let mut s = self.state.lock().unwrap();
+        s.clients
+            .iter_mut()
+            .map(|c| {
+                if c.asked != round {
+                    c.asked = round;
+                    c.answer = None;
+                    let _ = c.tx.send(json!({"type": "diagnose", "round": round}).to_string());
+                }
+                Seen { browser: c.browser.clone(), version: c.version.clone(), answer: c.answer.clone() }
+            })
+            .collect()
     }
 
     pub fn error(&self) -> Option<String> {
@@ -452,13 +544,15 @@ impl Link {
         }
         s.next_id += 1;
         msg["id"] = json!(s.next_id);
-        let Some((_, _, tx)) = &s.client else {
+        let Some(client) = s.client() else {
             return Err("크롬 확장 프로그램과 연결되지 않았습니다. 확장 프로그램을 설치했는지, 크롬이 켜져 있는지 확인해 주세요(크롬을 켠 뒤 30초쯤 걸릴 수 있습니다).".into());
         };
         if let Some(why) = s.outdated() {
             return Err(why);
         }
-        tx.send(msg.to_string()).map_err(|_| "크롬 연결이 끊겼습니다. 잠시 뒤 다시 눌러 주세요.".to_string())?;
+        let msg = msg.to_string();
+        client.tx.send(msg.clone()).map_err(|_| "크롬 연결이 끊겼습니다. 잠시 뒤 다시 눌러 주세요.".to_string())?;
+        s.asking = (!matches!(request, Request::Run)).then(|| Asking { msg, tried: BTreeSet::new(), why: None });
         s.waiting = Some(request);
         Ok(())
     }
@@ -478,14 +572,15 @@ impl Link {
         let mut s = self.state.lock().unwrap();
         s.events.clear();
         if s.waiting.take().is_some()
-            && let Some((_, _, tx)) = &s.client
+            && let Some(client) = s.client()
         {
             let mut msg = json!({"type":"cancel", "id":s.next_id});
             if let Some(r) = reason {
                 msg["reason"] = json!(r);
             }
-            let _ = tx.send(msg.to_string());
+            let _ = client.tx.send(msg.to_string());
         }
+        s.asking = None;
     }
 
     pub fn take_events(&self) -> Vec<Event> {
@@ -502,11 +597,7 @@ impl Link {
         let (r, mut w) = tokio::io::split(conn);
         let mut lines = BufReader::new(r).lines();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-        {
-            let mut s = self.state.lock().unwrap();
-            s.disconnect();
-            s.client = Some((id, "브라우저".into(), tx));
-        }
+        self.state.lock().unwrap().connect(id, tx);
         loop {
             tokio::select! {
                 out = rx.recv() => {
@@ -518,12 +609,21 @@ impl Link {
                 line = lines.next_line() => {
                     let Ok(Some(line)) = line else { break };
                     let mut s = self.state.lock().unwrap();
-                    if s.client.as_ref().is_none_or(|c| c.0 != id) {
-                        break;
-                    }
                     let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                    if msg["type"] == "diagnosis" {
+                        if let Some(c) = s.clients.iter_mut().find(|c| c.id == id && msg["round"] == c.asked) {
+                            c.answer = Some(msg);
+                        }
+                        continue;
+                    }
                     match parse(&msg) {
-                        Some(Ok(e)) if s.waiting.is_some() && msg["id"].as_u64() == Some(s.next_id) => {
+                        Some(Ok(mut e)) if s.active == Some(id) && s.waiting.is_some() && msg["id"].as_u64() == Some(s.next_id) => {
+                            if let (Event::Refused(why), Some(reason)) = (&mut e, msg["elsewhere"].as_str()) {
+                                match s.ask_next(std::mem::take(why), reason == "access") {
+                                    Some(last) => *why = last,
+                                    None => continue,
+                                }
+                            }
                             // 이전 요청의 늦은 답, probe에 대한 파일 목록 등은 반영하지 않는다.
                             let terminal = match (s.waiting, &e) {
                                 (_, Event::Failed(_) | Event::Refused(_))
@@ -535,14 +635,15 @@ impl Link {
                             };
                             if terminal {
                                 s.waiting = None;
+                                s.asking = None;
                             }
                             s.events.push(e);
                         }
                         Some(Err(hello)) => {
-                            if let Some(c) = s.client.as_mut() {
-                                c.1 = hello.browser;
+                            if let Some(c) = s.clients.iter_mut().find(|c| c.id == id) {
+                                c.browser = hello.browser;
+                                c.version = Some(hello.version);
                             }
-                            s.version = Some(hello.version);
                             s.reload_if_outdated();
                         }
                         _ => {}
@@ -550,10 +651,7 @@ impl Link {
                 }
             }
         }
-        let mut s = self.state.lock().unwrap();
-        if s.client.as_ref().is_some_and(|c| c.0 == id) {
-            s.disconnect();
-        }
+        self.state.lock().unwrap().disconnect(id);
     }
 }
 
@@ -719,7 +817,7 @@ mod tests {
         assert_eq!(link.outdated(), None);
         {
             let mut s = link.state.lock().unwrap();
-            s.version = Some("0.9.0".into());
+            s.clients[0].version = Some("0.9.0".into());
             s.reload_if_outdated();
             s.reload_if_outdated();
         }
@@ -729,7 +827,7 @@ mod tests {
         assert!(why.contains("새 버전(0.9.1)으로 바꾸는 중"), "{why}");
         assert!(rx.try_recv().is_err(), "예전 확장에는 받기를 시키지 않는다");
         // 다시 불러와도 예전 버전이 그대로면(다시 불러오기를 모르는 확장) 손으로 새로고침하라고 한다.
-        link.state.lock().unwrap().reload_at = Some(Instant::now() - RELOAD_WAIT);
+        link.state.lock().unwrap().reload_at.insert("Chrome".into(), Instant::now() - RELOAD_WAIT);
         let why = link.outdated().unwrap();
         assert!(
             why.contains("예전 버전(0.9.0)")
@@ -737,7 +835,7 @@ mod tests {
                 && why.contains("edge://extensions"),
             "{why}"
         );
-        link.state.lock().unwrap().version = Some("0.9.1".into());
+        link.state.lock().unwrap().clients[0].version = Some("0.9.1".into());
         assert_eq!(link.outdated(), None);
         link.probe().unwrap();
         assert_eq!(serde_json::from_str::<Value>(&rx.try_recv().unwrap()).unwrap()["type"], "probe");
@@ -764,9 +862,7 @@ mod tests {
 
     #[test]
     fn timeout_cancels_only_the_waiting_request_and_allows_retry() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let link = Link::default();
-        link.state.lock().unwrap().client = Some((1, "Chrome".into(), tx));
+        let (link, mut rx) = Link::connected();
         link.probe().unwrap();
         link.cancel();
         link.cancel();
@@ -779,6 +875,69 @@ mod tests {
         assert_eq!(next(), json!({"id":2, "type":"cancel", "reason":"user"}));
         link.stop();
         assert!(rx.try_recv().is_err(), "멈출 요청이 없으면 보내지 않는다");
+    }
+
+    #[tokio::test]
+    async fn two_browsers_stay_connected_and_the_one_with_the_screen_is_used() {
+        let link = Arc::new(Link::default());
+        let mut ends = Vec::new();
+        for (id, name) in [(1, "Edge"), (2, "Chrome")] {
+            let (app, ext) = tokio::io::duplex(4096);
+            let l = link.clone();
+            tokio::spawn(async move { l.handle(id, app).await });
+            let (r, mut w) = tokio::io::split(ext);
+            w.write_all(format!("{{\"type\":\"hello\",\"browser\":\"{name}\"}}\n").as_bytes()).await.unwrap();
+            while !link.browser().is_some_and(|b| b.ends_with(name)) {
+                tokio::task::yield_now().await;
+            }
+            ends.push((BufReader::new(r).lines(), w));
+        }
+        assert_eq!(link.browser().as_deref(), Some("Edge, Chrome"));
+        let read = async |end: &mut (tokio::io::Lines<BufReader<_>>, _)| {
+            serde_json::from_str::<Value>(&end.0.next_line().await.unwrap().unwrap()).unwrap()
+        };
+        let events = async || loop {
+            let e = link.take_events();
+            if !e.is_empty() {
+                break e;
+            }
+            tokio::task::yield_now().await;
+        };
+
+        link.probe().unwrap();
+        let id = read(&mut ends[0]).await["id"].clone();
+        let no_tab = json!({"id":id, "type":"refused", "message":"화면 없음", "elsewhere":"tab"});
+        ends[0].1.write_all(format!("{no_tab}\n").as_bytes()).await.unwrap();
+        assert_eq!(read(&mut ends[1]).await, json!({"id":id, "type":"probe"}));
+        let site = json!({"id":id, "type":"site", "company":"가상상사", "year":2026, "tabId":7});
+        ends[1].1.write_all(format!("{site}\n").as_bytes()).await.unwrap();
+        assert_eq!(events().await, vec![Event::Site { company: "가상상사".into(), year: 2026, tab_id: 7 }]);
+        link.run_scoped(false, vec!["exits"], "가상상사".into(), 2026, 7, vec![]).unwrap();
+        assert_eq!(read(&mut ends[1]).await["type"], "runScoped", "확인에 답한 브라우저에서 받는다");
+        link.stop();
+        assert_eq!(read(&mut ends[1]).await["type"], "cancel");
+
+        // 두 곳 모두 없으면 권한이 꺼졌다는 이유를 알린다.
+        link.probe().unwrap();
+        for (n, why, elsewhere) in [(1, "권한 꺼짐", "access"), (0, "화면 없음", "tab")] {
+            let id = read(&mut ends[n]).await["id"].clone();
+            let msg = json!({"id":id, "type":"refused", "message":why, "elsewhere":elsewhere});
+            ends[n].1.write_all(format!("{msg}\n").as_bytes()).await.unwrap();
+        }
+        assert_eq!(events().await, vec![Event::Refused("권한 꺼짐".into())]);
+
+        let round = link.begin_diagnosis();
+        assert_eq!(link.diagnose(round).len(), 2);
+        assert_eq!(read(&mut ends[1]).await, json!({"type":"diagnose", "round":round}));
+        for reply in [round + 1, round] {
+            let msg = json!({"type":"diagnosis", "round":reply});
+            ends[1].1.write_all(format!("{msg}\n").as_bytes()).await.unwrap();
+        }
+        while link.diagnose(round)[1].answer.is_none() {
+            tokio::task::yield_now().await;
+        }
+        assert!(link.diagnose(round)[0].answer.is_none());
+        assert_eq!(link.diagnose(round)[1].answer.as_ref().unwrap()["round"], round);
     }
 
     #[tokio::test]

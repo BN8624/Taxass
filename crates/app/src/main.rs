@@ -5,6 +5,7 @@
 mod card_tab;
 mod cpc_presets;
 mod cpc_tab;
+mod diagnose;
 mod employer_names;
 mod ime;
 mod ledger_tab;

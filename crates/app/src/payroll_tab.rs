@@ -132,6 +132,7 @@ pub struct PayrollTab {
     preview: Option<Rendered>,
     queued: receive::Queued,
     show_extension: bool,
+    diagnose: crate::diagnose::Panel,
     wehago: Option<Wehago>,
     chosen: [bool; 5],
     fetch: Fetch,
@@ -164,6 +165,7 @@ impl Default for PayrollTab {
             preview: None,
             queued: Default::default(),
             show_extension: false,
+            diagnose: Default::default(),
             wehago: None,
             chosen: [false; 5],
             fetch: Fetch::default(),
@@ -864,6 +866,7 @@ impl PayrollTab {
             if ui.small_button(label).clicked() {
                 self.show_extension = !self.show_extension;
             }
+            self.diagnose.ui(ui, crate::diagnose::Target::Payroll);
         });
         if !self.fetch.log.is_empty() {
             egui::Frame::new()

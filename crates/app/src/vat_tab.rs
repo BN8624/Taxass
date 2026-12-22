@@ -335,6 +335,7 @@ pub struct VatTab {
     form: Option<CompanyForm>,
     review: crate::vat_review::Dialog,
     wehago: Option<Wehago>,
+    diagnose: crate::diagnose::Panel,
     fetch: fetch::Fetch,
 }
 
@@ -351,6 +352,7 @@ impl Default for VatTab {
             form: None,
             review: Default::default(),
             wehago: None,
+            diagnose: Default::default(),
             fetch: fetch::Fetch::default(),
         };
         tab.refresh_companies();

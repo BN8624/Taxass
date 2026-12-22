@@ -135,6 +135,7 @@ impl Review {
 #[derive(Default)]
 pub struct LedgerTab {
     wehago: Option<crate::payroll_link::Wehago>,
+    diagnose: crate::diagnose::Panel,
     fetch: Option<fetch::Fetch>,
     companies: Vec<String>,
     company: String,

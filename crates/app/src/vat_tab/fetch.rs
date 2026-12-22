@@ -186,6 +186,7 @@ impl VatTab {
                         .small(),
                 );
             }
+            self.diagnose.ui(ui, crate::diagnose::Target::Vat);
             if self.fetch.since.is_some() {
                 ui.label(RichText::new(&self.fetch.status).small().color(style::ACCENT));
             }
@@ -241,6 +242,7 @@ mod tests {
                 extension: Ok(PathBuf::new()),
                 register_error: None,
             }),
+            diagnose: Default::default(),
             fetch: Fetch::default(),
         };
         tab.start_fetch();

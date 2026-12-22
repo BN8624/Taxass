@@ -184,6 +184,7 @@ impl LedgerTab {
                 }
                 ui.ctx().request_repaint();
             }
+            self.diagnose.ui(ui, crate::diagnose::Target::Ledger);
         });
         ui.small(
             "같은 이름의 업체가 있으면 위하고 업체코드를 지정하세요. 다음 화면에서 계정과 대조 마감월을 선택합니다.",

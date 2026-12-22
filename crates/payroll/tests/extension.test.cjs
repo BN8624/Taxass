@@ -235,14 +235,41 @@ test("위하고 탭이 안 보일 때 권한이 꺼져 있으면 허용 화면�
   b.tabs.length = 0;
   const none = await b.send({ type: "probe", id: 1 });
   assert.match(none.message, /업체 화면이 없습니다/);
+  assert.equal(none.elsewhere, "tab");
   assert.deepEqual(b.access.opened, []);
   b.access.granted = false;
   for (const [id, type] of [[2, "probe"], [3, "probeVat"]]) {
     const denied = await b.send({ type, id });
     assert.equal(denied.type, "refused");
     assert.match(denied.message, /위하고 사이트 접근 권한이 꺼져/);
+    assert.equal(denied.elsewhere, "access");
   }
   assert.deepEqual(b.access.opened, ["chrome-extension://test/access.html"]);
+});
+
+test("연결 진단은 받는 중에도 권한·탭 개수·화면 종류만 답하고 업체명은 보내지 않는다", async () => {
+  const b = await browser();
+  const ask = async (round) => {
+    await b.send({ type: "diagnose", round });
+    await new Promise(setImmediate);
+    return JSON.parse(JSON.stringify(b.sent.at(-1)));
+  };
+  assert.deepEqual(await ask(3), {
+    type: "diagnosis", round: 3,
+    wehago: { access: true, tabs: 1, mains: 1, screen: "year" }, card: { access: true, tabs: 1 },
+  });
+  assert.equal(b.sent.some((m) => m.type === "failed"), false);
+  assert.deepEqual(b.access.opened, []);
+  b.tabs[0].title = "메인화면(24기) - 가상상사";
+  assert.equal((await ask(4)).wehago.screen, "term");
+  b.tabs[0].title = "메인화면";
+  assert.equal((await ask(5)).wehago.screen, null);
+  b.tabs[0].title = "급여자료입력";
+  assert.equal((await ask(6)).wehago.mains, 0);
+  b.access.granted = false;
+  b.tabs.length = 0;
+  assert.deepEqual((await ask(7)).wehago, { access: false, tabs: 0, mains: 0, screen: null });
+  assert.deepEqual(b.access.opened, [], "진단만으로는 허용 화면을 열지 않는다");
 });
 
 test("앱 연결이 끊기면 대기 중인 파일의 경로를 해제하고 즉시 실패한다", async () => {

@@ -62,6 +62,7 @@ pub struct CardTab {
     check_after: Option<Instant>,
     /// 확장 프로그램 설치 안내를 펼쳤는지.
     show_guide: bool,
+    diagnose: crate::diagnose::Panel,
     rx: Option<Receiver<Event>>,
     login: LoginState,
     history: Vec<FetchOutput>,
@@ -81,6 +82,7 @@ impl Default for CardTab {
             busy: None,
             check_after: None,
             show_guide: false,
+            diagnose: Default::default(),
             rx: None,
             login: LoginState::Unknown,
             history: Vec::new(),
@@ -416,6 +418,7 @@ impl CardTab {
             if ui.small_button(label).clicked() {
                 self.show_guide = !self.show_guide;
             }
+            self.diagnose.ui(ui, crate::diagnose::Target::Card);
         });
         if !self.show_guide {
             return;

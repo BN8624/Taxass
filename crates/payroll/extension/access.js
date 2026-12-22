@@ -11,6 +11,8 @@ async function showAccessPage(last) {
   return tab.id;
 }
 
+const denied = (message) => Object.assign(Error(message), { elsewhere: "access" });
+
 globalThis.taxassNeedAccess = async (origin, name) => {
   if (await chrome.permissions.contains({ origins: [origin] })) return;
   try {
@@ -18,7 +20,7 @@ globalThis.taxassNeedAccess = async (origin, name) => {
     await accessTab;
   } catch (e) {
     console.error("허용 화면을 열지 못했습니다", e);
-    throw Error(`Taxass 도우미의 ${name} 사이트 접근 권한이 꺼져 있습니다. 확장 프로그램 목록에서 Taxass 도우미의 세부정보를 열고 사이트 액세스를 허용해 주세요.`);
+    throw denied(`Taxass 도우미의 ${name} 사이트 접근 권한이 꺼져 있습니다. 확장 프로그램 목록에서 Taxass 도우미의 세부정보를 열고 사이트 액세스를 허용해 주세요.`);
   }
-  throw Error(`Taxass 도우미의 ${name} 사이트 접근 권한이 꺼져 있습니다. 브라우저에 열린 'Taxass 도우미 권한' 화면에서 [허용]을 누른 뒤 다시 시도해 주세요.`);
+  throw denied(`Taxass 도우미의 ${name} 사이트 접근 권한이 꺼져 있습니다. 브라우저에 열린 'Taxass 도우미 권한' 화면에서 [허용]을 누른 뒤 다시 시도해 주세요.`);
 };
