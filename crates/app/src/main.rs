@@ -12,6 +12,7 @@ mod ledger_tab;
 mod paths;
 mod payroll_link;
 mod payroll_tab;
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 mod received;
 mod shell;
 mod single;
