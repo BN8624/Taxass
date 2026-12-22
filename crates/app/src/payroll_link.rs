@@ -240,6 +240,7 @@ pub struct Seen {
 }
 
 /// 답을 기다리는 확인 요청. 받을 화면이 없다고 하면 아직 묻지 않은 브라우저에 같은 요청을 보낸다.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 struct Asking {
     msg: String,
     tried: BTreeSet<u64>,
