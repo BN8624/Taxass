@@ -281,3 +281,31 @@ fn only_one_data_sheet_is_used_regardless_of_guide_position() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn dates_without_an_original_amount_receive_nothing() {
+    use cpc::Period;
+    use cpc::parse::Cell;
+    let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(fixtures().join("cases.json")).unwrap()).unwrap();
+    let mut req = request(&cases[0]);
+    req.periods = vec![Period { start_month: 1, end_month: 12, amount: 300_000 }];
+    let go = |amounts: &[(&str, Cell)]| {
+        let mut grid = vec![vec![Cell::Text("전표일자".into()), Cell::Text("합계".into())]];
+        grid.extend(amounts.iter().map(|(d, a)| vec![Cell::Text(d.to_string()), a.clone()]));
+        run(&req, &cpc::Table::from_grid(grid), &|| false)
+    };
+    let zero =
+        [("2024-03-04", Cell::Number(0.0)), ("2024-03-05", Cell::Empty), ("2024-03-06", Cell::Text("미정".into()))];
+    assert!(matches!(go(&zero).outcome, Err(Failure::Error(e)) if e.starts_with("데이터 없음")));
+    let mut mixed = zero.to_vec();
+    mixed.extend([
+        ("2024-03-07", Cell::Number(10_000.0)),
+        ("2024-03-08", Cell::Number(5_000.0)),
+        ("2024-03-08", Cell::Number(-5_000.0)),
+    ]);
+    let res = go(&mixed);
+    assert!(res.logs.iter().any(|l| l.contains("없는 날짜 3일 제외")), "{:?}", res.logs);
+    let out = res.outcome.unwrap();
+    assert_eq!(out.sum, 300_000);
+    assert_eq!(out.rows.iter().map(|r| r[2].clone()).collect::<Vec<_>>(), [OutCell::Int(7), OutCell::Int(8)]);
+}

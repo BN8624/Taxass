@@ -67,6 +67,8 @@
 | 급여-C4-02 | 빠진 달 | 0으로 안 봄. `빠진 달은 급여 없음` 체크만 0 | 같음 | 파일 | `partial_preview_never_counts_missing_as_zero_and_keeps_prior_separate`, `only_rows_with_unfilled_open_months_offer_the_no_data_check`, `missing_pay_needs_confirmation_and_manual_replacement_affects_one_month` |
 | 급여-C4-03 | 중간 한 달만 서버 실패 | 받은 달 재조회 안 함 | 같음 | 로그 | ext `2월의 명시적 빈 응답 뒤` |
 | 급여-C4-04 | 마감된 기간 | 받기에서 빠짐, 덮어쓰지 않음 | 같음 | 창 | `a_closed_period_is_excluded_from_import_and_double_checked_on_receipt`, `annual_import_does_not_zero_unselected_or_overwrite_closed_rows` |
+| 급여-C4-05 | 올해처럼 아직 오지 않은 달이 든 기간을 받음(서버는 빈 배열) | 7~12월이 급여 0으로 저장되고 빠진 달로 안 보임. 안내 문구만 남음 | 아직 끝나지 않은 달의 빈 응답은 미입력으로 둠(제안, 사용자 확인 전) | 파일 | 시험 없음(2026-12-22 재현) |
+| 급여-C4-06 | C4-05와 같고 중도퇴사자만 받기 실패 | 마지막 급여 달의 재직자 모두 퇴사 추정, 누적급여가 퇴사 칸에 들어감. `다시 받기` 안내는 뜨지만 저장됨 | 아직 끝나지 않은 달은 퇴사 추정 근거로 쓰지 않음(제안, 사용자 확인 전) | 파일 | 시험 없음(2026-12-22 재현) |
 | 급여-C5-01 | 익월지급, 전년 12월 퇴사자 | 다음 해 마감까지 분류 유지(`[PAY-D02]`) | 같음 | 파일 | `audit_rollover_preserves_december_listed_leaver_through_next_close` |
 | 급여-C5-02 | 익월지급인데 전년 12월 대장 없음 | 막힘 | 같음 | 창 | `deferred_pay_needs_prior_december_and_semiannual_filing` |
 | 급여-C5-03 | 전년 장부 없음·삭제 | 재조회 안내(전년 원천 다시 넣기), 마감된 이월은 유지 | 같음 | 창 | `audit_missing_previous_book_requires_verification_before_using_carry`, `removing_source_book_does_not_change_closed_carry` |
@@ -153,6 +155,7 @@
 | 카드-C4-02 | 31일 달 | 빠짐·중복 없이 조회 | 같음 | 파일 | `month_with_31_purchase_days_has_no_unqueried_or_repeated_date`(조회 날짜만). 시험 없음: 최종 출력 |
 | 카드-C4-03 | 다음 쪽이 남음 | 막힘 | 같음 | 로그 | `announced_next_page_is_not_a_complete_summary` |
 | 카드-C4-04 | 일별 요약과 상세의 순액·매입일 다름 | 막힘 | 같음 | 로그 | `monthly_total_does_not_hide_wrong_purchase_days_or_daily_amounts`. 시험 없음: 순액은 같고 건수만 다름 |
+| 카드-C4-05 | 이번 달이나 미래 달이 든 기간 | 어제까지만 받고 미래 달은 뺌. 파일 이름은 달만 적어 일부 기간 표시가 없음 | 같음(2026-12-22 사용자: 위하고에 넣을 때 중복이 걸러짐) | 파일 | `splits_range_into_months_and_clamps_to_latest`(날짜 자르기만). 시험 없음: 파일 이름·안내 |
 | 카드-C6-01 | 상세 열 없음 | 막힘 | 같음 | 로그 | `missing_column_is_an_error` |
 | 카드-C6-02 | HTML 서식이 섞인 요약 표 | 날 안 빠뜨림 | 같음 | 로그 | `handles_html_formatting_without_silently_dropping_days`. 시험 없음: 읽은 날짜 값 |
 | 카드-C6-03 | 수수료·지급금액 빈칸 또는 `-` | 필수 금액이 비거나 숫자가 아니면 행·열을 알리고 차단, 기존 출력 보존. 0·음수는 통과 | 같음 | 로그·파일 | `required_amounts_reject_blanks_and_non_numbers_by_source_row`, `invalid_detail_amount_preserves_previous_monthly_export` |
@@ -176,6 +179,7 @@
 | 제로-C4-02 | 끊긴 작업 재개 | 끝난 구간 건너뜀 | 같음 | 파일 | `saved_job_resumes_only_unfinished_periods`(상태 복원만). 시험 없음: 재개 뒤 합친 결과 |
 | 제로-C4-03 | 파일 조회기간·거래일이 요청 기간 밖 | 막힘 | 같음 | 로그 | `reads_portal_xls_and_rejects_the_wrong_export_period`, `checks_approval_and_use_dates`, `separates_export_columns_and_checks_transaction_dates` |
 | 제로-C4-04 | 거르고 나니 거래 행 없음 | 막힘 | 같음 | 로그 | `rejects_missing_transactions_after_filtering`(유효 행이 전혀 없을 때만). 시험 없음: 일부 행만 빠짐 |
+| 제로-C4-05 | 종료일이 미래인 기간(`현재월`·`올해`) | `조회 범위`에 미래 종료일까지 `다운로드 완료`·`내역 없음`. 나중에 이어 받아도 끝난 구간은 다시 조회하지 않음 | 같음(2026-12-22 사용자: 위하고에 넣을 때 중복이 걸러짐) | 파일 | 시험 없음(시트 표시는 2026-12-22 재현, 이어 받기는 코드로만) |
 | 제로-C6-01 | 금액 칸이 숫자로 안 읽힘 | 필수 결제금액이 없거나 숫자가 아니면 차단. 0·음수는 통과 | 같음 | 로그·파일 | `required_payment_amount_is_numeric_or_export_is_refused` |
 | 제로-C7-01 | 거래일 칸이 날짜형 | 같은 날짜 | 같음 | 파일 | 시험 없음 |
 | 제로-C8-01 | 결제내역 시트 둘, HTML 결제 표 둘 | 막힘, 이전 결과 보존 | 같음 | 로그 | `merge_does_not_lose_or_double_count_a_second_transaction_sheet`, `html_merge_requires_one_transaction_table_and_preserves_previous_output` |
@@ -192,7 +196,7 @@
 | 건별-01 | 글자 날짜 중 한 줄 오타 | 그 줄만 제외, 나머지 날짜 순서 유지 | 같음 | 로그 | `impossible_day_is_not_evidence_for_reversing_the_entire_file`, `detect_date_order_boundaries`(날짜 파서만). 시험 없음: 최종 출력 |
 | 건별-02 | 날짜형 셀, 1904 기준, 일련번호, `YYYYMMDD` 숫자 | 같은 날짜 | 같음 | 파일 | `excel_date_respects_the_workbook_epoch`(셀 단위), `parse_date_from_serial`, `numeric_yyyymmdd_is_a_calendar_date`. 시험 없음: 1904 통합문서 파일 |
 | 건별-03 | 금액 칸이 오류 셀 | 막힘, 결과 없음 | 같음 | 창 | `excel_error_is_not_a_confirmed_zero_amount`(`#VALUE!` 셀), `file_with_a_formula_error_in_the_original_amount_has_no_export`(`#DIV/0!` 파일) |
-| 건별-04 | 배분 목표 0, 배분할 자료 없음 | '데이터 없음'으로 끝 | 같음 | 로그 | `empty_and_zero_return_early`. 시험 없음: 원천 금액이 0인 행 |
+| 건별-04 | 배분 목표 0, 배분할 자료 없음, 원본 금액이 0·빈칸·글자인 날 | 모두 없으면 '데이터 없음'으로 끝. 일부 날짜만 그러면 그 날짜를 빼고 일수를 로그에 | 같음 | 로그 | `empty_and_zero_return_early`, `dates_without_an_original_amount_receive_nothing` |
 | 건별-05 | 상한·하한 충돌 | 막힘 | 같음 | 창 | `conflicting_limits_are_rejected` |
 | 건별-06 | 여러 연도 섞임, 날짜 못 읽는 행 | 최빈 연도만 남기고 제외 건수·제외율을 로그에 | 같음 | 로그 | `matches_original_end_to_end`(로그까지 비교), `mode_year_boundaries`. 시험 없음: 최빈 연도가 동률 |
 | 건별-07 | 자료 시트 둘 | 자료 표 둘은 차단. 자료와 안내는 순서와 무관하게 통과 | 같음 | 창 | `only_one_data_sheet_is_used_regardless_of_guide_position` |
@@ -212,7 +216,7 @@
 | 확장-08 | 다른 사이트 파일, 위하고의 엑셀 외 파일 | 건드리지 않음 | 같음 | - | ext `다른 사이트의 파일과` |
 | 확장-09 | 사이트 접근 권한이 꺼짐 | 허용 화면을 한 번만 열고 권한 안내. 권한은 있고 탭이 없으면 탭 안내만 | 같음 | 로그·브라우저 | ext `위하고 탭이 안 보일 때` |
 
-## 앱 공통 — `crates/app/src/update.rs`, `diagnose.rs`
+## 앱 공통 — `crates/app/src/update.rs`, `diagnose.rs`, `single.rs`
 
 | ID | 입력 | 현재 | 목표 | 위치 | 시험 |
 |---|---|---|---|---|---|
@@ -221,6 +225,7 @@
 | 앱-업데이트-03 | 바꾼 새 버전이 켜지지 않음 | 쓰던 버전으로 되돌림 | 같음 | 창 | `a_failed_swap_puts_the_running_version_back`(가짜 파일로 실행 실패만). 시험 없음: 실제 exe 교체와 다시 켜기 |
 | 앱-업데이트-04 | 받기·저장 중에 업데이트 | 버튼이 꺼지고 이유를 보임 | 같음 | 창 | 시험 없음 |
 | 앱-업데이트-05 | 다시 켤 때 붙는 실행 인자 | 파일로 열지 않음 | 같음 | 창 | `the_restart_argument_is_not_opened_as_a_file` |
+| 앱-실행-01 | Taxass를 켜 둔 채 또 실행(업데이트·그래픽 재시도로 다시 켜지는 경우 포함) | 켜진 창을 앞으로 가져오고 두 번째는 끝남. 다시 켜지는 실행은 앞 프로세스를 기다림 | 같음 | 창 | `a_second_window_is_refused_until_the_first_one_ends`(잠금만). 시험 없음: 실제 exe 두 번 실행, 업데이트 뒤 다시 켜기 |
 | 앱-진단-01 | 도우미 없음·옛 버전·무응답, 권한 꺼짐, 탭 없음·여럿, 메인화면 아님, 급여·부가세 화면이 바뀜 | 막힌 단계마다 다른 할 일 | 같음 | 창 | `each_blocked_step_gets_its_own_advice`, `a_missing_tab_shows_how_much_the_helper_can_see` |
 | 앱-진단-02 | 브라우저 여럿 중 하나만 준비됨 | 문제없음. 모두 안 되면 가장 가까운 것을 설명 | 같음 | 창 | `one_ready_browser_is_enough_and_otherwise_the_closest_one_is_explained` |
 | 앱-진단-03 | 카드매출 통로 끊김, 재워 둔 탭, 읽을 수 없는 탭 | 통로와 읽을 수 없는 탭은 문제, 재워 둔 카드 탭은 문제 아님 | 같음 | 창 | `card_needs_its_own_pipe_and_ignores_wehago`, `a_tab_that_cannot_be_read_is_a_problem_and_a_sleeping_card_tab_is_not` |
@@ -241,4 +246,5 @@
 
 ## 고칠 것 (현재 ≠ 목표)
 
+- 급여-C4-05, 급여-C4-06
 - 목표 미정: 부가세-C6-04, 원장-C5-03, 카드-C7-03, 제로-C10-02

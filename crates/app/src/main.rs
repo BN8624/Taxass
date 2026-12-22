@@ -13,6 +13,7 @@ mod paths;
 mod payroll_link;
 mod payroll_tab;
 mod shell;
+mod single;
 mod startup;
 mod style;
 mod update;
@@ -234,10 +235,15 @@ fn main() {
         return;
     }
     startup::install_panic_hook();
-    let files = update::begin(std::env::args_os().skip(1).collect()).into_iter().map(Into::into).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let files: Vec<std::path::PathBuf> = update::begin(args).into_iter().map(Into::into).collect();
+    let title = format!("Taxass {VERSION}");
+    if !single::acquire(&title, !files.is_empty()) {
+        return;
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!("Taxass {VERSION}"))
+            .with_title(title)
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([760.0, MIN_HEIGHT])
             .with_drag_and_drop(true),

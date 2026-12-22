@@ -211,6 +211,8 @@ const CANCELLED: &str = "취소";
 struct Group {
     date: NaiveDate,
     original: f64,
+    /// 0이 아닌 금액이 한 줄이라도 있는 날. 없으면 배분할 자료가 없는 날이다.
+    has_amount: bool,
     assigned: i64,
 }
 
@@ -322,10 +324,11 @@ fn process(
             invalid_amounts += 1;
         }
         let i = *index.entry(date).or_insert_with(|| {
-            groups.push(Group { date, original: 0.0, assigned: 0 });
+            groups.push(Group { date, original: 0.0, has_amount: false, assigned: 0 });
             groups.len() - 1
         });
         groups[i].original += amount.value;
+        groups[i].has_amount |= amount.value != 0.0;
     }
     if invalid_dates > 0 {
         logs.push(format!("⚠️ 날짜를 해석할 수 없는 {invalid_dates}행 제외 (사유: 날짜 파싱 실패)"));
@@ -344,6 +347,14 @@ fn process(
 
     if groups.is_empty() {
         return Err("유효한 데이터 없음".into());
+    }
+    let dates = groups.len();
+    groups.retain(|g| g.has_amount);
+    if groups.is_empty() {
+        return Err("데이터 없음: 원본 금액이 모두 0이거나 비어 있습니다.".into());
+    }
+    if groups.len() < dates {
+        logs.push(format!("⚠️ 원본 금액이 0이거나 없는 날짜 {}일 제외", dates - groups.len()));
     }
     let mode_year = parse::mode_year(groups.iter().map(|g| g.date));
     let before = groups.len();

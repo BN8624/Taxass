@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use crate::style;
 
 /// 업데이트 직후의 첫 실행: `--after-update <이전 프로세스 번호>`. 이전 창이 끝난 뒤에 시작한다(연결 통로를 하나만 열 수 있다).
-const AFTER_UPDATE: &str = "--after-update";
+pub const AFTER_UPDATE: &str = "--after-update";
 const RELEASES: &str = "https://github.com/BN8624/taxass/releases";
 /// 켜 둔 채로 며칠 쓰는 PC도 있어 다시 확인한다.
 const RECHECK: Duration = Duration::from_secs(6 * 3600);
