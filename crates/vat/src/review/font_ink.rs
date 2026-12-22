@@ -43,6 +43,18 @@ fn floats<const N: usize>(arr: &Object) -> Option<[f64; N]> {
     }
     Some(out)
 }
+// RawFace::table binary-searches the directory, but some PDF producers (DevExpress) embed
+// subsets whose records are not sorted by tag. A missed table also hides unsupported ones.
+fn table<'a>(face: &Face<'a>, tag: &[u8; 4]) -> Option<&'a [u8]> {
+    let raw = face.raw_face();
+    let mut records = raw.table_records.into_iter().filter(|r| r.tag == Tag::from_bytes(tag));
+    let record = records.next()?;
+    let start = record.offset as usize;
+    if records.next().is_some() { None } else { raw.data.get(start..start.checked_add(record.length as usize)?) }
+}
+fn has_table(face: &Face<'_>, tags: &[&[u8; 4]]) -> bool {
+    face.raw_face().table_records.into_iter().any(|r| tags.iter().any(|tag| r.tag == Tag::from_bytes(tag)))
+}
 impl Font {
     pub fn from_resource(d: &Document, f: &Dictionary) -> Self {
         (|| {
@@ -60,17 +72,13 @@ impl Font {
                         }
                         let bytes = st.get_plain_content().ok()?;
                         let face = Face::parse(&bytes, 0).ok()?;
-                        let raw = face.raw_face();
-                        if [b"COLR", b"SVG ", b"sbix", b"CBDT", b"EBDT", b"fvar"]
-                            .iter()
-                            .any(|tag| raw.table(Tag::from_bytes(tag)).is_some())
-                        {
+                        if has_table(&face, &[b"COLR", b"SVG ", b"sbix", b"CBDT", b"EBDT", b"fvar"]) {
                             return None;
                         }
                         // ttf-parser gives raw charstring outlines. Only use the top matrix when
                         // no CID subfont adds its own transform.
                         let subfonts = read_fonts::ps::cff::CffFontRef::new_cff(
-                            raw.table(Tag::from_bytes(b"CFF "))?,
+                            table(&face, b"CFF ")?,
                             0,
                             Some(face.units_per_em().into()),
                         )
@@ -202,9 +210,7 @@ fn simple_font(d: &Document, f: &Dictionary, subtype: &[u8]) -> Option<Font> {
             }
             let bytes = obj(d, desc, b"FontFile2")?.as_stream().ok()?.get_plain_content().ok()?;
             let face = Face::parse(&bytes, 0).ok()?;
-            if face.tables().glyf.is_none()
-                || [b"CFF ", b"CFF2"].iter().any(|t| face.raw_face().table(Tag::from_bytes(t)).is_some())
-            {
+            if face.tables().glyf.is_none() || has_table(&face, &[b"CFF ", b"CFF2"]) {
                 return None;
             }
             if flags & 36 == 4 && !f.has(b"Encoding") {
@@ -286,21 +292,19 @@ fn glyf_ink(face: &Face<'_>, gid: u16) -> Ink {
     if gid >= face.number_of_glyphs() {
         return Ink::Unknown;
     }
-    let raw = face.raw_face();
-    let table = |tag: &[u8; 4]| raw.table(Tag::from_bytes(tag));
-    if [b"COLR", b"SVG ", b"sbix", b"CBDT", b"EBDT", b"gvar"].iter().any(|tag| table(tag).is_some()) {
+    if has_table(face, &[b"COLR", b"SVG ", b"sbix", b"CBDT", b"EBDT", b"gvar"]) {
         return Ink::Unknown;
     }
     let extent = (|| {
-        let loca = table(b"loca")?;
-        let head = table(b"head")?;
+        let loca = table(face, b"loca")?;
+        let head = table(face, b"head")?;
         let off = |i: usize| match head.get(50..52)? {
             [0, 0] => Some(2 * u16::from_be_bytes(loca.get(2 * i..2 * i + 2)?.try_into().ok()?) as usize),
             [0, 1] => Some(u32::from_be_bytes(loca.get(4 * i..4 * i + 4)?.try_into().ok()?) as usize),
             _ => None,
         };
         let (a, b) = (off(gid as usize)?, off(1 + gid as usize)?);
-        let glyph = table(b"glyf")?.get(a..b)?;
+        let glyph = table(face, b"glyf")?.get(a..b)?;
         if glyph.is_empty() || glyph.get(..2) == Some(&[0, 0]) {
             return Some(Ink::Blank);
         }
@@ -429,6 +433,23 @@ impl ttf_parser::OutlineBuilder for NoDraw {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unsorted_table_directory_keeps_the_glyph_bounds() {
+        // DevExpress writes glyf, head, loca, maxp, hhea, ...: valid outlines, unsorted records.
+        let sorted = include_bytes!("../../tests/review-fixtures/footer-dejavu.ttf").to_vec();
+        let end = 12 + 16 * usize::from(u16::from_be_bytes([sorted[4], sorted[5]]));
+        let mut unsorted = sorted.clone();
+        let records: Vec<u8> = sorted[12..end].as_chunks::<16>().0.iter().rev().flatten().copied().collect();
+        unsorted[12..end].copy_from_slice(&records);
+        let (a, b) = (Face::parse(&sorted, 0).unwrap(), Face::parse(&unsorted, 0).unwrap());
+        let ink: Vec<_> = (0..a.number_of_glyphs()).map(|g| format!("{:?}", glyf_ink(&a, g))).collect();
+        assert!(ink.iter().any(|i| i.starts_with("Bounds")));
+        assert_eq!(ink, (0..b.number_of_glyphs()).map(|g| format!("{:?}", glyf_ink(&b, g))).collect::<Vec<_>>());
+        // An unsupported table must be found too, wherever its record is.
+        for tag in [b"head", b"glyf"] {
+            assert!(has_table(&b, &[tag]) && table(&b, tag) == table(&a, tag));
+        }
+    }
     #[test]
     fn local_vector_bounds_come_from_the_path_and_the_font_matrix() {
         // An isolated vector icon, in font space. No PDF form or overlaid data.

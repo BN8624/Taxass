@@ -92,13 +92,22 @@ fn filed(r: &Return, boxes: &[u8], col: usize) -> Result<i64, String> {
 fn name(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
+/// WEHAGO may print the business name followed by the representative in parentheses.
+/// Accept that suffix only when it is exactly the representative printed on the same return.
+fn same_business(workbook: &str, printed: &str, representative: Option<&str>) -> bool {
+    let (workbook, printed) = (name(workbook), name(printed));
+    workbook == printed
+        || representative
+            .map(name)
+            .is_some_and(|r| !workbook.is_empty() && !r.is_empty() && printed == format!("{workbook}({r})"))
+}
 pub fn prepare_bytes(xlsx: &[u8], pdf: &[u8]) -> Result<Preview, String> {
     if xlsx.len() > 64 * 1024 * 1024 || pdf.len() > 32 * 1024 * 1024 {
         return Err("파일 크기 제한: 엑셀 64 MiB / PDF 32 MiB.".into());
     }
     let s = workbook::read(xlsx)?;
     let r = pdf::read(pdf)?;
-    if name(&s.name) != name(&r.name) {
+    if !same_business(&s.name, &r.name, r.representative.as_deref()) {
         return Err(format!("사업장명 불일치: 집계표 [{}] / PDF [{}]. 대조하지 않았습니다.", s.name, r.name));
     }
     if s.start != r.start
@@ -201,4 +210,24 @@ fn read_limited(path: &Path, max: usize) -> Result<Vec<u8>, String> {
 }
 pub fn prepare(workbook: &Path, pdf: &Path) -> Result<Preview, String> {
     prepare_bytes(&read_limited(workbook, 64 * 1024 * 1024)?, &read_limited(pdf, 32 * 1024 * 1024)?)
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::same_business;
+    #[test]
+    fn only_the_printed_representative_may_follow_the_business_name() {
+        for (printed, representative, expected) in [
+            ("가상상사", None, true),
+            ("가상상사 (가상일)", Some("가상 일"), true),
+            ("가상상사(가상일)", Some("가상이"), false),
+            ("가상상사(가상일)", None, false),
+            ("가상상사()", Some(""), false),
+            ("가상상사가상일", Some("가상일"), false),
+            ("다른상사(가상일)", Some("가상일"), false),
+        ] {
+            assert_eq!(same_business("가상상사", printed, representative), expected, "{printed} {representative:?}");
+        }
+        assert!(!same_business("가상상사(가상일)", "가상상사", Some("가상일")));
+    }
 }

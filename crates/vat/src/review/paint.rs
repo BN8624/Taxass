@@ -7,8 +7,7 @@ use pdf_extract::{
     content::{Content, Operation},
 };
 use std::collections::{BTreeMap, VecDeque};
-pub(super) const FLATTEN: &str =
-    "선택 레이어의 표시 범위를 확인할 수 없습니다. 보이는 상태로 평면화한 PDF를 선택하세요.";
+pub(super) const FLATTEN: &str = "일부 글자나 선택 레이어가 보이는 상태인지 확인할 수 없습니다. 신고서를 다시 내려받거나 보이는 상태로 평면화한 PDF를 선택하세요.";
 const BAD: &str = "표시 상태를 확인할 수 없는 PDF입니다. 일반 인쇄 PDF를 선택하세요.";
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Rect {

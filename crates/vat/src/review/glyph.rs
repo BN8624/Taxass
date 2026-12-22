@@ -46,12 +46,31 @@ impl Page {
         }
         Some(Rect::new(left, top.y, right, bottom.y))
     }
+    /// Paint in `rect` that cannot be read as text. Outlines of readable bold glyphs do not count.
+    pub fn hidden_at(&self, rect: Rect) -> bool {
+        self.paint.as_ref().is_some_and(|p| p.layers.iter().any(|r| r.touches(rect)))
+            || self.strokes.iter().any(|(i, r)| !self.chars[*i].readable && r.touches(rect))
+    }
     pub fn layer_at(&self, rect: Rect) -> bool {
         self.paint.as_ref().is_some_and(|p| p.layers.iter().any(|r| r.touches(rect)))
             || self.strokes.iter().any(|(i, r)| {
                 let g = &self.chars[*i];
                 r.touches(rect) && !(g.x >= rect.x && g.end <= rect.r && g.y >= rect.y && g.y <= rect.b)
             })
+    }
+    /// Some producers (WEHAGO) paint every character of the page as its own text object, so
+    /// separate text objects are no evidence of separate amounts there.
+    pub fn one_glyph_per_object(&self) -> bool {
+        let mut groups: Vec<_> = self.chars.iter().map(|g| g.group).collect();
+        groups.sort_unstable();
+        groups.windows(2).all(|p| p[0] != p[1])
+    }
+    /// A printed column edge farther right on this row: the table continues past `x`.
+    /// Such producers also draw borders cell by cell, too short for `bounds` in narrow columns.
+    pub fn column_after(&self, x: f64, y: f64) -> bool {
+        self.paint.as_ref().is_some_and(|p| {
+            p.rules.iter().any(|s| s.r - s.x < 0.05 && s.b - s.y > 6. && s.x > x + 0.5 && s.y <= y && y <= s.b)
+        })
     }
     pub fn marked(&self, rect: Rect) -> bool {
         self.paint.as_ref().is_none_or(|p| p.shapes.iter().any(|s| s.touches(rect)))

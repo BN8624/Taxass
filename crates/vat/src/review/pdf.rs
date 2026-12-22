@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 pub(super) struct Return {
     pub name: String,
+    /// Printed representative. None when the cell is blank or cannot be read with certainty.
+    pub representative: Option<String>,
     pub start: NaiveDate,
     pub end: NaiveDate,
     pub half: u8,
@@ -67,7 +69,7 @@ fn joined(g: &[&Glyph]) -> String {
     g.iter().map(|c| c.text.as_str()).collect()
 }
 static WON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)$").unwrap());
-fn money(g: Vec<&Glyph>) -> Result<i64, String> {
+fn money(g: Vec<&Glyph>, one_glyph_per_object: bool) -> Result<i64, String> {
     if g.is_empty() {
         return Ok(0);
     }
@@ -75,7 +77,7 @@ fn money(g: Vec<&Glyph>) -> Result<i64, String> {
         return Err("보이는 금액인지 확인할 수 없습니다.".into());
     }
     if g.windows(2).any(|p| {
-        p[0].group != p[1].group
+        (p[0].group != p[1].group && !one_glyph_per_object)
             || p[1].x - p[0].end > 0.12 * p[0].em
             || p[1].x <= p[0].x + 0.05
             || (p[1].y - p[0].y).abs() > 1.9
@@ -132,7 +134,7 @@ fn cell_amount(p: &Page, x: f64, y: f64) -> Result<i64, String> {
         // A number straddling a rule can have its center just outside this
         // cell. A numeric orphan just past the table edge on this baseline
         // also cannot be treated as a confirmed blank.
-        let at_right_edge = p.bounds(r.r + 0.5, y).is_none();
+        let at_right_edge = p.bounds(r.r + 0.5, y).is_none() && !p.column_after(r.r, y);
         if at_right_edge && p.layer_at(Rect::new(r.r, r.y, r.r + (r.b - r.y) * 2., r.b)) {
             return Err(FLATTEN.into());
         }
@@ -148,7 +150,7 @@ fn cell_amount(p: &Page, x: f64, y: f64) -> Result<i64, String> {
             return Err("금액 위치가 칸 경계에 걸려 있습니다.".into());
         }
     }
-    money(g)
+    money(g, p.one_glyph_per_object())
 }
 fn checked(p: &Page, ls: &[Line<'_>], at: f64, k: &str) -> Result<bool, String> {
     let mut matches = ls.iter().filter(|l| l.y < at && l.text.contains(k));
@@ -161,7 +163,10 @@ fn checked(p: &Page, ls: &[Line<'_>], at: f64, k: &str) -> Result<bool, String> 
     let left = l.g.iter().rev().find(|g| g.text == "[" && g.x < right.x).ok_or("체크 칸 왼쪽 경계 누락")?;
     let size = left.em;
     let boxr = Rect::new(left.end + 0.05, l.y - size * 0.89, right.x - 0.05, l.y + size * 0.17);
-    clear_layer(p, boxr)?;
+    // The mark and the bold choices around it are readable text, judged by position below.
+    if p.hidden_at(boxr) {
+        return Err(FLATTEN.into());
+    }
     if boxr.r - boxr.x <= 1. || p.marked(boxr) {
         return Err("선·도형으로 표시된 체크 칸을 판독하지 못했습니다.".into());
     }
@@ -177,7 +182,22 @@ fn checked(p: &Page, ls: &[Line<'_>], at: f64, k: &str) -> Result<bool, String> 
 fn compact(s: &str) -> String {
     s.replace(['ㆍ', '·', '･', '.', ' ', '’'], "")
 }
-fn metadata(p: &Page, ls: &[Line<'_>]) -> Result<(String, NaiveDate, NaiveDate, u8, String), String> {
+fn representative(p: &Page, ls: &[Line<'_>], header_y: f64) -> Option<String> {
+    let near = |label: &str| ls.iter().filter(|l| (l.y - header_y).abs() < 11.).find_map(|l| l.span(label));
+    let left = near("성명")?.1.max(near("(대표자명)")?.1);
+    let right = near("사업자등록번호")?.0;
+    let cell = p.bounds((left + right) / 2., header_y + 1.)?;
+    if cell.x < left || cell.r > right || p.marked(interior(cell)) || p.layer_at(cell) {
+        return None;
+    }
+    let g: Vec<_> = ls.iter().flat_map(|l| l.g.iter().copied()).filter(|g| within(g, cell)).collect();
+    (!g.is_empty() && g.iter().all(|g| g.readable && g.x >= cell.x && g.end <= cell.r)).then(|| joined(&g))
+}
+type Metadata = (String, Option<String>, NaiveDate, NaiveDate, u8, String);
+// The official form, and the same revision as WEHAGO prints it (the day is left as 00).
+// Both must still match every numbered row label below.
+const REVISIONS: [&str; 2] = ["개정2026.3.20.", "(2026.03.00개정)"];
+fn metadata(p: &Page, ls: &[Line<'_>]) -> Result<Metadata, String> {
     let at = ls.iter().find(|l| l.text.contains("신고기간")).ok_or("PDF 신고기간 누락")?;
     let date_glyphs = region(p, f64::NEG_INFINITY, f64::INFINITY, at.y, 3.5);
     // Trust only the identity lines, including the space between their printed
@@ -187,7 +207,8 @@ fn metadata(p: &Page, ls: &[Line<'_>]) -> Result<(String, NaiveDate, NaiveDate, 
         l.y <= at.y
             && [
                 "별지제21호서식",
-                "개정2026.3.20.",
+                REVISIONS[0],
+                REVISIONS[1],
                 "부가가치세",
                 "예정",
                 "확정",
@@ -199,7 +220,7 @@ fn metadata(p: &Page, ls: &[Line<'_>]) -> Result<(String, NaiveDate, NaiveDate, 
             .any(|key| l.text.contains(key))
     }) {
         if let Some(bounds) = text_bounds(&line.g) {
-            clear_layer(p, bounds)?;
+            // Checked once as a whole: neighboring bold lines overlap each other's bounds.
             header = Some(header.map_or(bounds, |a| {
                 Rect::new(a.x.min(bounds.x), a.y.min(bounds.y), a.r.max(bounds.r), a.b.max(bounds.b))
             }));
@@ -275,7 +296,7 @@ fn metadata(p: &Page, ls: &[Line<'_>]) -> Result<(String, NaiveDate, NaiveDate, 
         (false, true) => "확정",
         _ => return Err("예정·확정 체크 표시를 구분하지 못했습니다.".into()),
     };
-    Ok((name, start, end, c[2].parse().unwrap(), kind.into()))
+    Ok((name, representative(p, ls, h.y), start, end, c[2].parse().unwrap(), kind.into()))
 }
 const LABELS: [&str; 30] = [
     "세금계산서발급분",
@@ -312,11 +333,13 @@ const LABELS: [&str; 30] = [
 fn parse_body(p: &Page, pages: usize) -> Result<Return, String> {
     let ls = lines(p);
     let top: String = ls.iter().take(12).map(|l| l.text.as_str()).collect();
-    if !top.contains("별지제21호서식") || !top.contains("일반과세자부가가치세") || !top.contains("개정2026.3.20.")
+    if !top.contains("별지제21호서식")
+        || !top.contains("일반과세자부가가치세")
+        || !REVISIONS.iter().any(|r| top.contains(r))
     {
         return Err("지원 서식: 2026. 3. 20. 개정 일반과세자 별지 제21호 본지 1쪽.".into());
     }
-    let (name, start, end, half, kind) = metadata(p, &ls)?;
+    let (name, representative, start, end, half, kind) = metadata(p, &ls)?;
     let h = ls
         .iter()
         .find(|l| ["구분", "금액", "세율", "세액"].iter().all(|s| l.text.contains(s)))
@@ -386,7 +409,7 @@ fn parse_body(p: &Page, pages: usize) -> Result<Return, String> {
         }
     }
     values.insert(0, [Err("해당 없음".into()), cell_amount(p, tx, pay.y)]);
-    Ok(Return { name, start, end, half, kind, values, pages })
+    Ok(Return { name, representative, start, end, half, kind, values, pages })
 }
 fn check_annotations(d: &Document, dict: &pdf_extract::Dictionary) -> Result<(), String> {
     if dict.has(b"Annots") && !dict.get_deref(b"Annots", d).and_then(Object::as_array).is_ok_and(Vec::is_empty) {
@@ -520,6 +543,90 @@ mod layer_tests {
             assert!(err.contains("평면화"), "{key}: {err}");
             p.paint.as_mut().unwrap().layers.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod wehago_print {
+    use super::*;
+
+    // WEHAGO paints one character per text object, bold choices with thin outlines, borders
+    // cell by cell and the revision day as 00. Reproduce those on the synthetic form's geometry.
+    #[test]
+    fn wehago_style_print_reads_the_same_return() {
+        let mut d = Document::load_mem(include_bytes!("../../tests/review-fixtures/return.pdf")).unwrap();
+        let id = d.get_pages()[&1];
+        let mut p = Page { paint: Some(Paint::scan_for_extraction(&mut d, id).unwrap()), ..Default::default() };
+        pdf_extract::output_doc_page(&d, &mut p, 1).unwrap();
+        let original = parse_body(&p, 1).unwrap();
+        let (y, x, r) = lines(&p)
+            .iter()
+            .find_map(|l| l.span(REVISIONS[0]).map(|(x, r)| (l.y, x, r)))
+            .expect("official revision text");
+        let on = |g: &Glyph| g.x >= x && g.end <= r && (g.y - y).abs() < 1.85;
+        let mut mark = p.chars.iter().find(|g| on(g)).unwrap().clone();
+        p.chars.retain(|g| !on(g));
+        (mark.x, mark.end) = (x, r);
+        let choices: Vec<_> = lines(&p)
+            .iter()
+            .filter(|l| ["예정", "기한후과세표준", "영세율등조기환급"].iter().any(|k| l.text.contains(k)))
+            .filter_map(|l| Some((l.y, l.span("[")?.0)))
+            .take(3)
+            .collect();
+        for (i, g) in p.chars.iter_mut().enumerate() {
+            g.group = i + 1;
+            if choices.iter().any(|&(y, x)| (g.y - y).abs() < 1.85 && g.x >= x) {
+                g.readable = true;
+                p.strokes.push((i, Rect::new(g.x, g.y - 0.8 * g.em, g.end, g.y).padded(2.)));
+            }
+        }
+        mark.group = p.chars.len() + 1;
+        p.chars.push(mark);
+        for (text, supported) in [(REVISIONS[1], true), ("(2025.03.00개정)", false)] {
+            p.chars.last_mut().unwrap().text = text.into();
+            let read = parse_body(&p, 1);
+            assert_eq!(read.is_ok(), supported, "{text}: {:?}", read.as_ref().err());
+            if let Ok(read) = read {
+                assert_eq!((read.name, read.kind), (original.name.clone(), original.kind.clone()));
+                assert_eq!(read.values, original.values);
+            }
+        }
+    }
+
+    fn cell(glyphs: &[(&str, f64, usize)], rules: Vec<Rect>) -> Page {
+        let glyph = |&(text, x, group): &(&str, f64, usize)| Glyph {
+            x,
+            y: 13.,
+            em: 10.,
+            end: x + 5.,
+            text: text.into(),
+            group,
+            readable: true,
+        };
+        Page {
+            chars: glyphs.iter().map(glyph).collect(),
+            paint: Some(Paint { rules, ..Default::default() }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn separate_text_objects_join_only_when_the_whole_page_is_painted_that_way() {
+        let rules = || vec![Rect::new(0., 0., 60., 0.), Rect::new(0., 20., 60., 20.)];
+        assert_eq!(cell_amount(&cell(&[("4", 10., 1), ("2", 15., 2)], rules()), 30., 13.), Ok(42));
+        assert!(cell_amount(&cell(&[("4", 10., 1), ("2", 25., 2)], rules()), 30., 13.).is_err(), "a gap");
+        let ordinary = [("4", 10., 1), ("2", 15., 2), ("a", 80., 3), ("b", 85., 3)];
+        assert!(cell_amount(&cell(&ordinary, rules()), 30., 13.).is_err());
+    }
+
+    #[test]
+    fn a_narrow_next_column_is_not_the_table_edge() {
+        let mut rules = vec![Rect::new(0., 0., 60., 0.), Rect::new(0., 20., 60., 20.), Rect::new(60., 0., 60., 20.)];
+        rules.extend([Rect::new(60., 0., 95., 0.), Rect::new(60., 20., 95., 20.)]);
+        let rate = [("10", 62., 1)];
+        assert!(cell_amount(&cell(&rate, rules.clone()), 30., 13.).is_err(), "an orphan past the table");
+        rules.push(Rect::new(95., 0., 95., 20.));
+        assert_eq!(cell_amount(&cell(&rate, rules), 30., 13.), Ok(0));
     }
 }
 
