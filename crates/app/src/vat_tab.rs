@@ -178,6 +178,8 @@ struct Processed {
     source_stale: bool,
     input_kind: InputKind,
     query_header: QueryHeader,
+    /// 머리말 조회기간 밖의 거래가 있을 때의 안내. 그 거래를 빼고 저장하지 않는다.
+    outside_range: Option<String>,
     manual_checks_confirmed: bool,
     company: String,
     settings: CompanySettings,
@@ -193,6 +195,7 @@ impl Processed {
             InputKind::Manual => vat::parse::parse_manual_workbook_bytes(&bytes)?,
             InputKind::Direct => (vat::parse::parse_workbook_bytes(&bytes)?, QueryHeader::default()),
         };
+        let outside_range = outside_range(&source, &query_header);
         let result = vat::process_transactions(&source, &settings, None)?;
         Ok(Self {
             file,
@@ -200,6 +203,7 @@ impl Processed {
             source_stale: false,
             input_kind,
             query_header,
+            outside_range,
             manual_checks_confirmed: false,
             company: settings.name.clone(),
             settings,
@@ -226,7 +230,10 @@ impl Processed {
         Ok(())
     }
 
-    fn incomplete_range(&self) -> Option<String> {
+    fn range_error(&self) -> Option<String> {
+        if self.outside_range.is_some() {
+            return self.outside_range.clone();
+        }
         let range = self.query_header.range?;
         let period = self.result.period?;
         (!period.covered_by(range)).then(|| format!(
@@ -294,7 +301,7 @@ impl Processed {
 
     fn confirm_manual_checks(&mut self, ask: impl FnOnce(&str) -> bool) -> Result<bool, String> {
         self.verify_source()?;
-        if let Some(message) = self.incomplete_range() {
+        if let Some(message) = self.range_error() {
             return Err(message);
         }
         let mut checks = self.pending_checks();
@@ -312,7 +319,7 @@ impl Processed {
     }
 
     fn export_to(&mut self, path: &Path) -> Result<(), String> {
-        if let Some(message) = self.incomplete_range().or_else(|| self.pending_message()) {
+        if let Some(message) = self.range_error().or_else(|| self.pending_message()) {
             return Err(message);
         }
         let bytes = vat::workbook_bytes(&self.result)?;
@@ -322,6 +329,23 @@ impl Processed {
         }
         vat::export::save_workbook_bytes(&bytes, path)
     }
+}
+
+fn outside_range(source: &[Transaction], header: &QueryHeader) -> Option<String> {
+    let (from, to) = header.range?;
+    let rows: Vec<_> = source.iter().filter(|t| t.date < from || t.date > to).collect();
+    if rows.is_empty() {
+        return None;
+    }
+    let mut shown: Vec<_> = rows.iter().take(3).map(|t| format!("{}행 {}", t.source_row, t.date)).collect();
+    if rows.len() > shown.len() {
+        shown.push("…".into());
+    }
+    Some(format!(
+        "원장 조회기간({from} ~ {to}) 밖의 거래가 {}건 있습니다({}). 원장을 다시 받아 넣으세요.",
+        rows.len(),
+        shown.join(", ")
+    ))
 }
 
 fn file_digest(path: &Path) -> std::io::Result<[u8; 32]> {
@@ -864,7 +888,7 @@ impl VatTab {
             let (banner, color) = match &self.processed {
                 None => ("아직 처리한 결과가 없습니다.", style::MUTED),
                 Some(_) if !self.is_current() => ("재처리 필요", style::ERROR),
-                Some(p) if p.incomplete_range().is_some() => ("조회기간 불일치 · 저장 불가", style::ERROR),
+                Some(p) if p.range_error().is_some() => ("조회기간 불일치 · 저장 불가", style::ERROR),
                 Some(p) if p.pending_message().is_some() && !p.result.validation_passed => {
                     ("검산 실패 · 수동 원장 확인 필요", style::ERROR)
                 }
@@ -1022,7 +1046,7 @@ impl VatTab {
                 }
                 right_col.add_space(10.0);
                 right_col.label(RichText::new("검산").strong());
-                if let Some(message) = p.incomplete_range() {
+                if let Some(message) = p.range_error() {
                     right_col.label(RichText::new(format!("[저장 불가] {message}")).small().color(style::ERROR));
                 }
                 if let Some(message) = p.pending_message() {
@@ -1304,6 +1328,39 @@ mod tests {
             assert!(p.confirm_manual_checks(|_| panic!("금액 0이지만 매월 거래가 있음")).unwrap());
             p.export_to(&dest).unwrap();
         }
+    }
+
+    #[test]
+    fn a_row_outside_the_heading_range_blocks_the_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("입력.xlsx");
+        let dest = dir.path().join("출력.xlsx");
+        let settings = CompanySettings::basic("가상", "기본").unwrap();
+        let heading = "조회기간: 2026.04.01 ~ 2026.06.30";
+        let load = |heading: &str, extra: &[&str], kind| {
+            let dates = [&["2026-04-01", "2026-05-03", "2026-06-30"], extra].concat();
+            synthetic_ledger(&input, heading, &dates);
+            Processed::load(input.clone(), settings.clone(), kind).unwrap()
+        };
+        for date in ["2026-03-31", "2026-07-01", "2025-05-03", "2027-05-03"] {
+            let mut p = load(heading, &[date], InputKind::Manual);
+            let quarter = p.result.periods.iter().find(|q| q.label() == "2026년 1기 확정").copied().unwrap();
+            p.select_period(quarter).unwrap();
+            let err = p.export_to(&dest).unwrap_err();
+            assert!(err.contains("밖의 거래가 1건") && err.contains(&format!("6행 {date}")), "{err}");
+            assert!(p.confirm_manual_checks(|_| panic!("기간 밖 거래를 확인으로 우회")).is_err());
+            assert!(!dest.exists());
+        }
+        let many = load(heading, &["2026-07-01", "2026-07-02", "2026-07-03", "2026-07-04"], InputKind::Manual);
+        let err = many.range_error().unwrap();
+        assert!(err.contains("4건") && err.contains('…') && !err.contains("2026-07-04"), "{err}");
+        // 조회기간 안이면 다른 과세기간의 거래가 있어도 저장된다.
+        let mut year = load("조회기간: 2026.01.01 ~ 2026.12.31", &["2026-07-01", "2026-12-31"], InputKind::Manual);
+        let quarter = year.result.periods.iter().find(|q| q.label() == "2026년 1기 확정").copied().unwrap();
+        year.select_period(quarter).unwrap();
+        assert!(year.confirm_manual_checks(|_| true).unwrap());
+        year.export_to(&dest).unwrap();
+        assert!(load(heading, &["2026-07-01"], InputKind::Direct).range_error().is_none());
     }
 
     #[test]

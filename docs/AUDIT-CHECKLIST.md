@@ -98,7 +98,7 @@
 | 부가세-C4-01 | 수동 조회기간이 과세기간보다 짧음, 서로 다른 기간 둘, 시작이 끝보다 늦음 | 막힘. 같은 기간 반복은 통과 | 같음 | 창 | `manual_period_compares_full_days_and_only_the_transaction_sheet_heading` |
 | 부가세-C4-02 | 기간 이름표는 있으나 날짜를 못 읽음, 머리말 없음 | 사용자 확인(출처·기간마다 한 번, 검산 시트에 기록) | 같음 | 창·파일 | `unreadable_manual_heading_requires_one_confirmation_for_the_same_source_and_period`, `manual_ledger_without_a_period_heading_asks_once_before_saving` |
 | 부가세-C4-03 | 과세기간 안 무거래 달 | 수동은 사용자 확인, 직접 받기는 정보 줄 | 같음 | 창·파일 | `manual_missing_month_does_not_export_without_consent`, `each_filing_period_flags_a_month_with_no_purchase_or_sale_without_failing_amount_checks` |
-| 부가세-C4-04 | 수동 원장의 거래일이 머리말 조회기간 밖(다음 분기, 다른 연도) | 과세기간 밖 거래로 보고 뺀 뒤 저장됨. 검산 시트에 `기간 밖 제외 건수` 정보 줄(건수·달)만 남음. 직접 받기는 확장이 막음 | 막힘(C4) | 파일 | 시험 없음(2026-12-23 재현) |
+| 부가세-C4-04 | 수동 원장의 거래일이 머리말 조회기간 밖(앞뒤 하루, 다른 연도) | 막힘(건수·행·날짜 안내, 확인으로 넘길 수 없음). 조회기간 안이면 다른 과세기간 거래가 있어도 통과. 직접 받기는 확장이 막음 | 같음 | 창 | `a_row_outside_the_heading_range_blocks_the_export` |
 | 부가세-C5-01 | 연도를 넘는 기수 | 기간마다 원본과 같은 검산 결과(통과·실패가 섞임) | 같음 | 파일 | 사례 `연도넘김-전자없음`, ext `9월말 법인은 기수 시작 연도` |
 | 부가세-C6-01 | 응답 금액 키 없음·null, 공급가액+세액≠합계 | 막힘, 파일 안 넘김 | 같음 | 로그 | ext `부가세: 공급가액·세액·합계 누락` |
 | 부가세-C6-02 | 수동 필수 열 없음, 금액·날짜 오류 | 막힘 | 같음 | 창 | 사례 `오류-열없음`·`오류-금액`·`오류-날짜없음`·`오류-날짜형식` |
@@ -252,5 +252,4 @@
 
 ## 고칠 것 (현재 ≠ 목표)
 
-- 부가세-C4-04
 - 목표 미정: 부가세-C6-04, 원장-C5-03, 카드-C7-03, 제로-C10-02
