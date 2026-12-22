@@ -43,6 +43,7 @@ struct App {
     running: bool,
     merging: bool,
     message: String,
+    trouble: bool,
     next_tick: Instant,
 }
 
@@ -107,6 +108,7 @@ fn start() -> Result<()> {
         running: false,
         merging: false,
         message: String::new(),
+        trouble: false,
         next_tick: Instant::now(),
     };
     event_loop.run(move |event, event_loop, flow| {
@@ -125,7 +127,7 @@ fn start() -> Result<()> {
                 {
                     app.running = false;
                     app.close_portal();
-                    app.message = "제로페이 창을 닫았습니다.".into();
+                    app.say("제로페이 창을 닫았습니다.");
                     app.render();
                 }
                 Ok(())
@@ -138,7 +140,7 @@ fn start() -> Result<()> {
             _ => Ok(()),
         };
         if let Err(error) = result {
-            app.message = format!("{error:#}");
+            app.warn(format!("{error:#}"));
             app.running = false;
             app.close_portal();
             app.render();
@@ -149,6 +151,16 @@ fn start() -> Result<()> {
 impl App {
     fn busy(&self) -> bool {
         self.running || self.merging || self.portal.is_some()
+    }
+
+    fn say(&mut self, text: impl Into<String>) {
+        self.message = text.into();
+        self.trouble = false;
+    }
+
+    fn warn(&mut self, text: impl Into<String>) {
+        self.message = text.into();
+        self.trouble = true;
     }
 
     fn portal_index(&self) -> Option<usize> {
@@ -179,6 +191,7 @@ impl App {
             can_start: !self.busy() && job.as_ref().is_none_or(|j| j.output.is_some()),
             job: job.clone(),
             message: self.message.clone(),
+            trouble: self.trouble,
             active: self.portal_index(),
             running: self.running,
             busy: self.busy(),
@@ -251,7 +264,7 @@ impl App {
                 let mut state = self.state.clone();
                 state.job.as_mut().unwrap().output = Some(path);
                 self.save(state)?;
-                self.message = "결제내역을 엑셀 한 파일로 저장했습니다.".into();
+                self.say("결제내역을 엑셀 한 파일로 저장했습니다.");
                 self.render();
                 Ok(())
             }
@@ -293,18 +306,18 @@ impl App {
                 state.job = Some(Job::new(period, self.folder.clone(), &selected)?);
                 self.save(state)?;
                 self.running = true;
-                self.message.clear();
+                self.say("");
                 self.advance(event_loop)?;
             }
             Action::Pause => {
                 self.running = false;
                 self.close_portal();
-                self.message = "일시정지했습니다. 완료된 구간은 저장되어 있습니다.".into();
+                self.say("일시정지했습니다. 완료된 구간은 저장되어 있습니다.");
             }
             Action::Resume => {
                 ensure!(!self.busy(), "진행 중인 작업이 있습니다.");
                 self.running = true;
-                self.message.clear();
+                self.say("");
                 self.advance(event_loop)?;
             }
             Action::Retry => {
@@ -321,7 +334,7 @@ impl App {
                 ensure!(retried, "다시 받을 조회 구간이 없습니다.");
                 self.save(state)?;
                 self.running = true;
-                self.message.clear();
+                self.say("");
                 self.advance(event_loop)?;
             }
             Action::Manual { index } => {
@@ -344,10 +357,10 @@ impl App {
                     Some(hint.clone()),
                 )?;
                 self.portal = Some(portal);
-                self.message = format!(
+                self.say(format!(
                     "제로페이 창에서 {}의 {hint} 기간을 조회하고 결제내역 다운로드를 누르세요.",
                     shop_name(&self.state, index)
-                );
+                ));
             }
         }
         self.render();
@@ -363,7 +376,7 @@ impl App {
             Mode::Register { shop: shop.clone() },
             None,
         )?);
-        self.message = format!("제로페이 창에서 {} 계정으로 로그인해 주세요.", shop.name);
+        self.say(format!("제로페이 창에서 {} 계정으로 로그인해 주세요.", shop.name));
         Ok(())
     }
 
@@ -412,7 +425,7 @@ impl App {
                 let _ = proxy.send_event(Event::Merged(job.id, report::merge(&job)));
             });
         } else {
-            self.message = "자동 처리를 마쳤습니다. 남은 구간의 상태를 확인해 주세요.".into();
+            self.warn("자동 처리를 마쳤습니다. 남은 구간의 상태를 확인해 주세요.");
         }
         Ok(())
     }
@@ -527,7 +540,7 @@ impl App {
                 Err(error) => {
                     if matches!(portal.mode, Mode::Register { .. }) {
                         self.close_portal();
-                        self.message = error.to_string();
+                        self.warn(error.to_string());
                         self.render();
                         return Ok(());
                     }
@@ -570,7 +583,7 @@ impl App {
             }
             if register {
                 self.close_portal();
-                self.message = "확인한 포털 사업장·매장 연결을 저장했습니다.".into();
+                self.say("확인한 포털 사업장·매장 연결을 저장했습니다.");
                 self.show();
             }
             self.render();
@@ -711,11 +724,11 @@ impl App {
         }
         if manual {
             self.show();
-            self.message = if done {
-                "조회 파일을 확인했습니다.".into()
+            if done {
+                self.say("조회 파일을 확인했습니다.");
             } else {
-                "조회 구간을 저장하지 못했습니다. 진행 상태를 확인해 주세요.".into()
-            };
+                self.warn("조회 구간을 저장하지 못했습니다. 진행 상태를 확인해 주세요.");
+            }
             self.running = done;
         }
         self.downloading = None;

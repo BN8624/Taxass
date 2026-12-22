@@ -68,6 +68,8 @@ pub struct Model {
     pub can_start: bool,
     pub job: Option<state::Job>,
     pub message: String,
+    /// 안내가 아니라 문제를 알리는 message다.
+    pub trouble: bool,
     /// 지금 제로페이 창이 처리하는 조회 구간
     pub active: Option<usize>,
     pub running: bool,
@@ -117,6 +119,7 @@ mod tests {
             can_start: false,
             job: Some(job),
             message: String::new(),
+            trouble: true,
             active: Some(1),
             running: true,
             busy: true,
@@ -124,6 +127,7 @@ mod tests {
         };
         let line = serde_json::to_string(&Update::Model(Box::new(model))).unwrap();
         let Update::Model(back) = serde_json::from_str(&line).unwrap() else { panic!("model") };
+        assert!(back.trouble);
         let job = back.job.unwrap();
         assert_eq!(job.segments.len(), 2);
         assert!(matches!(job.segments[1].status, state::Status::Queued));

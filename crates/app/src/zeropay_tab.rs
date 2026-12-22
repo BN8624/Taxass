@@ -240,10 +240,7 @@ impl ZeropayTab {
         };
 
         let mut actions = Vec::new();
-        if !model.message.is_empty() {
-            notice(ui, &model.message, false);
-            ui.add_space(8.0);
-        }
+        message_ui(ui, &model);
         egui::ScrollArea::vertical().id_salt("zeropay_scroll").auto_shrink([false, false]).show(ui, |ui| {
             ui.columns(2, |cols| {
                 section(&mut cols[0], "업체", |ui| self.shops_ui(ui, &model, &mut actions));
@@ -557,6 +554,13 @@ fn month_picker(ui: &mut egui::Ui, id: &str, m: &mut Ym, years: &[i32]) -> bool 
     *m != before
 }
 
+fn message_ui(ui: &mut egui::Ui, model: &Model) {
+    if !model.message.is_empty() {
+        notice(ui, &model.message, model.trouble);
+        ui.add_space(8.0);
+    }
+}
+
 /// 알림 줄(원본의 message 칸). 오류면 붉은 바탕.
 fn notice(ui: &mut egui::Ui, text: &str, error: bool) {
     let (fill, line, color) = if error {
@@ -578,6 +582,38 @@ fn notice(ui: &mut egui::Ui, text: &str, error: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [APP-D04]
+    #[test]
+    fn a_problem_from_the_worker_is_red_and_guidance_is_not() {
+        for (trouble, red) in [(true, true), (false, false)] {
+            let model = Model {
+                shops: vec![],
+                from: "2026-01".into(),
+                to: "2026-01".into(),
+                folder: "out".into(),
+                can_start: true,
+                job: None,
+                message: "가상 안내".into(),
+                trouble,
+                active: None,
+                running: false,
+                busy: false,
+                merging: false,
+            };
+            let ctx = egui::Context::default();
+            style::install(&ctx);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| message_ui(ui, &model));
+            out.textures_delta.clear();
+            let color = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == "가상 안내" => {
+                    Some(t.galley.job.sections[0].format.color)
+                }
+                _ => None,
+            });
+            assert_eq!(color.unwrap() == style::ERROR, red);
+        }
+    }
 
     #[test]
     fn presets_follow_the_dashboard() {
