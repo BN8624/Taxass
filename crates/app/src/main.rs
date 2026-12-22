@@ -15,6 +15,7 @@ mod payroll_tab;
 mod shell;
 mod startup;
 mod style;
+mod update;
 mod vat_review;
 mod vat_tab;
 mod widgets;
@@ -34,6 +35,7 @@ struct Taxass {
     ledger: ledger_tab::LedgerTab,
     card: card_tab::CardTab,
     zeropay: zeropay_tab::ZeropayTab,
+    update: update::Updater,
     /// 제로페이 받기 중에 창을 닫으려 하면 묻는다.
     confirm_close: bool,
     close_anyway: bool,
@@ -42,7 +44,7 @@ struct Taxass {
 }
 
 impl Taxass {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, files: Vec<std::path::PathBuf>) -> Self {
         startup::mark_started();
         style::install(&cc.egui_ctx);
         let mut app = Self {
@@ -53,13 +55,13 @@ impl Taxass {
             ledger: ledger_tab::LedgerTab::default(),
             card: card_tab::CardTab::default(),
             zeropay: zeropay_tab::ZeropayTab::default(),
+            update: update::Updater::default(),
             confirm_close: false,
             close_anyway: false,
             placed: false,
         };
         // 실행 파일에 엑셀을 끌어 놓거나 "연결 프로그램"으로 열면 그 파일을 바로 연다.
-        let args: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
-        app.open_files(args);
+        app.open_files(files);
         app
     }
 
@@ -75,6 +77,28 @@ impl Taxass {
                 self.payroll.import(files, None);
                 self.screen = Screen::Tool(Tool::Payroll);
             }
+        }
+    }
+
+    /// 끊으면 안 되는 작업(받기·계산·저장). 끝날 때까지 업데이트를 시작하지 못한다.
+    fn is_working(&self) -> bool {
+        self.payroll.is_busy()
+            || self.vat.is_busy()
+            || self.cpc.is_busy()
+            || self.ledger.is_busy()
+            || self.card.is_busy()
+            || self.zeropay.is_working()
+    }
+
+    fn update_ui(&mut self, ui: &mut egui::Ui) {
+        // 파일을 바꾸는 도중에 창이 닫히면 실행 파일이 없는 채로 남을 수 있다.
+        if self.update.installing() && ui.ctx().input(|i| i.viewport().close_requested()) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        let working = self.is_working();
+        if self.update.ui(ui, working) {
+            // 새 버전은 이 프로세스가 끝나기를 기다리고 있다.
+            std::process::exit(0);
         }
     }
 
@@ -149,6 +173,7 @@ impl eframe::App for Taxass {
         }
         self.zeropay.poll(ui.ctx());
         self.confirm_close_ui(ui.ctx());
+        self.update_ui(ui);
         let version = format!("버전 {VERSION}");
         let tool = match self.screen {
             Screen::Home => {
@@ -211,6 +236,7 @@ fn main() {
         return;
     }
     startup::install_panic_hook();
+    let files = update::begin(std::env::args_os().skip(1).collect()).into_iter().map(Into::into).collect();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(format!("Taxass {VERSION}"))
@@ -220,7 +246,7 @@ fn main() {
         renderer: startup::renderer(),
         ..Default::default()
     };
-    if let Err(e) = eframe::run_native("Taxass", options, Box::new(|cc| Ok(Box::new(Taxass::new(cc))))) {
+    if let Err(e) = eframe::run_native("Taxass", options, Box::new(|cc| Ok(Box::new(Taxass::new(cc, files))))) {
         startup::handle_failure(&e.to_string());
     }
 }

@@ -246,6 +246,10 @@ fn month_list(months: &[u32]) -> String {
 }
 
 impl PayrollTab {
+    pub fn is_busy(&self) -> bool {
+        self.fetch.since.is_some()
+    }
+
     fn init_db(&mut self) -> Result<(), String> {
         if self.db.is_some() {
             return Ok(());

@@ -103,6 +103,10 @@ fn previous_month() -> Month {
 }
 
 impl CardTab {
+    pub fn is_busy(&self) -> bool {
+        self.busy == Some(Busy::Fetching)
+    }
+
     /// 처음 열 때 한 번: 확장 프로그램 통로를 열고, 크롬·엣지에 연결 도우미를 등록하고, 로그인 확인을 예약한다.
     fn prepare(&mut self) {
         if self.ready.is_some() {

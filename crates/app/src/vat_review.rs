@@ -89,6 +89,10 @@ fn display(x: &Result<i64, String>) -> String {
     }
 }
 impl Dialog {
+    pub fn is_busy(&self) -> bool {
+        matches!(self.state, State::Loading(_))
+    }
+
     pub fn start(&mut self) {
         *self = Self { open: true, ..Self::default() }
     }

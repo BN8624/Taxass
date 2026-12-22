@@ -10,6 +10,15 @@ fn main() {
     });
     let short = sha.map(|s| s.chars().take(7).collect::<String>()).unwrap_or_else(|| "dev".into());
     println!("cargo:rustc-env=TAXASS_BUILD={short}");
+    // 업데이트가 앞뒤 버전을 가리는 커밋 시각. 모르면 0이고 그 빌드는 업데이트를 권하지 않는다.
+    let time = std::process::Command::new("git")
+        .args(["show", "-s", "--format=%ct", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    println!("cargo:rustc-env=TAXASS_TIME={time}");
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
     println!("cargo:rerun-if-changed=../../.git/HEAD");
     println!("cargo:rerun-if-changed=../../.git/refs/heads");

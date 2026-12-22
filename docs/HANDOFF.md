@@ -73,6 +73,7 @@ cargo build --release -p taxass              # target/release/Taxass.exe (켜져
 ### 4.0 공통 — `crates/app`
 - `[APP-D01]` 화면 틀: 홈은 `업무 바로가기` 3열 카드. 도구 화면은 왼쪽 흰 메뉴(원천세 / 부가세 / 장부 검토)와 부가세 묶음 위쪽 탭. 색은 `style.rs` 한 곳. 업체 선택은 도구마다 따로 기억한다.
 - 설정은 `%APPDATA%\Taxass`. 못 읽으면 덮어쓰지 않고 오류를 보인다. 결과를 원천 파일 위에 저장하지 못하게 막는다.
+- `[APP-D02]` 업데이트(`update.rs`, 2026-12-22 사용자 요청): 켤 때와 6시간마다 최신 릴리스의 `update.json`을 읽어 커밋 시각이 더 늦으면 띠를 보인다. 사용자가 눌러야 받고, 크기·SHA-256이 맞으면 exe를 바꾸고 다시 켠다. 받기·저장 중에는 시작하지 않는다. 배포는 사용자가 "배포해"라고 할 때만 CI를 `workflow_dispatch`로 실행하며 새 태그(`v0.1.1`처럼 하이픈 없이)를 적는다. 하이픈이 붙은 시험판은 앱이 권하지 않는다. 잘못된 버전은 되돌린 새 커밋을 배포해 고친다(예전 커밋은 권하지 않는다).
 - 확장 'Taxass 도우미' 하나가 급여·부가세·원장·카드매출을 맡는다(`crates/payroll/extension`, ID `pknl…` 고정). 앱이 exe에 담은 파일을 `%LOCALAPPDATA%\Taxass\payroll_extension`에 푼다. 연결 도우미는 `com.taxass.payroll`·`com.card_sales.bridge` 두 개이고, 확장 인사말의 `part`로 파이프를 고른다.
 
 ### 4.1 급여·소득 집계 — `crates/payroll`, `payroll_tab.rs`

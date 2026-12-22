@@ -24,4 +24,8 @@ flags=()
 case "$TAG" in *-*) flags+=(--prerelease) ;; esac
 notes="Windows 10 이상에서 Taxass.exe를 받아 실행하세요. 설치는 필요 없습니다.
 서명하지 않은 실행 파일이라 처음 실행할 때 SmartScreen 경고가 나오면 '추가 정보' → '실행'을 누르세요."
-gh release create "$TAG" target/release/Taxass.exe --verify-tag --title "Taxass $TAG" --notes "$notes" "${flags[@]}"
+# 앱의 업데이트(crates/app/src/update.rs)가 읽는다. time은 build.rs의 TAXASS_TIME과 같은 커밋 시각이다.
+exe=target/release/Taxass.exe
+printf '{"tag":"%s","time":%s,"size":%s,"sha256":"%s"}\n' "$TAG" "$(git show -s --format=%ct HEAD)" \
+  "$(wc -c <"$exe" | tr -d ' ')" "$(sha256sum <"$exe" | cut -d' ' -f1)" >target/release/update.json
+gh release create "$TAG" "$exe" target/release/update.json --verify-tag --title "Taxass $TAG" --notes "$notes" "${flags[@]}"

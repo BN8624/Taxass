@@ -417,6 +417,10 @@ fn same_settings(a: &CompanySettings, b: &CompanySettings) -> bool {
 }
 
 impl VatTab {
+    pub fn is_busy(&self) -> bool {
+        self.fetch.since.is_some() || self.review.is_busy()
+    }
+
     fn refresh_companies(&mut self) {
         if let Err(e) = self.reload_companies() {
             alert("업체 설정", &e, rfd::MessageLevel::Error);

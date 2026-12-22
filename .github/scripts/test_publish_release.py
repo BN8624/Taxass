@@ -1,4 +1,6 @@
 # 원격 서비스 대신 임시 Git 저장소에서 태그와 배포 실행 파일의 커밋이 일치하는지 검사한다.
+import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -29,6 +31,8 @@ class ReleaseTest(unittest.TestCase):
         self.git("commit", "-qm", "built", "--allow-empty")
         self.built = self.git("rev-parse", "HEAD")
         self.git("clone", "-q", "--no-tags", str(self.source), str(self.checkout))
+        (self.checkout / "target/release").mkdir(parents=True)
+        (self.checkout / "target/release/Taxass.exe").write_bytes(b"built exe")
         self.mock_bin = self.base / "bin"
         self.mock_bin.mkdir()
         gh = self.mock_bin / "gh"
@@ -81,6 +85,11 @@ fi
         calls = self.calls.read_text().splitlines()
         self.assertTrue(calls[0].startswith("api "))
         self.assertIn("release create", calls[1])
+        self.assertIn("target/release/Taxass.exe target/release/update.json", calls[1])
+        self.assertEqual(json.loads((self.checkout / "target/release/update.json").read_text()), {
+            "tag": "v9-beta", "time": int(self.git("show", "-s", "--format=%ct", self.built)),
+            "size": 9, "sha256": hashlib.sha256(b"built exe").hexdigest(),
+        })
 
     def test_deleted_push_tag_is_not_recreated(self):
         self.assertNotEqual(self.publish(event="push").returncode, 0)
