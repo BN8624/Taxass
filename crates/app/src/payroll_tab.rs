@@ -2,13 +2,14 @@
 //! 업무용 DB와 확장 프로그램 사이의 작업 단위는 (업체 코드, 연도, 버전, 기간)이다.
 use crate::employer_names::EmployerNames;
 use crate::payroll_link::{self, Event, Screen, Want, Wehago};
+use crate::receiving::Wait;
 use crate::{paths, style, widgets};
 use eframe::egui::{self, Color32, RichText};
 use payroll::filing::{Batch, Book, Change, Entry, Office, Period, Status, Store, Version};
 use payroll::output::{Preview, Sheets, save_review};
 use payroll::{Ledger, MONTHLY, Sheet, TYPES};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 mod receive;
 
@@ -47,8 +48,7 @@ enum View {
 
 #[derive(Default)]
 struct Fetch {
-    since: Option<Instant>,
-    started: bool,
+    wait: Option<Wait>,
     status: String,
     log: Vec<(String, bool)>,
     kinds: Vec<&'static str>,
@@ -266,7 +266,7 @@ fn month_list(months: &[u32]) -> String {
 
 impl PayrollTab {
     pub fn is_busy(&self) -> bool {
-        self.fetch.since.is_some()
+        self.fetch.wait.is_some()
     }
 
     fn init_db(&mut self) -> Result<(), String> {
@@ -427,7 +427,7 @@ impl PayrollTab {
     /// 화면 제목과 같은 줄 오른쪽에 둔다.
     /// 고른 기간의 자료가 다 들어와 다음에 할 일이 결과 저장인지. 이때 파란 단추를 저장으로 옮긴다. [PAY-D17]
     fn ready(&self) -> bool {
-        self.fetch.since.is_none()
+        self.fetch.wait.is_none()
             && self.queued.sheets.is_empty()
             && self.book.as_ref().is_some_and(|b| {
                 b.missing(self.period).is_ok_and(|m| m.is_empty())
@@ -442,7 +442,7 @@ impl PayrollTab {
     }
 
     pub fn result_buttons(&mut self, ui: &mut egui::Ui) {
-        let on = self.book.is_some() && self.fetch.since.is_none();
+        let on = self.book.is_some() && self.fetch.wait.is_none();
         let save = if self.ready() {
             widgets::main_button("결과 엑셀 저장")
         } else {
@@ -503,7 +503,7 @@ impl PayrollTab {
         }
         self.wehago();
         self.poll_fetch();
-        let busy = self.fetch.since.is_some();
+        let busy = self.fetch.wait.is_some();
         ui.ctx().request_repaint_after(Duration::from_millis(if busy { 300 } else { 1000 }));
         let drop: Vec<_> = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !drop.is_empty() {
@@ -1019,7 +1019,7 @@ impl PayrollTab {
             }
             self.diagnose.ui(ui, crate::diagnose::Target::Payroll);
         });
-        widgets::record_lines(ui, "payroll-fetch-log", &self.fetch.log, self.fetch.since.is_some());
+        widgets::record_lines(ui, "payroll-fetch-log", &self.fetch.log, self.fetch.wait.is_some());
         if !self.show_extension {
             return;
         }

@@ -54,7 +54,7 @@ fn receive_states(
     let b = t.selected().unwrap();
     let months = if kinds.contains(&"monthly") { b.months(t.period).unwrap() } else { vec![] };
     t.fetch = Fetch {
-        since: Some(Instant::now()),
+        wait: Some(Wait::page()),
         kinds: kinds.to_vec(),
         target: Some((b.version(), t.period)),
         months,
@@ -280,7 +280,7 @@ fn duplicate_company_name_requires_choosing_the_code() {
     let mut t = tab();
     t.open_book(employee("002"), 2024).unwrap();
     t.book = None;
-    t.fetch = Fetch { since: Some(Instant::now()), kinds: vec!["daily"], ..Default::default() };
+    t.fetch = Fetch { wait: Some(Wait::page()), kinds: vec!["daily"], ..Default::default() };
     poll(&mut t, vec![Event::Site { company: "가상상사".into(), year: 2024, tab_id: 7 }]);
     assert!(t.book.is_none());
     assert!(t.fetch.target.is_none());
@@ -291,21 +291,21 @@ fn unknown_wehago_company_gets_the_next_code_and_the_chosen_cycle() {
     let mut t = tab();
     t.book = None;
     t.semiannual = false;
-    t.fetch = Fetch { since: Some(Instant::now()), kinds: vec!["daily"], ..Default::default() };
+    t.fetch = Fetch { wait: Some(Wait::page()), kinds: vec!["daily"], ..Default::default() };
     ANSWER.with(|a| a.set(false));
     poll(&mut t, vec![Event::Site { company: "주식회사 가상업체을".into(), year: 2024, tab_id: 7 }]);
     ANSWER.with(|a| a.set(true));
     assert!(t.book.is_none());
     assert_eq!(t.db.as_ref().unwrap().offices().unwrap().len(), 1);
 
-    t.fetch = Fetch { since: Some(Instant::now()), kinds: vec!["daily"], ..Default::default() };
+    t.fetch = Fetch { wait: Some(Wait::page()), kinds: vec!["daily"], ..Default::default() };
     poll(&mut t, vec![Event::Site { company: "주식회사 가상업체을".into(), year: 2024, tab_id: 7 }]);
     let b = t.selected().unwrap();
     assert_eq!(b.office(), &Office { code: "2".into(), name: "주식회사 가상업체을".into() });
     assert!(!b.ledger().semiannual);
 
     t.book = None;
-    t.fetch = Fetch { since: Some(Instant::now()), kinds: vec!["daily"], ..Default::default() };
+    t.fetch = Fetch { wait: Some(Wait::page()), kinds: vec!["daily"], ..Default::default() };
     poll(&mut t, vec![Event::Site { company: "주식회사 가상업체을".into(), year: 2025, tab_id: 7 }]);
     assert_eq!(t.selected().unwrap().office().code, "2");
     assert_eq!(t.selected().unwrap().ledger().year, 2025);
@@ -341,7 +341,7 @@ fn new_site_does_not_inherit_last_company_state() {
     let office = Office { code: "002".into(), name: "두번째".into() };
     t.open_book(office.clone(), 2024).unwrap();
     t.open_book(employee("001"), 2024).unwrap();
-    t.fetch = Fetch { since: Some(Instant::now()), kinds: vec!["daily"], ..Default::default() };
+    t.fetch = Fetch { wait: Some(Wait::page()), kinds: vec!["daily"], ..Default::default() };
     assert_eq!(t.prepare_site("두번째".into(), 2024).unwrap(), (office.clone(), false));
     assert_eq!(t.selected().unwrap().office(), &office);
     assert!(t.fetch.target.is_none());
@@ -350,7 +350,7 @@ fn new_site_does_not_inherit_last_company_state() {
 fn late_result_is_ignored_after_book_change() {
     let mut t = tab();
     t.fetch = Fetch {
-        since: Some(Instant::now()),
+        wait: Some(Wait::page()),
         kinds: vec!["daily"],
         target: Some((t.selected().unwrap().version(), Period::All)),
         ..Default::default()
@@ -491,7 +491,7 @@ fn stopping_a_fetch_cancels_it_and_ignores_files_that_arrive_late() {
     };
     let run = msgs(&mut sent).into_iter().find(|m| m["type"] == "runScoped").expect("runScoped");
     t.stop_fetch();
-    assert!(t.fetch.since.is_none());
+    assert!(t.fetch.wait.is_none());
     assert_eq!(msgs(&mut sent), [serde_json::json!({"type":"cancel", "id":run["id"], "reason":"user"})]);
     assert!(t.fetch.log.last().unwrap().0.contains("멈췄습니다"));
     link.push_for_test(done(vec![sal(1)], &[], &[("monthly", "got")]));
@@ -541,7 +541,7 @@ fn months_that_have_not_ended_stay_unfilled_and_do_not_make_everyone_a_leaver() 
     assert_eq!(stays, 0, "오지 않은 달을 근거로 6월 퇴사를 추정하지 않는다");
     let before = t.selected().unwrap().version();
     t.fetch = Fetch {
-        since: Some(Instant::now()),
+        wait: Some(Wait::page()),
         kinds: vec!["monthly"],
         target: Some((before.clone(), t.period)),
         months: vec![7, 8, 9, 10, 11, 12],
@@ -605,7 +605,7 @@ fn the_month_table_follows_the_receiving_steps() {
     let mut t = tab();
     let b = t.selected().unwrap();
     t.fetch = Fetch {
-        since: Some(Instant::now()),
+        wait: Some(Wait::page()),
         kinds: vec!["monthly", "exits", "daily"],
         target: Some((b.version(), t.period)),
         months: (1..=12).collect(),

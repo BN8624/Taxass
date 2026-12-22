@@ -468,7 +468,7 @@ fn same_settings(a: &CompanySettings, b: &CompanySettings) -> bool {
 
 impl VatTab {
     pub fn is_busy(&self) -> bool {
-        self.fetch.since.is_some() || self.review.is_busy()
+        self.fetch.wait.is_some() || self.review.is_busy()
     }
 
     fn refresh_companies(&mut self) {
@@ -746,7 +746,7 @@ impl VatTab {
         {
             self.choose_file(first);
         }
-        if self.fetch.since.is_none() {
+        if self.fetch.wait.is_none() {
             self.form_ui(&ctx);
         }
         self.review.show(&ctx);
@@ -776,7 +776,7 @@ impl VatTab {
             egui::Grid::new("vat-input").num_columns(3).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label("업체");
                 let mut picked = self.company.clone();
-                let can_choose = self.fetch.since.is_none();
+                let can_choose = self.fetch.wait.is_none();
                 ui.add_enabled_ui(can_choose, |ui| {
                     egui::ComboBox::from_id_salt("vat-company")
                         .width(320.0)
@@ -847,7 +847,7 @@ impl VatTab {
             }
             let name = "위하고에서 받기";
             let receive = if ready { egui::Button::new(name) } else { crate::widgets::main_button(name) };
-            if self.fetch.since.is_some() {
+            if self.fetch.wait.is_some() {
                 if ui.button("멈추기").clicked() {
                     self.stop_fetch();
                 }
@@ -869,7 +869,7 @@ impl VatTab {
             {
                 self.choose_file(p);
             }
-            if !ready && self.fetch.since.is_none() {
+            if !ready && self.fetch.wait.is_none() {
                 ui.label(RichText::new("파일이 들어오면 ‘처리 시작’이 나옵니다").small().color(style::MUTED));
             }
         });

@@ -1,15 +1,16 @@
 use super::{Direct, LedgerTab, primary, won};
 use crate::payroll_link::{self, Event, LedgerSite, Open, Screen, Trial, Want};
+use crate::receiving::Wait;
 use crate::{style, widgets};
 use chrono::{Datelike, Months, NaiveDate};
 use eframe::egui;
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub(super) enum Fetch {
-    Loading(Instant),
+    Loading(Wait),
     Choose { site: LedgerSite, codes: BTreeSet<String>, cutoff: Option<NaiveDate> },
-    Receiving { since: Instant, status: String, request: ledger::DirectReview, accounts: usize },
+    Receiving { wait: Wait, status: String, request: ledger::DirectReview, accounts: usize },
 }
 
 const UNSURE_TRIAL: &str =
@@ -77,19 +78,19 @@ impl LedgerTab {
         }
         let gisu = self.gisu.trim().parse().map_err(|_| "위하고 기수를 숫자로 입력하세요.")?;
         w.link.probe_ledger(self.company.trim(), gisu, self.company_code.trim())?;
-        self.fetch = Some(Fetch::Loading(Instant::now()));
+        self.fetch = Some(Fetch::Loading(Wait::ledger()));
         Ok(())
     }
 
     pub(super) fn poll_fetch(&mut self, ctx: &egui::Context) {
-        let (since, limit) = match &self.fetch {
-            Some(Fetch::Loading(since)) => (*since, 75),
-            Some(Fetch::Receiving { since, .. }) => (*since, 160),
+        let Some(w) = &self.wehago else { return };
+        let events = match &mut self.fetch {
+            Some(Fetch::Loading(wait)) => wait.poll(&w.link, &mut String::new(), &mut vec![]),
+            Some(Fetch::Receiving { wait, status, .. }) => wait.poll(&w.link, status, &mut vec![]),
             _ => return,
         };
         ctx.request_repaint_after(Duration::from_millis(200));
-        let Some(w) = &self.wehago else { return };
-        for event in w.link.take_events() {
+        for event in events {
             match event {
                 Event::LedgerAccounts(site)
                     if matches!(self.fetch, Some(Fetch::Loading(_))) && self.matches_site(&site) =>
@@ -98,7 +99,7 @@ impl LedgerTab {
                     self.fetch = Some(Fetch::Choose { site, codes, cutoff: None });
                     return;
                 }
-                Event::Refused(e) | Event::Failed(e) => {
+                Event::Failed(e) => {
                     self.error = e;
                     self.fetch = None;
                     return;
@@ -122,23 +123,13 @@ impl LedgerTab {
                     }
                     return;
                 }
-                Event::Status(text) => {
-                    if let Some(Fetch::Receiving { status, .. }) = &mut self.fetch {
-                        *status = text;
-                    }
-                }
-                Event::Started | Event::Log { .. } | Event::Progress { .. } => {}
+                Event::Progress { .. } => {}
                 _ => {
                     self.fetch = None;
                     self.error = "선택한 업체·기수와 위하고 응답이 다릅니다.".into();
                     return;
                 }
             }
-        }
-        if since.elapsed() > Duration::from_secs(limit) {
-            w.link.cancel();
-            self.fetch = None;
-            self.error = "위하고 응답 시간이 지났습니다. 업체 메인화면에서 다시 시도하세요.".into();
         }
     }
 
@@ -332,7 +323,7 @@ impl LedgerTab {
                         cutoff: *cutoff,
                     };
                     self.fetch = Some(Fetch::Receiving {
-                        since: Instant::now(),
+                        wait: Wait::ledger(),
                         status: "위하고 응답 대기 중".into(),
                         request,
                         accounts: codes.len(),

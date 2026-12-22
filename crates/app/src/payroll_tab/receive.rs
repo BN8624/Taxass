@@ -112,7 +112,7 @@ fn read(paths: &[PathBuf], expected: Option<&str>) -> Result<Queued, String> {
 
 impl PayrollTab {
     pub fn import(&mut self, paths: Vec<PathBuf>, expected: Option<&str>) {
-        if self.fetch.since.is_some() {
+        if self.fetch.wait.is_some() {
             self.error = "위하고 받기가 끝난 뒤 파일을 넣으세요.".into();
             return;
         }
@@ -307,7 +307,7 @@ impl PayrollTab {
 
     pub(super) fn start_fetch(&mut self) {
         let kinds = fetch_kinds(&self.chosen);
-        if kinds.is_empty() || self.fetch.since.is_some() {
+        if kinds.is_empty() || self.fetch.wait.is_some() {
             return;
         }
         self.retry = None;
@@ -316,7 +316,7 @@ impl PayrollTab {
 
     /// 받는 중에 사용자가 멈춘다. 받은 파일은 장부에 넣지 않고 도우미가 지운다.
     pub(super) fn stop_fetch(&mut self) {
-        if self.fetch.since.take().is_none() {
+        if self.fetch.wait.take().is_none() {
             return;
         }
         self.wehago().link.stop();
@@ -325,7 +325,7 @@ impl PayrollTab {
     }
 
     pub(super) fn retry_fetch(&mut self, r: Retry) {
-        if self.fetch.since.is_some() {
+        if self.fetch.wait.is_some() {
             return;
         }
         self.period = r.period;
@@ -337,7 +337,7 @@ impl PayrollTab {
         self.error.clear();
         match self.wehago().link.probe() {
             Ok(()) => {
-                self.fetch.since = Some(Instant::now());
+                self.fetch.wait = Some(Wait::page());
                 self.fetch.status = "위하고의 업체·연도 확인 중".into();
             }
             Err(e) => self.fail(e),
@@ -345,7 +345,7 @@ impl PayrollTab {
     }
 
     fn fail(&mut self, text: String) {
-        self.fetch.since = None;
+        self.fetch.wait = None;
         self.fetch.log.push((text.clone(), true));
         self.error = text;
     }
@@ -437,7 +437,7 @@ impl PayrollTab {
         self.fetch.months = months.clone();
         self.wehago().link.run_scoped(prior, kinds, company, year, tab_id, months)?;
         self.fetch.target = Some((version, self.period));
-        self.fetch.since = Some(Instant::now());
+        self.fetch.wait = Some(Wait::page());
         self.fetch.status = "위하고 응답 대기 중".into();
         Ok(())
     }
@@ -565,49 +565,29 @@ impl PayrollTab {
 
     pub(super) fn poll_fetch(&mut self) {
         // 받기를 시키지 않았으면 소식을 꺼내지 않는다. 부가세 화면이 같은 연결로 받는 중일 수 있다.
-        let Some(w) = self.wehago.as_ref().filter(|_| self.fetch.since.is_some()) else {
+        let Some((w, wait)) = self.wehago.as_ref().zip(self.fetch.wait.as_mut()) else {
             return;
         };
-        for e in w.link.take_events() {
-            if self.fetch.since.is_none() {
+        for e in wait.poll(&w.link, &mut self.fetch.status, &mut self.fetch.log) {
+            if self.fetch.wait.is_none() {
                 break;
             }
             let r = match e {
                 Event::Site { company, year, tab_id } => self.site(company, year, tab_id),
-                Event::LedgerAccounts(_) => continue,
-                Event::Started => {
-                    self.fetch.started = true;
-                    self.fetch.status = "받는 중".into();
-                    Ok(())
-                }
-                Event::Refused(e) | Event::Failed(e) => Err(e),
-                Event::Status(t) => {
-                    self.fetch.status = t;
-                    Ok(())
-                }
+                Event::Failed(e) => Err(e),
                 Event::Progress { kind, month, state } => {
                     self.fetch.mark(&kind, month, &state);
                     Ok(())
                 }
-                Event::Log { text, bad } => {
-                    self.fetch.log.push((text, bad));
-                    Ok(())
-                }
                 Event::Done { files, empty, results, .. } => {
-                    self.fetch.since = None;
+                    self.fetch.wait = None;
                     self.finish(&files, &empty, &results)
                 }
+                _ => continue,
             };
             if let Err(e) = r {
                 self.fail(e);
             }
-        }
-        if let Some(at) = self.fetch.since
-            && !self.fetch.started
-            && at.elapsed() > Duration::from_secs(30)
-        {
-            self.wehago().link.cancel();
-            self.fail("위하고 탭이 답하지 않습니다. 탭을 새로 고친 뒤 다시 눌러 주세요.".into());
         }
     }
 }

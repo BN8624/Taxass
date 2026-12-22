@@ -2,21 +2,21 @@
 //! 그 파일을 매입매출장으로 고르고 처리까지 한다. 급여 화면과 같은 확장 연결(payroll_link::shared)을 쓴다.
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use eframe::egui::{self, Color32, RichText};
 
 use super::{VatTab, confirm};
 use crate::payroll_link::{self, Event, Trial, Wehago};
+use crate::receiving::Wait;
 use crate::style;
 use crate::widgets::{self, Notice};
 use vat::CompanySettings;
 
 #[derive(Default)]
 pub(super) struct Fetch {
-    pub(super) since: Option<Instant>,
+    pub(super) wait: Option<Wait>,
     company_at_start: Option<CompanySettings>,
-    pub(super) started: bool,
     pub(super) status: String,
     pub(super) log: Vec<(String, bool)>,
 }
@@ -27,7 +27,7 @@ impl VatTab {
     }
 
     pub(super) fn start_fetch(&mut self) {
-        if self.fetch.since.is_some() {
+        if self.fetch.wait.is_some() {
             return;
         }
         self.fetch = Fetch::default();
@@ -55,7 +55,7 @@ impl VatTab {
         match w.link.probe_vat() {
             Ok(()) => {
                 self.processed = None;
-                self.fetch.since = Some(Instant::now());
+                self.fetch.wait = Some(Wait::page());
                 self.fetch.status = "위하고의 업체 확인 중".into();
             }
             Err(e) => self.fail(e),
@@ -63,7 +63,7 @@ impl VatTab {
     }
 
     fn fail(&mut self, text: String) {
-        self.fetch.since = None;
+        self.fetch.wait = None;
         self.fetch.log.push((text.clone(), true));
         self.notice = Notice::bad(text).map(|n| Notice { again: true, ..n });
     }
@@ -98,7 +98,7 @@ impl VatTab {
             return Err("업체 이름이 달라 받지 않았습니다.".into());
         }
         self.wehago().link.run_vat(company, year, tab_id)?;
-        self.fetch.since = Some(Instant::now());
+        self.fetch.wait = Some(Wait::page());
         self.fetch.status = "위하고 응답 대기 중".into();
         Ok(())
     }
@@ -148,51 +148,31 @@ impl VatTab {
     }
 
     pub(super) fn poll_fetch(&mut self, ctx: &egui::Context) {
-        ctx.request_repaint_after(Duration::from_millis(if self.fetch.since.is_some() { 300 } else { 1000 }));
-        let Some(since) = self.fetch.since else {
+        ctx.request_repaint_after(Duration::from_millis(if self.fetch.wait.is_some() { 300 } else { 1000 }));
+        let Some((w, wait)) = self.wehago.clone().zip(self.fetch.wait.as_mut()) else {
             return;
         };
-        let Some(w) = self.wehago.clone() else {
-            return;
-        };
-        for e in w.link.take_events() {
-            if self.fetch.since.is_none() {
+        for e in wait.poll(&w.link, &mut self.fetch.status, &mut self.fetch.log) {
+            if self.fetch.wait.is_none() {
                 break;
             }
             let r = match e {
                 Event::Site { company, year, tab_id } => self.site(company, year, tab_id),
-                Event::LedgerAccounts(_) | Event::Progress { .. } => continue,
-                Event::Started => {
-                    self.fetch.started = true;
-                    self.fetch.status = "받는 중".into();
-                    Ok(())
-                }
-                Event::Refused(e) | Event::Failed(e) => Err(e),
-                Event::Status(t) => {
-                    self.fetch.status = t;
-                    Ok(())
-                }
-                Event::Log { text, bad } => {
-                    self.fetch.log.push((text, bad));
-                    Ok(())
-                }
+                Event::Failed(e) => Err(e),
                 Event::Done { files, todo, trial, .. } => {
-                    self.fetch.since = None;
+                    self.fetch.wait = None;
                     self.finish(files, todo, trial)
                 }
+                _ => continue,
             };
             if let Err(e) = r {
                 self.fail(e);
             }
         }
-        if self.fetch.since == Some(since) && !self.fetch.started && since.elapsed() > Duration::from_secs(30) {
-            w.link.cancel();
-            self.fail("위하고 탭이 답하지 않습니다. 탭을 새로 고친 뒤 다시 눌러 주세요.".into());
-        }
     }
 
     pub(super) fn stop_fetch(&mut self) {
-        if self.fetch.since.take().is_none() {
+        if self.fetch.wait.take().is_none() {
             return;
         }
         if let Some(w) = &self.wehago {
@@ -223,7 +203,7 @@ impl VatTab {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
             }
             self.diagnose.ui(ui, crate::diagnose::Target::Vat);
-            if self.fetch.since.is_some() {
+            if self.fetch.wait.is_some() {
                 ui.label(RichText::new(&self.fetch.status).small().color(style::ACCENT));
             }
         });
@@ -233,7 +213,7 @@ impl VatTab {
         if self.fetch.log.is_empty() {
             ui.label(RichText::new("위하고에서 받으면 진행 기록이 여기에 나옵니다.").color(style::MUTED));
         }
-        widgets::record_lines(ui, "vat-fetch-log", &self.fetch.log, self.fetch.since.is_some());
+        widgets::record_lines(ui, "vat-fetch-log", &self.fetch.log, self.fetch.wait.is_some());
     }
 }
 
@@ -399,7 +379,7 @@ mod tests {
         for n in 1..=5 {
             tab.fetch.log.push((format!("기록 {n}"), false));
         }
-        tab.fetch.since = None;
+        tab.fetch.wait = None;
         let ctx = egui::Context::default();
         crate::style::install(&ctx);
         frame(&mut tab, &ctx, vec![]);
@@ -486,7 +466,7 @@ mod tests {
         tab.company.clear();
         tab.start_fetch();
         assert!(commands.try_recv().is_err());
-        assert!(tab.fetch.since.is_none() && tab.fetch.log.iter().any(|(m, bad)| *bad && m.contains("업체")));
+        assert!(tab.fetch.wait.is_none() && tab.fetch.log.iter().any(|(m, bad)| *bad && m.contains("업체")));
         assert!(tab.finish(vec![dir.path().join("orphan.xlsx")], vec![], Trial::Match(2)).is_err());
         assert!(tab.file.is_none());
     }

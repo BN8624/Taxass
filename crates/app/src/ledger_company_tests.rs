@@ -230,7 +230,7 @@ fn direct_receipt_chooses_nonzero_accounts_and_runs_the_existing_review() -> Res
     ] {
         tab.change_files();
         tab.fetch = Some(fetch::Fetch::Receiving {
-            since: std::time::Instant::now(),
+            wait: crate::receiving::Wait::ledger(),
             status: String::new(),
             request: request.clone(),
             accounts: 2,
