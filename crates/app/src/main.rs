@@ -189,7 +189,7 @@ impl eframe::App for Taxass {
         };
         // 건별산출이 처리 중이면 다른 화면으로 옮기지 못한다.
         let locked = self.cpc.is_busy() || self.ledger.receiving();
-        let mut next = shell::sidebar(ui, tool, locked, &version);
+        let next = shell::sidebar(ui, tool, locked, &version);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(style::APP_BG).inner_margin(egui::Margin {
                 left: 36,
@@ -198,10 +198,8 @@ impl eframe::App for Taxass {
                 bottom: 12,
             }))
             .show(ui, |ui| {
-                if tool.group() == shell::Group::Vat
-                    && let Some(t) = shell::vat_tabs(ui, tool, locked)
-                {
-                    next = Some(Screen::Tool(t));
+                if tool == Tool::Vat {
+                    self.vat.tabs(ui);
                 }
                 shell::title(ui, tool);
                 match tool {

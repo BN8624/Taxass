@@ -67,6 +67,7 @@
 | 급여-C5-03 | 전년 장부 없음·삭제 | 재조회 안내(전년 원천 다시 넣기), 마감된 이월은 유지 | 같음 | 창 | `audit_missing_previous_book_requires_verification_before_using_carry`, `removing_source_book_does_not_change_closed_carry` |
 | 급여-C6-01 | 서버 응답의 합계 키 없음·null, 사원 교체·중복 | 재조회 안내(그 달 미반영). 0원·순서 변경은 통과 | 같음 | 로그 | ext `서버 급여: 필수 합계 누락` |
 | 급여-C6-02 | 연말정산 세목 상세와 합계 다름 | 막힘 | 같음 | 창 | `audit_mismatched_annual_settlement_total_rejects_source` |
+| 급여-C6-03 | 사업·기타소득 파일에 연간소득계 줄이 없음 | 집계하되 결과 안내에 확인 사항(건수·합계). 일용직은 원래 합계 줄이 없어 안내 없음 | 같음 | 파일 | `income_file_without_its_total_line_asks_for_a_check` |
 | 급여-C7-01 | 지급일이 일련번호·날짜 글자 | 같은 날짜 | 같음 | 파일 | `pay_dates` |
 | 급여-C7-02 | 귀속년월이 날짜형 칸 | 같은 연월 | 같음 | 파일 | 시험 없음(`pay_dates`는 지급일만) |
 | 급여-C8-01 | 지원 원천 시트가 둘인 파일 | 막힘 | 같음 | 창 | 시험 없음 |
@@ -83,6 +84,8 @@
 | 부가세-C1-03 | 인사 메인화면, 주소와 제목의 기수 다름 | 막힘 | 같음 | 로그 | ext `부가세: 연도만 표시하는 인사 탭`, ext `거래처원장·부가세: 주소의 기수와 제목의 기수가` |
 | 부가세-C1-04 | 수동 파일 머리말의 회사명이 선택 업체와 다름 | 명시적 상호가 다르거나 양쪽 법인·본지점 표기가 충돌하면 기간과 함께 한 번 확인. 회사명 없음·공백·한쪽 표기 생략은 추가 확인 없음 | 같음 | 창·파일 | `manual_company_mismatch_shares_one_confirmation_with_period_and_records_it`, `manual_company_only_compares_labeled_data_headers_and_legal_name_variants`, `manual_company_uses_explicit_header_fields_and_requires_confirmation_for_conflicting_qualifiers` |
 | 부가세-C2-01 | 서버 실패 | 막힘, 파일 없음 | 같음 | 로그 | ext `부가세 매입매출장을 받다 서버가 막히면` |
+| 부가세-C2-02 | 받은 거래의 건수·금액이 위하고 월계와 다름, 월계 줄이 없거나 모양이 바뀜 | 파일은 반영하고 빨간 경고(맞다고 하지 않음) | 같음 | 로그 | ext `부가세: 받은 거래의 건수·금액을 위하고 월계와`, ext `부가세: 월계와 다르면` |
+| 부가세-C2-03 | 복수거래 매입이 있는데 분개장을 받지 못함 | 매입매출장은 반영하고 그 건만 미분류, 빨간 경고 | 같음 | 로그·파일 | ext `부가세 복수거래: 있는 날짜만` |
 | 부가세-C4-01 | 수동 조회기간이 과세기간보다 짧음, 서로 다른 기간 둘, 시작이 끝보다 늦음 | 막힘. 같은 기간 반복은 통과 | 같음 | 창 | `manual_period_compares_full_days_and_only_the_transaction_sheet_heading` |
 | 부가세-C4-02 | 기간 이름표는 있으나 날짜를 못 읽음, 머리말 없음 | 사용자 확인(출처·기간마다 한 번, 검산 시트에 기록) | 같음 | 창·파일 | `unreadable_manual_heading_requires_one_confirmation_for_the_same_source_and_period`, `manual_ledger_without_a_period_heading_asks_once_before_saving` |
 | 부가세-C4-03 | 과세기간 안 무거래 달 | 수동은 사용자 확인, 직접 받기는 정보 줄 | 같음 | 창·파일 | `manual_missing_month_does_not_export_without_consent`, `each_filing_period_flags_a_month_with_no_purchase_or_sale_without_failing_amount_checks` |
@@ -91,10 +94,14 @@
 | 부가세-C6-02 | 수동 필수 열 없음, 금액·날짜 오류 | 막힘 | 같음 | 창 | 사례 `오류-열없음`·`오류-금액`·`오류-날짜없음`·`오류-날짜형식` |
 | 부가세-C6-03 | 세목 사용 업체의 5자리 계정 | 5자리 개별 규칙 먼저, 없으면 앞 3자리 계정 | 같음 | 파일 | `detailed_asset_account_keeps_source_code_and_specific_override` |
 | 부가세-C6-04 | 55.수입 행의 공급가액+부가세≠합계 | 막힘(파일 전체) | 미정(`미확인`, HANDOFF 6) | 창 | 시험 없음 |
+| 부가세-C6-05 | 카드공제가 연 1,000만원을 넘음, 앞선 신고에서 이미 공제받음 | 한도에서 이미 받은 금액을 뺀 만큼만 공제 | 같음 | 파일 | `card_credit_stops_at_the_annual_limit_minus_what_was_already_taken`, `workbook_saved_before_the_limit_is_read_with_its_own_formula` |
+| 부가세-C6-06 | 복수거래 전표의 합이 공급가액과 다름, 매입매출장에 없는 손입력 줄이 섞임, 똑같은 전표 둘 | 정확히 맞을 때만 나누고 아니면 후보를 적어 미분류 | 같음 | 파일 | ext `부가세 복수거래: 같은 번호의 분개에서`, `compound_purchase_counts_once_on_the_largest_account_and_divides_amounts`, `compound_accounts_must_add_up_to_the_supply_amount` |
+| 부가세-C6-07 | 카드·현금 매입의 계정별 구분, 예전 모양으로 저장한 결과의 신고서 검토 | 금액은 예전 모양과 같고 의제만 카면·현면 원재료만큼 늘어남. 예전 결과는 그때 틀로 읽음 | 같음 | 파일 | `new_form_keeps_every_amount_of_the_original_form`, `unchanged_taxass_exports_reopen_without_excel_for_every_industry` |
 | 부가세-C7-01 | 수동 파일 날짜가 엑셀 날짜형 | 같은 날짜 | 같음 | 파일 | `every_case_matches_original_outcome`(사례 원장의 날짜 칸이 날짜형, 출력 날짜까지 비교) |
 | 부가세-C8-01 | 필수 열을 갖춘 원장 시트 둘 | 막힘 | 같음 | 창 | 사례 `오류-원장두개` |
 | 부가세-C9-01 | 처리 뒤 같은 경로 파일 교체 | 저장·기간 변경 막힘 | 같음 | 창 | `same_path_replaced_workbook_cannot_export_or_change_period` |
 | 부가세-C9-02 | 결과 뒤 업체 설정 파일 손상 | 막힘 | 같음 | 창 | `unreadable_settings_do_not_allow_export_of_cached_result` |
+| 부가세-C9-03 | 최종 신고서 대조 창에 엑셀·PDF를 끌어다 놓음(함께, 하나씩, 다른 형식) | 두 파일이 모이면 바로 읽고, 다른 형식은 빨간 안내 | 같음 | 창 | `files_dropped_on_the_open_dialog_are_compared` |
 | 부가세-신고-01 | 신고서: 다른 업체 | 막힘 | 같음 | 창 | `wrong_company_blocks_even_when_all_amounts_match`, `shipped_worker_accepts_real_files_and_rejects_wrong_company` |
 | 부가세-신고-02 | 신고서: 다른 기간, 예정·확정 체크 없음, 회전 | 막힘 | 같음 | 창 | `wrong_period_unchecked_kind_and_rotation_are_blocked` |
 | 부가세-신고-03 | 신고서: 본지 중복, 글자 없음 | 막힘 | 같음 | 창 | `duplicate_body_and_missing_text_are_blocked` |

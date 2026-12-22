@@ -1,4 +1,4 @@
-//! 화면 틀: 런처 홈(업무 바로가기 카드), 도구 화면의 왼쪽 메뉴, 부가세 묶음 위쪽 탭. 모두 같은 밝은 파랑 시안.
+//! 화면 틀: 런처 홈(업무 바로가기 카드), 도구 화면의 왼쪽 메뉴, 화면 안 위쪽 탭. 모두 같은 밝은 파랑 시안.
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, epaint::Shadow, pos2, vec2};
 
@@ -37,8 +37,6 @@ impl Group {
 impl Tool {
     /// 런처 카드 순서(한 줄에 3개씩).
     pub const LAUNCHER: [Tool; 6] = [Tool::Payroll, Tool::Vat, Tool::Cpc, Tool::Ledger, Tool::Card, Tool::Zeropay];
-    /// 부가세 화면 위쪽 탭 순서.
-    pub const VAT_TABS: [Tool; 4] = [Tool::Vat, Tool::Cpc, Tool::Card, Tool::Zeropay];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -371,46 +369,37 @@ fn nav_item(ui: &mut egui::Ui, text: &str, glyph: NavIcon, on: bool, enabled: bo
     if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
 
-/// 부가세 묶음 화면 위쪽 탭(회색 칸 안의 알약 모양). 누른 도구를 돌려준다.
-pub fn vat_tabs(ui: &mut egui::Ui, current: Tool, locked: bool) -> Option<Tool> {
-    let mut picked = None;
+/// 한 도구 안의 보기를 바꾸는 위쪽 탭(회색 칸 안의 알약 모양). 도구를 옮기는 것은 왼쪽 메뉴만 한다. [APP-D01]
+pub fn tabs<T: Copy + PartialEq>(ui: &mut egui::Ui, current: &mut T, items: &[(T, &str)]) {
     egui::Frame::new().fill(style::TABS_BG).corner_radius(11.0).inner_margin(4.0).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            for tool in Tool::VAT_TABS {
-                let on = tool == current;
-                let enabled = !locked || on;
-                if vat_tab(ui, tool, on, enabled).clicked() && !on {
-                    picked = Some(tool);
+            for (value, label) in items {
+                if tab(ui, label, value == current).clicked() {
+                    *current = *value;
                 }
             }
         });
     });
     ui.add_space(14.0);
-    picked
 }
 
-fn vat_tab(ui: &mut egui::Ui, tool: Tool, on: bool, enabled: bool) -> egui::Response {
+fn tab(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
     let font = if on { style::bold(14.0) } else { egui::FontId::proportional(14.0) };
-    let color = match (on, enabled) {
-        (true, _) => style::ACCENT,
-        (false, true) => style::NAV_TEXT,
-        (false, false) => style::MUTED.gamma_multiply(0.5),
-    };
-    let galley = ui.painter().layout_no_wrap(tool.label().into(), font, color);
-    let (rect, resp) = ui
-        .allocate_exact_size(vec2(galley.size().x + 32.0, 34.0), if enabled { Sense::click() } else { Sense::hover() });
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, enabled, on, tool.label()));
+    let color = if on { style::ACCENT } else { style::NAV_TEXT };
+    let galley = ui.painter().layout_no_wrap(label.into(), font, color);
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 32.0, 34.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, label));
     let p = ui.painter();
     if on {
         let shadow = Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(20) };
         p.add(shadow.as_shape(rect, CornerRadius::same(8)));
         p.rect_filled(rect, 8.0, Color32::WHITE);
-    } else if enabled && resp.hovered() {
+    } else if resp.hovered() {
         p.rect_filled(rect, 8.0, Color32::from_white_alpha(140));
     }
     p.galley(pos2(rect.left() + 16.0, rect.center().y - galley.size().y / 2.0), galley, color);
-    if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 pub fn title(ui: &mut egui::Ui, tool: Tool) {
@@ -441,6 +430,5 @@ mod tests {
             [Tool::Payroll, Tool::Vat, Tool::Cpc, Tool::Card, Tool::Zeropay, Tool::Ledger],
             "메뉴 묶음: 원천세 / 부가세 / 장부 검토"
         );
-        assert!(Tool::VAT_TABS.iter().all(|t| t.group() == Group::Vat));
     }
 }

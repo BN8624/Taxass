@@ -17,6 +17,8 @@ use crate::style;
 
 mod fetch;
 
+/// 결과 요약의 합계를 두 단으로 나누는 너비. 1280 창의 본문은 약 970이다.
+const RESULT_WIDE: f32 = 940.0;
 const EXCEL_EXTENSIONS: [&str; 2] = ["xlsx", "xlsm"];
 
 /// 업체 설정 입력 칸(새 업체 추가와 설정 수정에 같이 쓴다)
@@ -49,7 +51,7 @@ impl Default for CompanyForm {
             vehicle: "차량유지비, 주유, 수리, 타이어, 세차, 자동차".into(),
             vendor: String::new(),
             personal: "개인사용, 가사용, 사적, 가사".into(),
-            card_deduction: true,
+            card_deduction: false,
         }
     }
 }
@@ -323,7 +325,15 @@ fn file_digest(path: &Path) -> std::io::Result<[u8; 32]> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+enum View {
+    #[default]
+    Work,
+    Result,
+}
+
 pub struct VatTab {
+    view: View,
     store: SettingsStore,
     /// 업체 설정 파일에서 읽은 업체들. 설정을 바꾸는 곳과 처리 결과를 쓰는 동작 앞에서 다시 읽는다.
     companies: BTreeMap<String, CompanySettings>,
@@ -342,6 +352,7 @@ pub struct VatTab {
 impl Default for VatTab {
     fn default() -> Self {
         let mut tab = Self {
+            view: View::default(),
             store: SettingsStore::new(crate::paths::companies_file()),
             companies: BTreeMap::new(),
             company: String::new(),
@@ -679,6 +690,10 @@ impl VatTab {
         }
     }
 
+    pub fn tabs(&mut self, ui: &mut egui::Ui) {
+        crate::shell::tabs(ui, &mut self.view, &[(View::Work, "자료 받기·처리"), (View::Result, "결과 요약")]);
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if !self.review.open
@@ -694,6 +709,20 @@ impl VatTab {
         self.poll_fetch(&ctx);
 
         ui.add_space(6.0);
+        match self.view {
+            View::Work => self.input_ui(ui),
+            View::Result => self.period_ui(ui),
+        }
+        ui.add_space(6.0);
+        self.status_ui(ui);
+        ui.separator();
+        match self.view {
+            View::Work => self.log_ui(ui),
+            View::Result => self.result_ui(ui),
+        }
+    }
+
+    fn input_ui(&mut self, ui: &mut egui::Ui) {
         egui::Frame::group(ui.style()).fill(Color32::WHITE).corner_radius(8.0).inner_margin(12.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             egui::Grid::new("vat-input").num_columns(3).spacing([12.0, 8.0]).show(ui, |ui| {
@@ -779,32 +808,37 @@ impl VatTab {
             if ui.add_sized([ui.available_width(), 34.0], start).clicked() {
                 self.process();
             }
-            if let Some(p) = &self.processed {
-                let mut chosen: Option<String> = None;
+            if self.processed.is_some() {
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label("과세기간");
-                    let current = p.result.period.map(|x| x.label()).unwrap_or_default();
-                    egui::ComboBox::from_id_salt("vat-period").width(240.0).selected_text(current.clone()).show_ui(
-                        ui,
-                        |ui| {
-                            for period in &p.result.periods {
-                                let label = period.label();
-                                if ui.selectable_label(label == current, &label).clicked() && label != current {
-                                    chosen = Some(label);
-                                }
-                            }
-                        },
-                    );
-                });
-                ui.label(RichText::new("기본 과세기간은 원장의 마지막 거래월 기준입니다. 검산 완료는 기말까지 자료가 모두 수집됐다는 뜻이 아닙니다.").small().color(style::MUTED));
-                if let Some(label) = chosen {
-                    self.change_period(&label);
-                }
+                self.period_ui(ui);
             }
         });
+    }
 
-        ui.add_space(6.0);
+    fn period_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(p) = &self.processed else { return };
+        let mut chosen: Option<String> = None;
+        ui.horizontal(|ui| {
+            ui.label("과세기간");
+            let current = p.result.period.map(|x| x.label()).unwrap_or_default();
+            egui::ComboBox::from_id_salt("vat-period").width(240.0).selected_text(current.clone()).show_ui(ui, |ui| {
+                for period in &p.result.periods {
+                    let label = period.label();
+                    if ui.selectable_label(label == current, &label).clicked() && label != current {
+                        chosen = Some(label);
+                    }
+                }
+            });
+        });
+        if self.view == View::Work {
+            ui.label(RichText::new("기본 과세기간은 원장의 마지막 거래월 기준입니다. 검산 완료는 기말까지 자료가 모두 수집됐다는 뜻이 아닙니다.").small().color(style::MUTED));
+        }
+        if let Some(label) = chosen {
+            self.change_period(&label);
+        }
+    }
+
+    fn status_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let (banner, color) = match &self.processed {
                 None => ("아직 처리한 결과가 없습니다.", style::MUTED),
@@ -837,8 +871,6 @@ impl VatTab {
                     .color(style::ERROR),
             );
         }
-        ui.separator();
-        self.result_ui(ui);
     }
 
     fn result_ui(&self, ui: &mut egui::Ui) {
@@ -854,12 +886,26 @@ impl VatTab {
         };
         let r = &p.result;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.columns(2, |cols| {
-                let left = &mut cols[0];
-                left.label(RichText::new("블록별 기간 합계").strong());
-                left.label(RichText::new("매수 · 공급가액 · 세액 (결제 채널은 합계금액)").small().color(style::MUTED));
-                egui::Grid::new("vat-blocks").striped(true).spacing([12.0, 3.0]).show(left, |ui| {
-                    for (block, columns) in &r.layout {
+            ui.spacing_mut().interact_size.y = 16.0;
+            // 넓은 창에서는 합계를 두 단으로 나눠 스크롤 없이 보이게 한다.
+            let rows = |blocks: &[(&'static str, Vec<vat::core::Column>)]| blocks.iter().map(|(_, c)| c.len() + 1).sum::<usize>();
+            let half = if ui.available_width() < RESULT_WIDE {
+                r.layout.len()
+            } else {
+                (1..=r.layout.len())
+                    .min_by_key(|&n| rows(&r.layout[..n]).max(rows(&r.layout[n..])))
+                    .unwrap_or(0)
+            };
+            let parts: Vec<_> = [&r.layout[..half], &r.layout[half..]].into_iter().filter(|b| !b.is_empty()).collect();
+            ui.columns(parts.len() + 1, |cols| {
+              for (n, blocks) in parts.iter().enumerate() {
+                let left = &mut cols[n];
+                let first = n == 0;
+                left.label(RichText::new(if first { "블록별 기간 합계" } else { "" }).strong());
+                let hint = if first { "매수 · 공급가액 · 세액 (결제 채널은 합계금액)" } else { "" };
+                left.label(RichText::new(hint).small().color(style::MUTED));
+                egui::Grid::new(("vat-blocks", n)).striped(true).spacing([10.0, 2.0]).show(left, |ui| {
+                    for (block, columns) in blocks.iter() {
                         ui.label(RichText::new(block_title(block)).strong());
                         ui.end_row();
                         for column in columns {
@@ -890,14 +936,15 @@ impl VatTab {
                     }
                 });
 
-                let right_col = &mut cols[1];
+              }
+                let right_col = &mut cols[parts.len()];
                 right_col.label(RichText::new("요약").strong());
                 right_col.label(
                     RichText::new("입력 칸은 0으로 계산했습니다. 최종 금액은 저장한 엑셀에서 확인하세요.")
                         .small()
                         .color(style::MUTED),
                 );
-                egui::Grid::new("vat-summary").striped(true).spacing([12.0, 3.0]).show(right_col, |ui| {
+                egui::Grid::new("vat-summary").striped(true).spacing([12.0, 2.0]).show(right_col, |ui| {
                     for row in &r.summary {
                         let bold = ["purchase", "taxable", "final", "payable"].contains(&row.key);
                         let text = |s: String| if bold { RichText::new(s).strong() } else { RichText::new(s) };
@@ -910,6 +957,13 @@ impl VatTab {
                         ui.end_row();
                     }
                 });
+                if r.settings.card_deduction_eligible {
+                    right_col.label(
+                        RichText::new("카드공제는 연 1,000만원까지입니다. 올해 앞선 신고에서 받은 카드공제가 있으면 저장한 엑셀의 요약 맨 아래 ‘올해 이미 받은 카드공제’ 칸에 입력하세요.")
+                            .small()
+                            .color(style::ERROR),
+                    );
+                }
                 right_col.add_space(10.0);
                 right_col.label(RichText::new("검산").strong());
                 if let Some(message) = p.incomplete_range() {
@@ -979,7 +1033,14 @@ impl VatTab {
                 ui.label("");
                 ui.checkbox(
                     &mut form.card_deduction,
-                    "카드매출 세액공제 대상 · 과세 결제 합계의 13/1000, 납부세액 한도",
+                    "카드매출 세액공제 대상 · 과세 결제 합계의 13/1000, 연 1,000만원·납부세액 한도",
+                );
+                ui.end_row();
+                ui.label("");
+                ui.label(
+                    RichText::new("법인과 직전연도 공급가액 10억원 초과 개인사업자는 대상이 아닙니다.")
+                        .small()
+                        .color(style::MUTED),
                 );
                 ui.end_row();
             });

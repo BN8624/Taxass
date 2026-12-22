@@ -107,6 +107,17 @@ impl VatTab {
         self.file = Some(file.clone());
         self.direct_source = Some((file.clone(), settings.name.clone()));
         self.process_file(file.clone(), Ok(settings), super::InputKind::Direct);
+        // 복수거래를 찾는 도우미는 못 찾아도 까닭을 적는다. 비어 있으면 그 기능이 없는 도우미가 받은 것이다. [VAT-D04]
+        let unchecked = self.processed.as_ref().map_or(0, |p| {
+            let rows = p.result.unclassified.iter().map(|&i| &p.result.rows[i].t);
+            rows.filter(|t| t.account_name.starts_with("복수거래") && t.split_note.is_empty()).count()
+        });
+        if unchecked > 0 {
+            self.fetch.log.push((
+                format!("이전 도우미가 받아 복수거래 {unchecked}건의 계정을 찾지 않았습니다. Taxass 도우미와 위하고 탭을 새로 고친 뒤 다시 받으세요."),
+                true,
+            ));
+        }
         Ok(())
     }
 
@@ -191,7 +202,12 @@ impl VatTab {
                 ui.label(RichText::new(&self.fetch.status).small().color(style::ACCENT));
             }
         });
+    }
+
+    pub(super) fn log_ui(&self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("기록").strong());
         if self.fetch.log.is_empty() {
+            ui.label(RichText::new("위하고에서 받으면 진행 기록이 여기에 나옵니다.").color(style::MUTED));
             return;
         }
         egui::Frame::new()
@@ -201,16 +217,17 @@ impl VatTab {
             .inner_margin(8.0)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                egui::ScrollArea::vertical().id_salt("vat-fetch-log").max_height(110.0).stick_to_bottom(true).show(
-                    ui,
-                    |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("vat-fetch-log")
+                    .auto_shrink([false, true])
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
                         for (line, bad) in &self.fetch.log {
                             let text = RichText::new(line).small();
                             let text = if *bad { text.color(style::ERROR).strong() } else { text.color(style::INK) };
                             ui.add(egui::Label::new(text).wrap());
                         }
-                    },
-                );
+                    });
             });
     }
 }
@@ -228,6 +245,7 @@ mod tests {
         store.save(&CompanySettings::basic("가상 B", "기본").unwrap()).unwrap();
         let (link, mut rx) = crate::payroll_link::Link::connected();
         let mut tab = VatTab {
+            view: Default::default(),
             companies: store.load_all().unwrap(),
             store,
             company: settings.name.clone(),
@@ -271,6 +289,107 @@ mod tests {
         tab.company = "가상 B".into();
         assert!(tab.settings_for_file(tab.file.as_ref().unwrap()).is_err());
         assert_eq!(tab.settings_for_file(&dir.path().join("다른 수동 파일.xlsx")).unwrap().name, "가상 B");
+    }
+
+    #[test]
+    fn compound_purchase_from_an_old_helper_is_reported() {
+        let read = |change: &dyn Fn(&str) -> Option<String>| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut tab = tab(dir.path());
+            let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../payroll/tests/direct/가상상사-매입매출장-복수거래.xlsx");
+            let grid = &vat::parse::read_grids(&source).unwrap()[0];
+            let mut book = rust_xlsxwriter::Workbook::new();
+            let sheet = book.add_worksheet();
+            for (r, row) in grid.rows.iter().enumerate() {
+                for (c, v) in row.iter().enumerate() {
+                    let at = (r as u32, c as u16);
+                    match v {
+                        vat::parse::Value::Number(n) => {
+                            sheet.write_number(at.0, at.1, *n).unwrap();
+                        }
+                        vat::parse::Value::Str(s) => {
+                            if let Some(s) = change(s) {
+                                sheet.write_string(at.0, at.1, s).unwrap();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let input = dir.path().join("받은 파일.xlsx");
+            book.save(&input).unwrap();
+            tab.finish(vec![input], vec![]).unwrap();
+            assert!(tab.processed.is_some());
+            tab.fetch.log.iter().any(|(m, bad)| *bad && m.contains("복수거래 1건"))
+        };
+        assert!(!read(&|s| Some(s.into())));
+        assert!(read(&|s| (s != "복수거래 계정" && !s.starts_with("원재료(153)")).then(|| s.into())));
+    }
+
+    /// [APP-D01] 기록은 첫 탭 아래에, 합계와 요약은 결과 요약 탭에 스크롤 없이 보인다.
+    #[test]
+    fn log_and_result_each_fit_in_their_own_tab() {
+        const SCREEN: egui::Vec2 = egui::vec2(973.0, 760.0);
+        fn frame(tab: &mut VatTab, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+            fn collect(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect)>) {
+                match shape {
+                    egui::Shape::Text(t) => {
+                        let rect = t.galley.rect.translate(t.pos.to_vec2());
+                        if clip.contains_rect(rect.shrink(1.0)) {
+                            out.push((t.galley.job.text.clone(), rect));
+                        }
+                    }
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, clip, out)),
+                    _ => {}
+                }
+            }
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN);
+            let input = egui::RawInput { events, screen_rect: Some(screen), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                tab.tabs(ui);
+                crate::shell::title(ui, crate::shell::Tool::Vat);
+                tab.ui(ui);
+            });
+            out.textures_delta.clear();
+            let mut shown = vec![];
+            for s in &out.shapes {
+                collect(&s.shape, s.clip_rect.intersect(screen), &mut shown);
+            }
+            shown
+        }
+        let has = |shown: &[(String, egui::Rect)], text: &str| shown.iter().any(|(s, _)| s.contains(text));
+        let dir = tempfile::tempdir().unwrap();
+        let mut tab = tab(dir.path());
+        let source =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct/가상상사-매입매출장-복수거래.xlsx");
+        tab.finish(vec![source], vec![]).unwrap();
+        for n in 1..=5 {
+            tab.fetch.log.push((format!("기록 {n}"), false));
+        }
+        let ctx = egui::Context::default();
+        crate::style::install(&ctx);
+        frame(&mut tab, &ctx, vec![]);
+        let shown = frame(&mut tab, &ctx, vec![]);
+        for text in ["처리 시작", "과세기간", "엑셀 저장", "기록 1", "기록 5"] {
+            assert!(has(&shown, text), "{text}: {shown:?}");
+        }
+        assert!(!has(&shown, "블록별 기간 합계"));
+        let pos = shown.iter().find(|(s, _)| s == "결과 요약").unwrap().1.center();
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(&mut tab, &ctx, vec![egui::Event::PointerMoved(pos), click(true)]);
+        frame(&mut tab, &ctx, vec![click(false)]);
+        let shown = frame(&mut tab, &ctx, vec![]);
+        for text in ["과세기간", "엑셀 저장", "블록별 기간 합계", "요약", "세금계산서 계", "검산"]
+        {
+            assert!(has(&shown, text), "{text}: {shown:?}");
+        }
+        assert!(!has(&shown, "기록 5") && !has(&shown, "처리 시작"));
     }
 
     #[test]

@@ -27,6 +27,10 @@ pub(crate) fn worker() -> bool {
     true
 }
 fn load(x: &Path, p: &Path) -> Result<Preview, String> {
+    // 시험 실행 파일에는 작업 프로세스가 없어 같은 판독을 바로 부른다. 프로세스 경로는 tests/vat_return_review.rs가 본다.
+    if cfg!(test) {
+        return vat::review::prepare(x, p);
+    }
     let exe = std::env::current_exe().map_err(|_| "프로그램 경로 조회 실패")?;
     let mut cmd = Command::new(exe);
     cmd.arg(FLAG).arg(x).arg(p).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -100,6 +104,7 @@ impl Dialog {
         if !self.open {
             return;
         }
+        self.take_files(ctx, ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect()));
         if let State::Loading(rx) = &self.state {
             match rx.try_recv() {
                 Ok(Ok(p)) => self.state = State::Check(p),
@@ -117,26 +122,56 @@ impl Dialog {
         self.open = open;
     }
 
+    /// 창이 열려 있을 때 끌어다 놓은 파일. 부가세 화면은 이때 파일을 받지 않으므로 여기서 받지 않으면 사라진다.
+    fn take_files(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
+        if files.is_empty() {
+            return;
+        }
+        let mut taken = false;
+        for file in files {
+            let ext = file.extension().map(|e| e.to_string_lossy().to_lowercase());
+            let slot = match ext.as_deref() {
+                Some("xlsx" | "xlsm") => &mut self.xlsx,
+                Some("pdf") => &mut self.pdf,
+                _ => continue,
+            };
+            *slot = Some(file);
+            taken = true;
+        }
+        if taken {
+            self.compare(ctx);
+        } else {
+            self.state = State::Error("결과 엑셀(.xlsx)이나 신고서 PDF만 놓을 수 있습니다.".into());
+        }
+    }
+
+    /// 두 파일이 다 있으면 읽기 시작한다. 하나뿐이면 나머지를 고르는 화면에 머문다.
+    fn compare(&mut self, ctx: &egui::Context) {
+        let (Some(x), Some(p)) = (self.xlsx.clone(), self.pdf.clone()) else {
+            self.state = State::Pick;
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(load(&x, &p));
+            ctx.request_repaint();
+        });
+        self.state = State::Loading(rx);
+    }
+
     fn contents(&mut self, ui: &mut egui::Ui) {
         match &self.state {
             State::Pick | State::Error(_) => {
-                ui.label("저장한 Taxass 결과 엑셀과 일반과세자 신고서 PDF를 선택하세요. 빈 녹색 칸은 0으로 봅니다.");
+                ui.label("저장한 Taxass 결과 엑셀과 일반과세자 신고서 PDF를 선택하거나 이 창에 끌어다 놓으세요. 빈 녹색 칸은 0으로 봅니다.");
                 ui.label("지원: 2026. 3. 20. 개정 본지 1쪽, 텍스트 PDF. 파일을 수정하거나 전송하지 않습니다.");
                 if let State::Error(e) = &self.state {
                     ui.colored_label(crate::style::ERROR, e);
                 }
                 let changed_xlsx = pick(ui, "결과 엑셀 선택", &["xlsx", "xlsm"], &mut self.xlsx);
                 let changed_pdf = pick(ui, "신고서 PDF 선택", &["pdf"], &mut self.pdf);
-                if (changed_xlsx || changed_pdf)
-                    && let (Some(x), Some(p)) = (self.xlsx.clone(), self.pdf.clone())
-                {
-                    let (tx, rx) = mpsc::channel();
-                    let ctx = ui.ctx().clone();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(load(&x, &p));
-                        ctx.request_repaint();
-                    });
-                    self.state = State::Loading(rx);
+                if changed_xlsx || changed_pdf {
+                    self.compare(ui.ctx());
                 }
             }
             State::Loading(_) => {
@@ -287,5 +322,41 @@ mod tests {
         paint(&mut view, &ctx, vec![click(false)]);
         let labels = paint(&mut view, &ctx, vec![]);
         assert!(labels.iter().any(|(s, _)| s.contains("금액 차이 1개")), "{labels:?}");
+    }
+
+    #[test]
+    fn files_dropped_on_the_open_dialog_are_compared() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../vat/tests/review-fixtures");
+        let (xlsx, pdf) = (dir.join("finalized.xlsx"), dir.join("one-won.pdf"));
+        let ctx = egui::Context::default();
+        let wait = |view: &mut Dialog| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while view.is_busy() {
+                let mut out = ctx.run_ui(Default::default(), |ui| view.show(ui.ctx()));
+                out.textures_delta.clear();
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        for drops in [vec![vec![xlsx.clone(), pdf.clone()]], vec![vec![pdf.clone()], vec![xlsx.clone()]]] {
+            let mut view = Dialog::default();
+            view.start();
+            for files in drops {
+                assert!(matches!(view.state, State::Pick));
+                view.take_files(&ctx, files);
+            }
+            wait(&mut view);
+            assert!(matches!(view.state, State::Check(_)));
+            let mut out = ctx.run_ui(Default::default(), |ui| view.show(ui.ctx()));
+            out.textures_delta.clear();
+            assert!(format!("{:?}", out.shapes).contains("이 신고서로 대조"));
+            view.take_files(&ctx, vec![dir.join("other-name.pdf")]);
+            wait(&mut view);
+            assert!(matches!(&view.state, State::Error(e) if e.contains("사업장명 불일치")));
+        }
+        let mut view = Dialog::default();
+        view.start();
+        view.take_files(&ctx, vec!["그림.png".into()]);
+        assert!(matches!(view.state, State::Error(_)));
     }
 }
