@@ -20,6 +20,10 @@ fn main() {
         .unwrap_or(0);
     println!("cargo:rustc-env=TAXASS_TIME={time}");
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    // Windows 주 스레드 스택은 1MB다. 화면을 그리는 도중 확인 창(rfd)을 띄우면 그 위에 창 처리가 겹쳐 개발 빌드가 넘쳤다.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+    }
     println!("cargo:rerun-if-changed=../../.git/HEAD");
     println!("cargo:rerun-if-changed=../../.git/refs/heads");
 }
