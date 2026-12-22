@@ -310,6 +310,50 @@ test("열린 화면 물음에는 탭 제목·주소만 읽어 업체·연도·�
   assert.equal(b.sent.some((m) => m.type === "failed"), false);
 });
 
+test("인사와 회계를 함께 열면 업체 표시와 진단은 업무별 탭만 확인한다", async () => {
+  const b = await browser(true);
+  b.tabs.unshift({ id: 9, title: "메인화면(15기) - 가상회계", discarded: true });
+  const screen = await b.send({ type: "look" });
+  assert.equal(screen.payroll.company, "가상상사");
+  assert.equal(screen.payroll.year, 2026);
+  assert.equal(screen.accounting.company, "가상회계");
+  assert.equal(screen.accounting.gisu, 15);
+  const answer = await b.send({ type: "diagnose", round: 1 });
+  assert.equal(answer.wehago.payroll.screen, "year");
+  assert.equal(answer.wehago.payroll.asleep, 0);
+  assert.equal(answer.wehago.accounting.screen, "term");
+  assert.equal(answer.wehago.accounting.asleep, 1);
+  assert.doesNotMatch(JSON.stringify(answer), /가상/);
+});
+
+test("인사와 회계를 함께 열면 급여는 인사만 고르고 같은 종류의 중복은 막는다", async () => {
+  const b = await browser(true);
+  b.tabs.unshift({ id: 9, title: "메인화면(15기) - 가상상사" });
+  b.env.window.answers({ daily: { state: "got", text: "받음" } });
+  assert.equal((await b.send({ type: "probe", id: 1 })).tabId, 7);
+  b.tabs.reverse();
+  await b.send({ ...scoped, kinds: ["daily"], months: [] });
+  assert.equal((await settled(b)).results.daily, "got");
+  assert.deepEqual(b.activated, [7]);
+  for (const [type, title] of [["probe", "2026"], ["probeVat", "15기"], ["probeLedger", "15기"]]) {
+    const d = await browser(true);
+    d.tabs.push({ id: 8, title: "메인화면(15기) - 가상상사" }, { id: 9, title: `메인화면(${title}) - 가상다른` });
+    assert.match((await d.send({ type, id: 1 })).message, /여러 개/);
+    assert.deepEqual(d.activated, []);
+  }
+});
+
+test("인사와 회계를 함께 열고 확인한 회계 탭이 바뀌면 같은 업체라도 받지 않는다", async () => {
+  const b = await vatBrowser();
+  const server = vatServer(b);
+  b.tabs.push({ id: 9, title: "메인화면(2026) - 가상상사" });
+  assert.equal((await b.send({ type: "probeVat", id: 1 })).tabId, 7);
+  b.tabs[0].id = 10;
+  assert.equal((await b.send(VAT_RUN)).type, "refused");
+  assert.deepEqual(b.activated, []);
+  assert.deepEqual(server.calls, []);
+});
+
 test("앱 연결이 끊기면 대기 중인 파일의 경로를 해제하고 즉시 실패한다", async () => {
   const b = await browser();
   await assert.rejects(b.get("daily.xlsx", () => {
@@ -1015,6 +1059,7 @@ async function settled(b) {
 
 test("부가세: 회계 메인화면에서 기수 전체 매입매출장을 서버에서 받아 엑셀 하나로 저장한다", async () => {
   const b = await vatBrowser();
+  b.tabs.unshift({ id: 9, title: "메인화면(2026) - 가상인사" });
   const s = vatServer(b);
   const site = await b.send({ type: "probeVat", id: 1 });
   assert.deepEqual({ ...site }, { id: 1, type: "site", company: "가상상사", year: 2026, tabId: 7 }, "연도는 제목의 기수가 아니라 주소의 기수 기간에서 읽는다");
@@ -1278,6 +1323,7 @@ async function ledgerProbe(b, changes = {}) {
 for (const [from, to] of [["20260101", "20261231"], ["20261001", "20270930"]]) {
   test("거래처원장: 두 계정의 기수 전체를 조회 전용으로 한 번씩 받는다 " + from, async () => {
     const b = await vatBrowser();
+    if (from === "20261001") b.tabs.unshift({ id: 9, title: "메인화면(2026) - 가상상사" });
     const s = ledgerServer(b, from, to);
     const found = await ledgerProbe(b);
     assert.equal(found.type, "ledgerAccounts");

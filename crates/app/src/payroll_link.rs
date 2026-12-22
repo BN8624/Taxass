@@ -291,11 +291,19 @@ pub enum Want {
     Ledger,
 }
 
+impl Want {
+    pub fn select(self, value: &Value) -> &Value {
+        let key = if self == Self::Payroll { "payroll" } else { "accounting" };
+        value.get(key).unwrap_or(value)
+    }
+}
+
 const LOOK_EVERY: Duration = Duration::from_secs(3);
 const LOOK_STALE: Duration = Duration::from_secs(12);
 
 /// 확장의 답 하나를 판정한다. 숫자는 받을 준비가 된 정도로, 여러 브라우저 중 가장 큰 쪽을 보여 준다.
 fn judge(browser: &str, v: &Value, want: Want) -> (u8, Screen) {
+    let v = want.select(v);
     let blocked = |rank, why: String| (rank, Screen::Blocked(why));
     if v["access"] != true {
         return blocked(
@@ -311,7 +319,10 @@ fn judge(browser: &str, v: &Value, want: Want) -> (u8, Screen) {
         }
         (_, 0) => return blocked(3, "위하고가 메인화면이 아닙니다. 위하고 탭을 업체 메인화면으로 돌려 두세요.".into()),
         (_, 1) => {}
-        _ => return blocked(4, "위하고 메인화면이 여러 개입니다. 받을 업체의 메인화면 하나만 남기세요.".into()),
+        _ => {
+            let kind = if want == Want::Payroll { "인사" } else { "회계" };
+            return blocked(4, format!("위하고 메인화면이 여러 개입니다. 받을 {kind} 메인화면 하나만 남기세요."));
+        }
     }
     if v["asleep"] == true {
         return blocked(4, "브라우저가 위하고 탭을 재워 두었습니다. 위하고 탭을 한 번 눌러 주세요.".into());
@@ -1195,6 +1206,12 @@ mod tests {
         assert!(why(&books, Want::Payroll).contains("인사 메인화면"));
         assert!(matches!(judge("Chrome", &books, Want::Ledger).1, Screen::Open(o) if o.gisu == Some(16)));
         assert!(why(&hr, Want::Ledger).contains("기수"));
+        let mut both = json!({"payroll": hr, "accounting": books});
+        assert!(matches!(judge("Chrome", &both, Want::Payroll).1, Screen::Open(o) if o.year == Some(2026)));
+        assert!(matches!(judge("Chrome", &both, Want::Ledger).1, Screen::Open(o) if o.gisu == Some(16)));
+        both["payroll"]["mains"] = json!(2);
+        assert!(why(&both, Want::Payroll).contains("여러 개"));
+        assert!(matches!(judge("Chrome", &both, Want::Ledger).1, Screen::Open(_)));
         for (key, value, text) in [
             ("access", json!(false), "권한"),
             ("tabs", json!(0), "열린 위하고 화면이 없습니다"),

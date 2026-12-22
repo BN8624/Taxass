@@ -222,6 +222,7 @@
 | 확장-11 | 다운로드로 받은 원천: 끝까지 받음, 멈춤, 사용자가 둔 파일 | 앱 폴더로 옮김 / 이번에 받은 것만 지움 / 그대로 둠 | 같음 | 파일 | `received_files_leave_downloads_and_their_empty_folders_go_too`, `files_the_user_put_there_or_elsewhere_stay`, `a_file_that_cannot_move_keeps_its_path`, ext `받다가 멈추면` |
 | 확장-12 | 앱 폴더에 받은 원천으로 만든 결과를 저장, 사용자가 그 폴더에 직접 저장한 뒤 앱을 다시 켬 | 저장 창은 다운로드 폴더에서 열림 / 받은 파일만 지우고 결과는 남김 | 같음 | 파일 | `saving_never_starts_in_the_folder_that_is_cleared`(원장), `a_result_saved_among_the_received_files_survives_the_next_start`. 시험 없음: 부가세 저장 창(2026-12-23 직접 확인) |
 | 확장-13 | 결과 상태가 없음(예전 도우미), 모르는 값, 파일과 어긋남, 안내 문구만 바뀜 | 급여는 반영하지 않고 다시 받기, 원장은 초록 줄 없이 직접 확인 안내 / 문구만 바뀌면 결과 같음(`[EXT-D10]`). 급여대장은 상태가 없어도 달마다 확인한 것은 씀 | 같음 | 창 | `a_state_the_app_does_not_know_is_never_taken_as_received_or_empty`, `direct_receipt_chooses_nonzero_accounts_and_runs_the_existing_review`, ext `받은 결과는 문구가 아니라` |
+| 확장-14 | 인사·회계 메인화면을 함께 열고 업체 확인·진단·자료 받기 | 급여는 인사, 부가세·원장은 회계 선택. 대상 종류가 중복되거나 확인한 탭이 바뀌면 중단 | 같음 | 창·로그 | ext `인사와 회계를 함께`, ext `부가세: 회계 메인화면에서`, ext `거래처원장: 두 계정`, `the_open_screen_says_what_can_be_received`, `mixed_tabs_only_report_problems_for_the_requested_task` |
 
 ## 앱 공통 — `crates/app/src/update.rs`, `diagnose.rs`, `single.rs`
 

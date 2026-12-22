@@ -169,6 +169,23 @@ function validScope({ kinds, months }) {
     new Set(months).size === months.length && kinds.some((k) => k !== "monthly" || months.length);
 }
 
+function mainTabs(tabs) {
+  const mains = tabs.filter((t) => (t.title || "").startsWith("메인화면"));
+  const payroll = mains.filter((t) => MAIN_TITLE.test(t.title));
+  const accounting = mains.filter((t) => VAT_TITLE.test(t.title) && !MAIN_TITLE.test(t.title));
+  if (payroll.length && accounting.length && payroll.length + accounting.length === mains.length) {
+    return { payroll, accounting };
+  }
+  return { mains };
+}
+
+async function describeMains(tabs, describe) {
+  const groups = mainTabs(tabs);
+  if (groups.mains) return describe(groups.mains, tabs);
+  const [payroll, accounting] = await Promise.all([describe(groups.payroll), describe(groups.accounting)]);
+  return { payroll, accounting };
+}
+
 // Taxass의 연결 진단. 받는 일과 확인 번호를 건드리지 않고 탭만 센다.
 // 결과를 사용자가 메신저로 보내므로 업체명이 든 제목·주소는 보내지 않고 개수와 화면 종류만 보낸다.
 async function diagnose() {
@@ -187,12 +204,16 @@ async function diagnose() {
     return { asleep: tabs.length - awake.length, unreadable: results.filter((ok) => !ok).length };
   };
   const wehago = await look(SITE), card = await look("https://www.cardsales.or.kr/*");
-  const mains = wehago.tabs.map((t) => t.title || "").filter((title) => title.startsWith("메인화면"));
-  const screen = mains.length !== 1 ? null : MAIN_TITLE.test(mains[0]) ? "year" : VAT_TITLE.test(mains[0]) ? "term" : null;
+  const describe = async (mains, relevant = mains) => {
+    const title = mains.length === 1 ? mains[0].title : "";
+    const screen = MAIN_TITLE.test(title) ? "year" : VAT_TITLE.test(title) ? "term" : null;
+    const status = await health(relevant);
+    return { access: wehago.access, tabs: wehago.tabs.length, mains: mains.length, screen, ...status };
+  };
   return {
     // 화면에 보이는 수와 다르면 도우미가 다른 브라우저·프로필에 붙은 것이다. tabs 권한이 없어도 개수는 나온다.
     windows: (await chrome.windows.getAll()).length, allTabs: (await chrome.tabs.query({})).length,
-    wehago: { access: wehago.access, tabs: wehago.tabs.length, mains: mains.length, screen, ...(await health(wehago.tabs)) },
+    wehago: await describeMains(wehago.tabs, describe),
     card: { access: card.access, tabs: card.tabs.length, ...(await health(card.tabs)) },
   };
 }
@@ -202,8 +223,11 @@ async function diagnose() {
 async function openScreen() {
   const access = await chrome.permissions.contains({ origins: [SITE] });
   const tabs = await chrome.tabs.query({ url: SITE });
-  const mains = tabs.filter((t) => (t.title || "").startsWith("메인화면"));
-  const found = { access, tabs: tabs.length, mains: mains.length, asleep: false, company: "", year: null, gisu: null, companyCode: "" };
+  return describeMains(tabs, (mains) => screenInfo(access, tabs.length, mains));
+}
+
+function screenInfo(access, tabs, mains) {
+  const found = { access, tabs, mains: mains.length, asleep: false, company: "", year: null, gisu: null, companyCode: "" };
   if (mains.length !== 1) return found;
   const [tab] = mains;
   found.asleep = taxassAsleep(tab);
@@ -225,7 +249,8 @@ async function prepare(msg, previous) {
   }
   if (vat && msg.type.startsWith("run") && (!sameSite(previous, msg) || !previous.vat || previous.ledger !== ledger)) throw Error(SITE_CHANGED);
   const tabs = await chrome.tabs.query({ url: SITE });
-  const mains = tabs.filter((t) => (t.title || "").startsWith("메인화면"));
+  const groups = mainTabs(tabs);
+  const mains = groups.mains ?? (vat ? groups.accounting : groups.payroll);
   if (!tabs.length) await taxassNeedAccess(SITE, "위하고");
   if (!mains.length) {
     // elsewhere: 앱이 이 답을 보면 도우미가 연결된 다른 브라우저에 같은 확인을 부탁한다.
@@ -233,7 +258,10 @@ async function prepare(msg, previous) {
       ? "위하고 탭을 업체 메인화면으로 돌려 둔 뒤 다시 눌러 주세요."
       : "크롬에 위하고 T 업체 화면이 없습니다. 받을 업체·연도를 열어 메인화면에 둔 뒤 다시 눌러 주세요."), { elsewhere: "tab" });
   }
-  if (mains.length > 1) throw Error("위하고 메인화면이 여러 개입니다. 받을 업체의 메인화면 하나만 남겨 주세요.");
+  if (mains.length > 1) {
+    const kind = groups.mains ? "위하고" : vat ? "회계" : "인사";
+    throw Error(`${kind} 메인화면이 여러 개입니다. 받을 ${kind} 메인화면 하나만 남겨 주세요.`);
+  }
   const tab = mains[0];
   if (taxassAsleep(tab)) throw Error("크롬이 메모리를 아끼려고 위하고 탭을 재워 두었습니다. 위하고 탭을 한 번 눌러 메인화면이 다시 보이면 다시 확인해 주세요.");
   const site = vat ? vatIdentity(tab.id, tab.title) : identity(tab.id, tab.title);

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText};
 
-use crate::payroll_link::{self, Seen};
+use crate::payroll_link::{self, Seen, Want};
 use crate::style;
 
 /// 연결 도우미는 1초마다 파이프를 찾으므로 두 브라우저가 다 붙을 만큼은 기다린다.
@@ -104,8 +104,11 @@ fn inspect(target: Target, b: &Seen, expected: &str, lines: &mut Vec<(Mark, Stri
         line(Mark::Unknown, "도우미가 진단에 답하지 않음".into());
         return Some((0, "브라우저를 완전히 껐다 켜고 30초쯤 뒤 다시 진단하세요.".into()));
     };
-    let (site, key) = if target == Target::Card { ("카드매출", "card") } else { ("위하고", "wehago") };
-    let state = &answer[key];
+    let (site, state) = match target {
+        Target::Card => ("카드매출", &answer["card"]),
+        Target::Payroll => ("위하고", Want::Payroll.select(&answer["wehago"])),
+        Target::Vat | Target::Ledger => ("위하고", Want::Ledger.select(&answer["wehago"])),
+    };
     if state["access"] != true {
         line(Mark::Bad, format!("{site} 사이트 접근 권한 꺼짐"));
         line(Mark::Unknown, format!("{site} 탭 (권한이 없어 볼 수 없음)"));
@@ -169,7 +172,8 @@ fn inspect(target: Target, b: &Seen, expected: &str, lines: &mut Vec<(Mark, Stri
     match (state["mains"].as_u64().unwrap_or(0), state["screen"].as_str()) {
         (0, _) => bad(4, "업체 메인화면 없음", "위하고 탭을 업체 메인화면으로 돌려 두세요."),
         (2.., _) => {
-            bad(5, "업체 메인화면이 여러 개", "받을 업체의 메인화면 하나만 남기고 나머지 위하고 탭을 닫으세요.")
+            let kind = if target == Target::Payroll { "인사" } else { "회계" };
+            bad(5, "업체 메인화면이 여러 개", &format!("받을 {kind} 메인화면 하나만 남기고 중복된 탭을 닫으세요."))
         }
         (_, Some("term")) if target == Target::Payroll => bad(
             5,
@@ -409,6 +413,16 @@ mod tests {
 
     fn advice(target: Target, browsers: Vec<Seen>) -> String {
         examine(target, &input(browsers)).advice.unwrap_or_default()
+    }
+
+    #[test]
+    fn mixed_tabs_only_report_problems_for_the_requested_task() {
+        let mut both = json!({"payroll": ready("year"), "accounting": ready("term")});
+        both["payroll"]["asleep"] = json!(1);
+        assert!(advice(Target::Payroll, vec![seen("Chrome", both.clone())]).contains("눌러"));
+        for target in [Target::Vat, Target::Ledger] {
+            assert_eq!(advice(target, vec![seen("Chrome", both.clone())]), "");
+        }
     }
 
     #[test]
