@@ -6,7 +6,7 @@
 - 현재와 목표가 다른 행이 고칠 것이다. 목표의 `같음`은 현재와 일치한다. 목록은 맨 아래.
 - 확인 위치: 파일(결과 엑셀·인쇄), 창(확인 창·화면 경고), 로그(작업 기록).
 - 시험: 그 시험이 실제로 보는 범위만 적는다. 넘는 부분은 `시험 없음:`. Rust는 함수 이름, `ext`는 `crates/payroll/tests/extension.test.cjs`, `zp`는 `crates/zeropay/tests/portal.test.cjs`의 시험 이름 앞부분, `사례`는 `crates/vat/tests/fixtures/cases.json`.
-- 검수 기준: `main`의 병합 커밋 `a3cc2b0`. 시험이나 동작이 바뀌면 그 행을 고친다.
+- 검수 기준: `main`의 병합 커밋 `a3cc2b0`. 그 뒤 추가한 행은 적힌 시험으로만 확인했다. 시험이나 동작이 바뀌면 그 행을 고친다.
 
 ## 병합 검수
 
@@ -15,6 +15,9 @@
 3. 새 시험이 그 입력을 넣고 결과 값까지 보는지 읽는다. 앞뒤가 같은지만 보는 시험은 둘 다 틀려도 통과한다.
 4. 그 행의 현재·시험 칸을 고친다.
 5. CI와 같은 가상 시험(fmt, clippy, `cargo test`, 두 node 시험)을 돌린다. 부가세 원본 비교는 부가세 경로가 바뀔 때만.
+6. 도우미 버전: 아래 두 명령으로 마지막 릴리스와 비교한다. 첫 명령에 파일이 나오면 둘째 명령에 `version` 줄이 있어야 한다. 사용자가 쓸 빌드를 이미 만든 뒤 확장을 또 고쳤다면 한 번 더 올린다(`[EXT-D06]`).
+   - `git diff --name-only <마지막 태그> -- crates/payroll/extension`
+   - `git diff <마지막 태그> -- crates/payroll/extension/manifest.json`
 
 ## 전체 점검
 
@@ -24,7 +27,9 @@
 2. 모든 행을 돌린다. 시험이 있는 부분은 시험 통과로 갈음하고, `시험 없음` 부분은 직접 재현한다.
 3. 바뀌지 않은 경로에도 C1~C10을 모두 넣는다. 놓친 결함은 주로 예전 경로에 새 입력 유형을 넣지 않아서 생겼다.
 4. 표에 없는 입력으로 틀린 결과가 저장되면 행을 추가한다.
-5. `미확인`은 사용자 승인 뒤 조회만 한다([HANDOFF 2.4](HANDOFF.md#24-외부-사이트-위하고여신협회제로페이)). 확인한 모양은 가짜 자료 시험으로 고정하고, 관찰은 [HANDOFF 7](HANDOFF.md#7-점검변경-이력-최신이-위-그-전은-git-log), 남은 미확인은 [HANDOFF 6](HANDOFF.md#6-남은-일--미정)에 적는다.
+5. 병합 검수 6번의 도우미 버전을 확인한다.
+6. [직접 써 볼 것](#직접-써-볼-것)에서 이번에 볼 항목을 사용자에게 알리고, 해 보지 않은 것은 통과로 적지 않는다.
+7. `미확인`은 사용자 승인 뒤 조회만 한다([HANDOFF 2.4](HANDOFF.md#24-외부-사이트-위하고여신협회제로페이)). 확인한 모양은 가짜 자료 시험으로 고정하고, 관찰은 [HANDOFF 7](HANDOFF.md#7-점검변경-이력-최신이-위-그-전은-git-log), 남은 미확인은 [HANDOFF 6](HANDOFF.md#6-남은-일--미정)에 적는다.
 
 ## 공통 입력
 
@@ -86,6 +91,7 @@
 | 부가세-C2-01 | 서버 실패 | 막힘, 파일 없음 | 같음 | 로그 | ext `부가세 매입매출장을 받다 서버가 막히면` |
 | 부가세-C2-02 | 받은 거래의 건수·금액이 위하고 월계와 다름, 월계 줄이 없거나 모양이 바뀜 | 파일은 반영하고 빨간 경고(맞다고 하지 않음) | 같음 | 로그 | ext `부가세: 받은 거래의 건수·금액을 위하고 월계와`, ext `부가세: 월계와 다르면` |
 | 부가세-C2-03 | 복수거래 매입이 있는데 분개장을 받지 못함 | 매입매출장은 반영하고 그 건만 미분류, 빨간 경고 | 같음 | 로그·파일 | ext `부가세 복수거래: 있는 날짜만` |
+| 부가세-C2-04 | 옛 도우미가 받은 매입매출장(복수거래 계정 열 없음)에 복수거래가 있음 | 반영하고 빨간 경고(건수) | 같음 | 로그 | `compound_purchase_from_an_old_helper_is_reported` |
 | 부가세-C4-01 | 수동 조회기간이 과세기간보다 짧음, 서로 다른 기간 둘, 시작이 끝보다 늦음 | 막힘. 같은 기간 반복은 통과 | 같음 | 창 | `manual_period_compares_full_days_and_only_the_transaction_sheet_heading` |
 | 부가세-C4-02 | 기간 이름표는 있으나 날짜를 못 읽음, 머리말 없음 | 사용자 확인(출처·기간마다 한 번, 검산 시트에 기록) | 같음 | 창·파일 | `unreadable_manual_heading_requires_one_confirmation_for_the_same_source_and_period`, `manual_ledger_without_a_period_heading_asks_once_before_saving` |
 | 부가세-C4-03 | 과세기간 안 무거래 달 | 수동은 사용자 확인, 직접 받기는 정보 줄 | 같음 | 창·파일 | `manual_missing_month_does_not_export_without_consent`, `each_filing_period_flags_a_month_with_no_purchase_or_sale_without_failing_amount_checks` |
@@ -105,6 +111,7 @@
 | 부가세-신고-01 | 신고서: 다른 업체 | 막힘 | 같음 | 창 | `wrong_company_blocks_even_when_all_amounts_match`, `shipped_worker_accepts_real_files_and_rejects_wrong_company` |
 | 부가세-신고-02 | 신고서: 다른 기간, 예정·확정 체크 없음, 회전 | 막힘 | 같음 | 창 | `wrong_period_unchecked_kind_and_rotation_are_blocked` |
 | 부가세-신고-03 | 신고서: 본지 중복, 글자 없음 | 막힘 | 같음 | 창 | `duplicate_body_and_missing_text_are_blocked` |
+| 부가세-신고-04 | 신고서: 위하고에서 인쇄한 PDF(글자마다 따로 그림, 상호 뒤에 대표자 이름) | 홈택스 PDF와 같은 값. 대표자 이름이 신고서의 대표자와 다르거나 모르는 개정 서식이면 막힘 | 같음 | 창 | `wehago_style_print_reads_the_same_return`, `separate_text_objects_join_only_when_the_whole_page_is_painted_that_way`, `a_narrow_next_column_is_not_the_table_edge`, `only_the_printed_representative_may_follow_the_business_name` |
 
 ## 거래처 원장 — `crates/ledger`, `ledger_tab`, 확장 원장 받기
 
@@ -139,6 +146,7 @@
 | 카드-C1-01 | 로그인 계정에 가맹점 그룹 둘 이상 | 막힘 | 같음 | 로그 | `picks_single_group_only` |
 | 카드-C1-02 | 받는 중 계정·탭 변경 또는 회원 ID 소실 | 같은 연결·탭에서 각 조회·상세 전후 가맹점 그룹과 회원 ID 대조. 불명·변경이면 해당 받기 보류, 기존 파일 보존 | 같음 | 로그·파일 | `changed_or_unidentified_batch_never_replaces_the_monthly_export`, ext `받기를 시작한 탭만 사용하고`, ext `끊긴 연결의 응답을`, ext `에고라이트도 같은 작업공간` |
 | 카드-C2-01 | 로그인 화면·조회 화면 아님, 엑셀 대신 HTML | 막힘 | 같음 | 로그 | `empty_result_and_wrong_pages`, `checks_xls_magic` |
+| 카드-C2-02 | 브라우저가 재워 둔 탭, 읽을 수 없는 탭 | 재워 둔 탭은 한 번만 다시 불러와 읽음. 읽을 수 없으면 새로고침 안내 | 같음 | 로그 | ext `카드매출: 재워 둔 탭은` |
 | 카드-C3-01 | 무거래 문구가 표의 유일한 행 | 0건, 기존 파일 보존 | 같음 | 파일 | `empty_result_and_wrong_pages`, `empty_export_preserves_previous_file` |
 | 카드-C3-02 | 무거래 문구와 거래 행이 함께 | 막힘 | 같음 | 로그 | 시험 없음 |
 | 카드-C4-01 | 다른 달 행, 같은 날 중복 | 막힘 | 같음 | 로그 | `daily_query_rejects_another_month_or_duplicated_day` |
@@ -202,6 +210,34 @@
 | 확장-06 | 일반 예/아니오 창이 떠 있음 | 키 안 보내고 멈춤 | 같음 | 로그 | ext `예/아니오 확인 창이 떠 있으면` |
 | 확장-07 | 전월 복사 창 | `아니오`로 닫음, 닫을 단추 없으면 멈춤(`[EXT-D02]`) | 같음 | 로그 | ext `복사할지 묻는 창은` |
 | 확장-08 | 다른 사이트 파일, 위하고의 엑셀 외 파일 | 건드리지 않음 | 같음 | - | ext `다른 사이트의 파일과` |
+| 확장-09 | 사이트 접근 권한이 꺼짐 | 허용 화면을 한 번만 열고 권한 안내. 권한은 있고 탭이 없으면 탭 안내만 | 같음 | 로그·브라우저 | ext `위하고 탭이 안 보일 때` |
+
+## 앱 공통 — `crates/app/src/update.rs`, `diagnose.rs`
+
+| ID | 입력 | 현재 | 목표 | 위치 | 시험 |
+|---|---|---|---|---|---|
+| 앱-업데이트-01 | 같거나 이전 커밋의 릴리스, 모양이 틀린 `update.json` | 권하지 않음 | 같음 | 창 | `only_a_well_formed_later_build_is_offered` |
+| 앱-업데이트-02 | 받다가 끊김·취소, 크기나 SHA-256 다름 | 받은 파일을 지우고 쓰던 exe 유지 | 같음 | 창 | `a_damaged_or_cancelled_download_leaves_nothing` |
+| 앱-업데이트-03 | 바꾼 새 버전이 켜지지 않음 | 쓰던 버전으로 되돌림 | 같음 | 창 | `a_failed_swap_puts_the_running_version_back`(가짜 파일로 실행 실패만). 시험 없음: 실제 exe 교체와 다시 켜기 |
+| 앱-업데이트-04 | 받기·저장 중에 업데이트 | 버튼이 꺼지고 이유를 보임 | 같음 | 창 | 시험 없음 |
+| 앱-업데이트-05 | 다시 켤 때 붙는 실행 인자 | 파일로 열지 않음 | 같음 | 창 | `the_restart_argument_is_not_opened_as_a_file` |
+| 앱-진단-01 | 도우미 없음·옛 버전·무응답, 권한 꺼짐, 탭 없음·여럿, 메인화면 아님, 급여·부가세 화면이 바뀜 | 막힌 단계마다 다른 할 일 | 같음 | 창 | `each_blocked_step_gets_its_own_advice`, `a_missing_tab_shows_how_much_the_helper_can_see` |
+| 앱-진단-02 | 브라우저 여럿 중 하나만 준비됨 | 문제없음. 모두 안 되면 가장 가까운 것을 설명 | 같음 | 창 | `one_ready_browser_is_enough_and_otherwise_the_closest_one_is_explained` |
+| 앱-진단-03 | 카드매출 통로 끊김, 재워 둔 탭, 읽을 수 없는 탭 | 통로와 읽을 수 없는 탭은 문제, 재워 둔 카드 탭은 문제 아님 | 같음 | 창 | `card_needs_its_own_pipe_and_ignores_wehago`, `a_tab_that_cannot_be_read_is_a_problem_and_a_sleeping_card_tab_is_not` |
+| 앱-진단-04 | 진단 결과를 복사해 전달 | 업체명과 Windows 사용자 이름 없음 | 같음 | 창 | ext `연결 진단은 받는 중에도`, `copied_text_names_the_problem_without_the_windows_user` |
+
+## 직접 써 볼 것
+
+자동 시험으로는 실제 창·브라우저·다른 PC를 볼 수 없는 항목. 로그인과 업체 선택은 사용자가 한다. 확인하면 날짜와 버전을 적고, 관련 코드가 바뀌면 `기록 없음`으로 되돌린다.
+
+| 할 일 | 맞는 결과 | 관련 행 | 확인 |
+|---|---|---|---|
+| 이전 버전이 있는 PC에서 `업데이트` | 새 버전으로 다시 켜지고 설정이 그대로 | 앱-업데이트-03 | 기록 없음 |
+| 자료를 받는 중 업데이트 띠 보기 | 버튼이 꺼져 있음 | 앱-업데이트-04 | 기록 없음 |
+| `최종 신고서 대조` 창에 엑셀과 PDF 끌어다 놓기 | 두 파일이 모이면 바로 대조 | 부가세-C9-03 | 기록 없음 |
+| 받지 못하는 PC에서 연결 진단 | 실제 원인과 할 일이 맞음 | 앱-진단-01 | 기록 없음 |
+| 도우미의 사이트 액세스를 끄고 받기 | 허용 화면이 뜨고, 허용하면 받아짐 | 확장-09 | 기록 없음 |
+| 오래 쓰지 않아 잠든 카드매출 탭으로 받기(한 번만) | 탭이 다시 열리고 받아짐 | 카드-C2-02 | 기록 없음 |
 
 ## 고칠 것 (현재 ≠ 목표)
 
