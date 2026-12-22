@@ -3,10 +3,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
 
+# Windows에서 이름만 주면 PATH보다 System32의 WSL bash가 먼저 잡힌다.
+BASH = shutil.which("bash")
 PUBLISH = Path(__file__).with_name("publish-release.sh").resolve()
 
 
@@ -53,10 +56,10 @@ fi
         return run("git", *args, cwd=cwd or self.source, check=True).stdout.strip()
 
     def publish(self, event="workflow_dispatch", sha=None):
-        env = dict(os.environ, PATH=f"{self.mock_bin}:{os.environ['PATH']}", TAG="v9-beta",
+        env = dict(os.environ, PATH=os.pathsep.join([str(self.mock_bin), os.environ["PATH"]]), TAG="v9-beta",
                    SOURCE=str(self.source), BUILT=self.built, CALLS=str(self.calls),
                    GITHUB_EVENT_NAME=event, GITHUB_SHA=sha or self.built, GITHUB_REPOSITORY="fixture/taxass")
-        return run("bash", str(PUBLISH), cwd=self.checkout, env=env)
+        return run(BASH, PUBLISH.as_posix(), cwd=self.checkout, env=env)
 
     def test_existing_different_commit_stops_before_release(self):
         self.git("tag", "v9-beta", self.old)
