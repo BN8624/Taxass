@@ -348,7 +348,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     }
     const { id, files } = job;
     job = null;
-    send({ id, type: "done", files, todo: msg.todo || [], empty: msg.empty || [], emptyKinds: msg.emptyKinds || [], notes: msg.notes || [] });
+    send({ id, type: "done", files, todo: msg.todo || [], empty: msg.empty || [], results: msg.results || {}, notes: msg.notes || [], trial: msg.trial });
   } else if (msg.type === "leaving") {
     failJob("위하고 화면이 닫히거나 새로고침되었습니다. 다시 받아 주세요.");
   } else if (msg.type === "siteChanged") {

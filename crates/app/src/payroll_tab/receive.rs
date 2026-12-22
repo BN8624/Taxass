@@ -1,5 +1,6 @@
 use super::*;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 // 위하고 파일명은 업체명의 금지문자를 _로 바꾼다. filing::safe_name과 같은 규칙.
 pub(super) fn same_name(saved: &str, seen: &str) -> bool {
@@ -10,18 +11,11 @@ pub(super) fn kind_names(kinds: &[&str]) -> String {
     kinds.iter().filter_map(|key| KEYS.iter().position(|k| k == key).map(|i| TYPES[i])).collect::<Vec<_>>().join(" · ")
 }
 
-const STEP_LABELS: [(&str, &str); 6] = [
-    ("월별 급여대장", "monthly"),
-    ("일용직", "daily"),
-    ("중도퇴사자", "exits"),
-    ("사업소득", "business"),
-    ("기타소득", "other"),
-    ("퇴직소득", "retirement"),
-];
+const STEP_LABELS: [&str; 6] = ["월별 급여대장", "일용직", "중도퇴사자", "사업소득", "기타소득", "퇴직소득"];
 
-/// 도우미가 알린 상태 글자가 자료 이름인지("월별 급여대장 3월", "일용직 다시" 등)
+/// 도우미가 알린 상태 글자가 자료 이름인지("월별 급여대장 3월", "일용직 다시" 등). 화면에 `받는 중`을 붙일 때만 쓴다.
 pub(super) fn is_step(status: &str) -> bool {
-    STEP_LABELS.iter().any(|(label, _)| status.starts_with(label))
+    STEP_LABELS.iter().any(|label| status.starts_with(label))
 }
 
 /// 이번 달과 그 뒤 달은 위하고에 자료가 없어도 급여가 없다는 근거가 되지 않는다.
@@ -46,8 +40,7 @@ impl Fetch {
             "now" => Mark::Now,
             "got" => Mark::Got,
             "none" => Mark::Empty,
-            "check" => Mark::Check,
-            _ => return,
+            _ => Mark::Check,
         };
         if mark == Mark::Now {
             // 끝났다는 말 없이 다음으로 넘어간 자료는 받지 못한 것이다.
@@ -447,9 +440,8 @@ impl PayrollTab {
     pub(super) fn finish(
         &mut self,
         paths: &[PathBuf],
-        todo: &[String],
         empty: &[u32],
-        empty_kinds: &[String],
+        results: &BTreeMap<String, String>,
     ) -> Result<(), String> {
         let b = self.selected()?;
         if self.fetch.target != Some((b.version(), self.period)) {
@@ -468,8 +460,10 @@ impl PayrollTab {
             supplied.push(k);
         }
         let mut types = Vec::new();
-        for k in empty_kinds {
-            let i = KEYS.iter().position(|t| *t == k).filter(|i| *i != 0).ok_or("자료 없음 유형을 확인하세요.")?;
+        let state = |k: &str| results.get(k).map(String::as_str);
+        let filed = supplied.clone();
+        for k in results.keys().filter(|k| *k != "monthly" && state(k) == Some("none")) {
+            let i = KEYS.iter().position(|t| *t == k).ok_or("자료 없음 유형을 확인하세요.")?;
             types.push(i);
             supplied.push(KEYS[i]);
         }
@@ -482,13 +476,14 @@ impl PayrollTab {
         {
             return Err("받은 자료·월이 요청과 다릅니다. 기존 장부를 유지합니다.".into());
         }
-        let named: Vec<&str> =
-            todo.iter().filter_map(|t| STEP_LABELS.iter().find(|(l, _)| l == t).map(|(_, k)| *k)).collect();
-        let mut failed: Vec<&'static str> = requested
-            .iter()
-            .copied()
-            .filter(|k| *k != "monthly" && (named.contains(k) || !supplied.contains(k)))
-            .collect();
+        // 받음이면 파일이 있고 자료 없음이면 파일이 없어야 한다. 그 밖의 상태나 모르는 값은 받지 못한 것으로 본다.
+        let settled = |k: &str| match state(k) {
+            Some("got") => filed.contains(&k),
+            Some("none") => !filed.contains(&k),
+            _ => false,
+        };
+        let mut failed: Vec<&'static str> =
+            requested.iter().copied().filter(|k| *k != "monthly" && !settled(k)).collect();
         if failed.iter().any(|k| matches!(*k, "exits" | "retirement")) {
             for k in ["exits", "retirement"] {
                 if requested.contains(&k) && !failed.contains(&k) {
@@ -496,10 +491,13 @@ impl PayrollTab {
                 }
             }
         }
-        let missing: Vec<u32> = want.iter().copied().filter(|m| !pay.contains(m)).collect();
+        // 급여대장은 달마다 파일과 빈 달로 따로 확인하므로 check·failed여도 받은 달은 쓴다. 모르는 값이면 한 달도 쓰지 않는다.
+        let pay_known = matches!(state("monthly"), None | Some("got" | "none" | "check" | "failed"));
+        let missing: Vec<u32> = want.iter().copied().filter(|m| !pay_known || !pay.contains(m)).collect();
         let (year, now) = (b.ledger().year, today());
-        let (waiting, empty): (Vec<u32>, Vec<u32>) = empty.iter().partition(|m| unfinished(year, **m, now));
-        let keep = |k: &str| k == "monthly" || !failed.contains(&k);
+        let (waiting, empty): (Vec<u32>, Vec<u32>) =
+            empty.iter().filter(|_| pay_known).partition(|m| unfinished(year, **m, now));
+        let keep = |k: &str| if k == "monthly" { pay_known } else { !failed.contains(&k) };
         let files: Vec<Sheet> = list.into_iter().filter(|s| kind_of(s).is_some_and(keep)).collect();
         types.retain(|i| keep(KEYS[*i]));
         let retry = (!failed.is_empty() || !missing.is_empty()).then(|| Retry {
@@ -589,9 +587,9 @@ impl PayrollTab {
                     self.fetch.log.push((text, bad));
                     Ok(())
                 }
-                Event::Done { files, todo, empty, empty_kinds, .. } => {
+                Event::Done { files, empty, results, .. } => {
                     self.fetch.since = None;
-                    self.finish(&files, &todo, &empty, &empty_kinds)
+                    self.finish(&files, &empty, &results)
                 }
             };
             if let Err(e) = r {

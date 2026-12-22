@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use cardsales::bridge::{self, Bridge};
-use cardsales::browser::BrowserKind;
+use cardsales::browser::{BrowserKind, Trouble, trouble};
 use cardsales::credentials::{self, Store};
 use cardsales::fetch::{Account, FetchJob, FetchOutput, check_login, fetch};
 use cardsales::launch::Launcher;
@@ -22,8 +22,20 @@ use crate::widgets::section;
 
 enum Event {
     Log(String),
-    Checked(Result<Account, String>),
-    Fetched(Result<FetchOutput, String>),
+    Checked(Result<Account, Failure>),
+    Fetched(Result<FetchOutput, Failure>),
+}
+
+/// 화면에 보일 문구와, 화면이 따로 다룰 문제의 종류
+struct Failure {
+    trouble: Option<Trouble>,
+    text: String,
+}
+
+impl From<anyhow::Error> for Failure {
+    fn from(e: anyhow::Error) -> Self {
+        Self { trouble: trouble(&e), text: format!("{e:#}") }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -188,7 +200,7 @@ impl CardTab {
         let kind = self.ready().settings.browser;
         let companies = self.ready().store.companies.clone();
         self.rx = Some(spawn_job(ctx.clone(), move |_log| async move {
-            Event::Checked(check_login(kind, cardsales::BASE_URL, &companies).await.map_err(|e| format!("{e:#}")))
+            Event::Checked(check_login(kind, cardsales::BASE_URL, &companies).await.map_err(Failure::from))
         }));
     }
 
@@ -210,7 +222,7 @@ impl CardTab {
             companies: self.ready().store.companies.clone(),
         };
         self.rx = Some(spawn_job(ctx.clone(), move |log| async move {
-            Event::Fetched(fetch(&job, &log).await.map_err(|e| format!("{e:#}")))
+            Event::Fetched(fetch(&job, &log).await.map_err(Failure::from))
         }));
     }
 
@@ -224,11 +236,11 @@ impl CardTab {
                     // 확장 프로그램이 연결되지 않았으면 설치 안내를 펼친다.
                     if let Err(e) = &r {
                         self.show_guide |= self.ready().settings.browser.needs_install_guide()
-                            && e.contains("확장 프로그램과 연결되지 않았습니다");
+                            && e.trouble == Some(Trouble::NotConnected);
                     }
                     self.login = match r {
                         Ok(a) => LoginState::LoggedIn(a),
-                        Err(e) => LoginState::Problem(e),
+                        Err(e) => LoginState::Problem(e.text),
                     };
                     self.finish_job();
                 }
@@ -242,13 +254,13 @@ impl CardTab {
                             self.history.insert(0, o.clone());
                         }
                         Err(e) => {
-                            self.log.push(format!("실패: {e}"));
-                            if e.contains("로그인이 돼 있지 않습니다") {
-                                self.login = LoginState::Problem(e.clone());
+                            self.log.push(format!("실패: {}", e.text));
+                            if e.trouble == Some(Trouble::NotLoggedIn) {
+                                self.login = LoginState::Problem(e.text.clone());
                             }
                         }
                     }
-                    self.last = Some(r);
+                    self.last = Some(r.map_err(|e| e.text));
                     self.finish_job();
                 }
             }
@@ -660,8 +672,29 @@ where
                 let ev = rt.block_on(work(log));
                 send(&tx, ev);
             }
-            Err(e) => send(&tx, Event::Fetched(Err(format!("실행 준비 실패: {e}")))),
+            Err(e) => send(&tx, Event::Fetched(Err(Failure { trouble: None, text: format!("실행 준비 실패: {e}") }))),
         }
     });
     rx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_login_problem_is_told_by_its_kind_not_its_words() {
+        for (trouble, text, asks) in [
+            (Some(Trouble::NotLoggedIn), "문구를 바꿈", true),
+            (Some(Trouble::NotConnected), "문구를 바꿈", false),
+            (None, "로그인이 돼 있지 않습니다", false),
+        ] {
+            let (tx, rx) = channel();
+            let mut tab = CardTab { rx: Some(rx), ..Default::default() };
+            tx.send(Event::Fetched(Err(Failure { trouble, text: text.into() }))).unwrap();
+            tab.poll();
+            assert_eq!(matches!(&tab.login, LoginState::Problem(t) if t == text), asks, "{trouble:?}");
+            assert!(matches!(&tab.last, Some(Err(t)) if t == text));
+        }
+    }
 }

@@ -123,7 +123,7 @@ fn replacing_a_confirmed_input_while_choosing_a_filename_keeps_existing_output()
 
 #[test]
 fn direct_receipt_chooses_nonzero_accounts_and_runs_the_existing_review() -> Result<()> {
-    use crate::payroll_link::{Event as Reply, LedgerAccount, LedgerSite, Link, Wehago};
+    use crate::payroll_link::{Event as Reply, LedgerAccount, LedgerSite, Link, Trial, Wehago};
     use std::sync::Arc;
     let (link, mut rx) = Link::connected();
     let link = Arc::new(link);
@@ -199,21 +199,58 @@ fn direct_receipt_chooses_nonzero_accounts_and_runs_the_existing_review() -> Res
         files: vec![dir.join("가상상사-계정별원장-9월말.xlsx"), dir.join("가상상사-초기이월-9월말.xlsx")],
         todo: vec![],
         empty: vec![],
-        empty_kinds: vec![],
+        results: Default::default(),
         notes: vec!["가짜 시산표 경고".into()],
+        trial: Trial::Noted,
     });
-    frame(&mut tab, &ctx, vec![]);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while tab.is_busy() {
-        tab.poll();
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::yield_now();
-    }
+    let finish = |tab: &mut LedgerTab| {
+        frame(tab, &ctx, vec![]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while tab.is_busy() {
+            tab.poll();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+    };
+    finish(&mut tab);
     let report = &tab.review.as_ref().unwrap().report;
     assert_eq!(report.period.start, site.from);
     assert_eq!(report.period.end.to_string(), "2026-11-30");
     assert_eq!(report.balances.values().copied().collect::<Vec<_>>(), [5700, 3000]);
     assert_eq!(report.coverage.first().map(String::as_str), Some("가짜 시산표 경고"), "시산표 대조 결과는 안내 맨 앞");
+    let request = tab.direct.clone().unwrap().request;
+    let files = tab.files.clone();
+    // 초록 줄은 문구와 상관없이 요청한 계정 수가 맞는 일치 값에서만 나온다.
+    let old = "위하고 합계잔액시산표와 받은 원장의 기말 잔액이 2개 계정 모두 같습니다.";
+    for (note, trial, green) in [
+        ("새 문구", Trial::Match(2), true),
+        (old, Trial::Match(1), false),
+        (old, Trial::Unknown, false),
+        (old, Trial::Noted, false),
+    ] {
+        tab.change_files();
+        tab.fetch = Some(fetch::Fetch::Receiving {
+            since: std::time::Instant::now(),
+            status: String::new(),
+            request: request.clone(),
+            accounts: 2,
+        });
+        link.push_for_test(Reply::Done {
+            files: files.clone(),
+            todo: vec![],
+            empty: vec![],
+            results: Default::default(),
+            notes: vec![note.into()],
+            trial,
+        });
+        finish(&mut tab);
+        let shown = frame(&mut tab, &ctx, vec![]);
+        let has = |text: &str| shown.iter().any(|(s, _)| s.contains(text));
+        assert_eq!(has("✓ 시산표와 2개 계정 잔액이 모두 같습니다."), green, "{trial:?} {shown:?}");
+        assert_eq!(has(note), !green, "{trial:?} {shown:?}");
+        assert_eq!(has("확인하지 못했습니다"), !green && trial != Trial::Noted, "{trial:?} {shown:?}");
+        assert!(tab.review.as_ref().unwrap().report.coverage.iter().any(|l| l == note), "엑셀 안내에는 남는다");
+    }
     tab.change_files();
     click(&mut tab, "위하고에서 받기");
     link.push_for_test(Reply::LedgerAccounts(LedgerSite { gisu: 46, ..site }));
@@ -225,7 +262,7 @@ fn direct_receipt_chooses_nonzero_accounts_and_runs_the_existing_review() -> Res
 }
 
 #[test]
-fn the_open_company_is_received_without_typing_and_a_match_is_green() {
+fn the_open_company_is_received_without_typing() {
     use crate::payroll_link::{Link, Wehago};
     let (link, mut rx) = Link::connected();
     let link = std::sync::Arc::new(link);
@@ -255,9 +292,4 @@ fn the_open_company_is_received_without_typing_and_a_match_is_green() {
         (&probe["type"], &probe["company"], &probe["gisu"], &probe["companyCode"]),
         (&"probeLedger".into(), &"가상상사".into(), &16.into(), &"0000000".into())
     );
-
-    let js = include_str!("../../payroll/extension/content.js");
-    assert!(js.contains("`위하고 합계잔액시산표와 받은 원장의 기말 잔액이 ${codes.length}개 계정 모두 같습니다.`"));
-    assert_eq!(trial_match("위하고 합계잔액시산표와 받은 원장의 기말 잔액이 4개 계정 모두 같습니다."), Some(4));
-    assert_eq!(trial_match("위하고 합계잔액시산표의 기말 잔액과 받은 원장이 다른 계정이 있습니다."), None);
 }

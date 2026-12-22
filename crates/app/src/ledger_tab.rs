@@ -68,12 +68,24 @@ struct VendorWindow {
     current: usize,
 }
 
+/// 위하고에서 바로 받은 원장을 대조할 때 함께 쓰는 것
+#[derive(Clone)]
+struct Direct {
+    request: ledger::DirectReview,
+    /// 결과 안내 맨 앞에 붙는 시산표 대조 문장
+    notes: Vec<String>,
+    /// 요청한 계정이 모두 시산표와 같을 때만 그 계정 수
+    matched: Option<usize>,
+}
+
 struct Review {
     report: Report,
     file_names: Vec<String>,
     filter: Filter,
     selected: BTreeSet<String>,
     vendor: Option<VendorWindow>,
+    /// 시산표와 같은 계정 수와, 초록 줄로 대신할 안내 맨 앞 문장의 수
+    trial: Option<(usize, usize)>,
 }
 
 impl Review {
@@ -98,6 +110,7 @@ impl Review {
             },
             selected: BTreeSet::new(),
             vendor: None,
+            trial: None,
         }
     }
 
@@ -144,7 +157,7 @@ pub struct LedgerTab {
     company_code: String,
     gisu: String,
     /// 위하고에서 받은 두 파일의 요청과, 도우미가 합계잔액시산표와 맞춰 본 결과 문장(결과 안내 맨 앞에 붙인다).
-    direct: Option<(ledger::DirectReview, Vec<String>)>,
+    direct: Option<Direct>,
     files: Vec<PathBuf>,
     error: String,
     /// 저장·인쇄 결과 안내(잠깐 보인다)
@@ -193,14 +206,6 @@ fn badge(ui: &mut egui::Ui, text: &str, (bg, fg): (Color32, Color32)) {
 
 fn primary(text: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(text.to_string()).strong().color(Color32::WHITE)).fill(style::ACCENT)
-}
-
-/// 도우미(content.js)가 시산표와 모두 같을 때만 보내는 문장의 계정 수. 다른 안내는 None.
-fn trial_match(line: &str) -> Option<u32> {
-    line.strip_prefix("위하고 합계잔액시산표와 받은 원장의 기말 잔액이 ")?
-        .strip_suffix("개 계정 모두 같습니다.")?
-        .parse()
-        .ok()
 }
 
 /// 원본 행 위치(날짜 · 시트 n행, 초기이월이면 날짜 대신 `초기이월`)
@@ -271,8 +276,8 @@ impl LedgerTab {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = match direct {
-                Some((request, notes)) => ledger::review_direct_paths(&files, &request).map(|mut report| {
-                    report.coverage.splice(0..0, notes);
+                Some(direct) => ledger::review_direct_paths(&files, &direct.request).map(|mut report| {
+                    report.coverage.splice(0..0, direct.notes);
                     report
                 }),
                 None => ledger::review_paths(&files),
@@ -288,7 +293,9 @@ impl LedgerTab {
         let Some(rx) = &self.job else { return };
         match rx.try_recv() {
             Ok(Ok(report)) => {
-                self.review = Some(Review::new(report, &self.files));
+                let mut review = Review::new(report, &self.files);
+                review.trial = self.direct.as_ref().and_then(|d| Some((d.matched?, d.notes.len())));
+                self.review = Some(review);
                 self.job = None;
             }
             Ok(Err(message)) => {
@@ -561,17 +568,11 @@ impl LedgerTab {
                 action = Some(Action::ConfirmCompany);
             }
         }
-        for line in &report.coverage {
-            if let Some(count) = trial_match(line) {
-                crate::widgets::strip(
-                    ui,
-                    Some(true),
-                    &format!("✓ 시산표와 {count}개 계정 잔액이 모두 같습니다."),
-                    None,
-                );
-            } else {
-                ui.label(RichText::new(format!("· {line}")).color(Color32::from_rgb(0x7A, 0x43, 0x00)));
-            }
+        if let Some((count, _)) = review.trial {
+            crate::widgets::strip(ui, Some(true), &format!("✓ 시산표와 {count}개 계정 잔액이 모두 같습니다."), None);
+        }
+        for line in report.coverage.iter().skip(review.trial.map_or(0, |(_, notes)| notes)) {
+            ui.label(RichText::new(format!("· {line}")).color(Color32::from_rgb(0x7A, 0x43, 0x00)));
         }
         ui.add_space(6.0);
 

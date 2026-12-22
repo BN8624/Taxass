@@ -8,15 +8,17 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-use crate::browser::{AccountId, FetchRequest, FetchResult, JobOutput};
+use crate::browser::{AccountId, FetchRequest, FetchResult, JobOutput, Problem, Trouble};
 use crate::site::MerchantGroup;
 
 const JOB_SCRIPT: &str = include_str!("ego_job.js");
 /// 에고라이트에서 이 앱이 쓰는 작업공간 이름.
 const SPACE_NAME: &str = "card_sales";
 
-/// 로그인돼 있지 않을 때의 안내.
-pub const NOT_LOGGED_IN: &str = "에고라이트에 cardsales.or.kr 로그인이 돼 있지 않습니다. 에고라이트에서 받을 계정으로 먼저 로그인한 뒤 다시 눌러 주세요";
+const NOT_LOGGED_IN: Problem = Problem(
+    Trouble::NotLoggedIn,
+    "에고라이트에 cardsales.or.kr 로그인이 돼 있지 않습니다. 에고라이트에서 받을 계정으로 먼저 로그인한 뒤 다시 눌러 주세요",
+);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,7 +138,7 @@ impl Ego {
         }
         let status = child.wait().await?;
         if p.not_logged_in {
-            bail!(NOT_LOGGED_IN);
+            return Err(NOT_LOGGED_IN.into());
         }
         if !status.success() || !p.done {
             if other.iter().any(|l| l.contains("Control of this task space is with the user")) {

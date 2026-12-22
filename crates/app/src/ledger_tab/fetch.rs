@@ -1,5 +1,5 @@
-use super::{LedgerTab, primary, won};
-use crate::payroll_link::{self, Event, LedgerSite, Open, Screen, Want};
+use super::{Direct, LedgerTab, primary, won};
+use crate::payroll_link::{self, Event, LedgerSite, Open, Screen, Trial, Want};
 use crate::{style, widgets};
 use chrono::{Datelike, Months, NaiveDate};
 use eframe::egui;
@@ -9,9 +9,11 @@ use std::time::{Duration, Instant};
 pub(super) enum Fetch {
     Loading(Instant),
     Choose { site: LedgerSite, codes: BTreeSet<String>, cutoff: Option<NaiveDate> },
-    Receiving { since: Instant, status: String, request: ledger::DirectReview },
+    Receiving { since: Instant, status: String, request: ledger::DirectReview, accounts: usize },
 }
 
+const UNSURE_TRIAL: &str =
+    "위하고 합계잔액시산표와 대조한 결과를 확인하지 못했습니다. 시산표의 기말 잔액과 직접 맞춰 보세요.";
 const MAIN_ACCOUNTS: [&str; 4] = ["외상매출금", "공사미수금", "외상매입금", "미지급금"];
 
 fn main_rank(name: &str) -> Option<usize> {
@@ -101,14 +103,18 @@ impl LedgerTab {
                     self.fetch = None;
                     return;
                 }
-                Event::Done { files, todo, notes, .. } => {
-                    if let Some(Fetch::Receiving { request, .. }) = self.fetch.take()
+                Event::Done { files, todo, mut notes, trial, .. } => {
+                    if let Some(Fetch::Receiving { request, accounts, .. }) = self.fetch.take()
                         && files.len() == 2
                         && todo.is_empty()
                     {
                         self.take_files(files);
                         if self.error.is_empty() {
-                            self.direct = Some((request, notes));
+                            let matched = (trial == Trial::Match(accounts)).then_some(accounts);
+                            if matched.is_none() && trial != Trial::Noted {
+                                notes.insert(0, UNSURE_TRIAL.into());
+                            }
+                            self.direct = Some(Direct { request, notes, matched });
                             self.start(ctx);
                         }
                     } else {
@@ -325,10 +331,12 @@ impl LedgerTab {
                         end: site.to,
                         cutoff: *cutoff,
                     };
-                    self.fetch =
-                        Some(Fetch::Receiving {
-                            since: Instant::now(), status: "위하고 응답 대기 중".into(), request
-                        });
+                    self.fetch = Some(Fetch::Receiving {
+                        since: Instant::now(),
+                        status: "위하고 응답 대기 중".into(),
+                        request,
+                        accounts: codes.len(),
+                    });
                     ctx.request_repaint();
                 }
                 Err(e) => {

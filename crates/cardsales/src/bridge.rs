@@ -9,11 +9,16 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::browser::{AccountId, FetchRequest, FetchResult, JobOutput};
+use crate::browser::{AccountId, FetchRequest, FetchResult, JobOutput, Problem, Trouble};
 
-/// 로그인 확인 안내 (화면이 이 문구로 로그인 문제를 알아본다).
-pub const NOT_LOGGED_IN: &str = "브라우저에 cardsales.or.kr 로그인이 돼 있지 않습니다. 크롬·엣지에서 받을 계정으로 먼저 로그인한 뒤 다시 눌러 주세요";
-const NOT_CONNECTED: &str = "크롬·엣지 확장 프로그램과 연결되지 않았습니다. 확장 프로그램을 설치했는지, 브라우저가 켜져 있는지 확인해 주세요 (브라우저를 켠 뒤 30초쯤 걸릴 수 있습니다)";
+const NOT_LOGGED_IN: Problem = Problem(
+    Trouble::NotLoggedIn,
+    "브라우저에 cardsales.or.kr 로그인이 돼 있지 않습니다. 크롬·엣지에서 받을 계정으로 먼저 로그인한 뒤 다시 눌러 주세요",
+);
+const NOT_CONNECTED: Problem = Problem(
+    Trouble::NotConnected,
+    "크롬·엣지 확장 프로그램과 연결되지 않았습니다. 확장 프로그램을 설치했는지, 브라우저가 켜져 있는지 확인해 주세요 (브라우저를 켠 뒤 30초쯤 걸릴 수 있습니다)",
+);
 const NO_TAB: &str =
     "크롬·엣지에 cardsales.or.kr 탭이 없습니다. 브라우저에서 사이트에 로그인해 두고 그 탭을 닫지 말아 주세요";
 
@@ -195,7 +200,7 @@ impl Extension {
     }
 
     pub async fn run(&mut self, requests: &[FetchRequest], finish: bool) -> Result<JobOutput> {
-        let bridge = self.bridge.clone().context(NOT_CONNECTED)?;
+        let bridge = self.bridge.clone().ok_or(NOT_CONNECTED)?;
         if self.pinned.is_none() {
             if !requests.is_empty() {
                 bail!("카드매출 받기 전 로그인 확인이 필요합니다");
@@ -219,7 +224,7 @@ impl Extension {
                 }
             }
             if has_tab {
-                bail!(NOT_LOGGED_IN);
+                return Err(NOT_LOGGED_IN.into());
             }
             if let Some(e) = last_err {
                 return Err(e);
@@ -228,7 +233,7 @@ impl Extension {
                 if let Some(e) = bridge.error() {
                     bail!("{e}");
                 }
-                bail!(NOT_CONNECTED);
+                return Err(NOT_CONNECTED.into());
             }
             bail!(NO_TAB);
         }
@@ -262,6 +267,29 @@ impl Extension {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn login_and_connection_problems_carry_their_kind() {
+        use crate::browser::trouble;
+        let run = async |bridge: Option<Arc<Bridge>>| {
+            let mut site = Extension { base: "https://x".into(), bridge, pinned: None };
+            let e = site.run(&[], false).await.err().unwrap();
+            trouble(&e.context("덧붙인 설명"))
+        };
+        assert_eq!(run(None).await, Some(Trouble::NotConnected));
+        assert_eq!(run(Some(Default::default())).await, Some(Trouble::NotConnected));
+        for (reply, kind) in [("not_logged_in", Some(Trouble::NotLoggedIn)), ("no_tab", None), ("새 답", None)] {
+            let (tx, mut rx) = mpsc::unbounded_channel::<(Value, oneshot::Sender<Value>)>();
+            let bridge = Arc::new(Bridge::default());
+            bridge.clients.lock().unwrap().push(Client { id: 1, browser: Default::default(), tx });
+            tokio::spawn(async move {
+                while let Some((_, tx)) = rx.recv().await {
+                    let _ = tx.send(json!({"type": reply}));
+                }
+            });
+            assert_eq!(run(Some(bridge)).await, kind, "{reply}");
+        }
+    }
 
     #[tokio::test]
     async fn changed_or_unidentified_batch_never_replaces_the_monthly_export() {

@@ -476,7 +476,10 @@
       return answered && f[index]?.replace(".", "") === from && f[index + 1]?.replace(".", "") === end;
     });
   }
-  const NONE = "자료 없음(다시 조회해도 없음)";
+  // 받은 결과는 문구가 아니라 state로만 판단한다. got(받음)·none(자료 없음)이 아니면 모두 사람이 확인할 것이다.
+  const result = (state, text) => ({ state, text });
+  const settledState = (state) => state === "got" || state === "none";
+  const NONE = result("none", "자료 없음(다시 조회해도 없음)");
 
   // 월 조회 뒤 구분이 비어 있으면 위하고가 아직 급여 자료를 다 불러오지 않았을 수 있다.
   async function loadMonth(mm) {
@@ -1117,12 +1120,12 @@
     }
     return monthlyDirectResult(progress);
   }
+  const monthlyState = ({got, none, check}) => check.length ? "check" : none.length && !got.length ? "none" : "got";
   function monthlyDirectResult({got, none, check}) {
-    return (
+    return result(monthlyState({got, none, check}),
       `서버에서 ${got.length}개월 받음` +
       (none.length ? `, 자료 없음 ${none.join("·")}월` : "") +
-      (check.length ? `, 확인 필요 ${check.join("·")}월(지급일·사원 명단·필수 합계를 확인해 주세요)` : "")
-    );
+      (check.length ? `, 확인 필요 ${check.join("·")}월(지급일·사원 명단·필수 합계를 확인해 주세요)` : ""));
   }
   // 확인한 파일·빈 달은 유지하고, 서버가 막힌 달 이후만 화면으로 받는다.
   async function monthly(ctx) {
@@ -1134,10 +1137,12 @@
       ctx.log(`서버에서 바로 받지 못해 화면으로 받습니다: ${e.message}`, true);
       const months = ctx.months.filter((m) => !progress.got.includes(m) && !progress.none.includes(m) && !progress.check.includes(m));
       const pending = { ...ctx, months, empty: [] };
-      const prior = months.length !== ctx.months.length ? monthlyDirectResult(progress) + "; " : "";
-      const text = await monthlyScreen(pending);
+      const prior = months.length !== ctx.months.length ? monthlyDirectResult(progress) : null;
+      const rest = await monthlyScreen(pending);
       ctx.empty = [...new Set([...progress.none, ...pending.empty])];
-      return prior + text;
+      if (!prior) return rest;
+      const state = [prior.state, rest.state].find((s) => !settledState(s)) ?? (prior.state === rest.state ? rest.state : "got");
+      return result(state, `${prior.text}; ${rest.text}`);
     }
   }
 
@@ -1146,7 +1151,7 @@
     const name = `${ctx.company}-${kind}-${ctx.year}.xlsx`;
     // 끝맺음 검사(suffix)는 월별 급여대장 전용이라 배경 스크립트가 연월 파일로만 받아 준다. 연간 자료는 비워 둔다.
     await saveFile(`${ctx.folder}/${name}`, xlsx(grid), name, "");
-    return "서버에서 받음";
+    return result("got", "서버에서 받음");
   }
   const list = (v, what) => {
     if (!Array.isArray(v)) throw new ApiError(`${what}을(를) 읽지 못했습니다`);
@@ -1234,7 +1239,7 @@
   }
   // 중도퇴사자는 급여가 있을 때만 필요하다(사용자). 12개월 모두 급여가 없으면 받지 않는다.
   function exits(ctx) {
-    return ctx.empty.length === 12 ? "급여가 없어 받지 않음" : viaServer(ctx, "중도퇴사자", exitsDirect, exitsScreen);
+    return ctx.empty.length === 12 ? result("none", "급여가 없어 받지 않음") : viaServer(ctx, "중도퇴사자", exitsDirect, exitsScreen);
   }
   function business(ctx) {
     return viaServer(ctx, "사업소득", businessDirect, (c) => incomeList(c, "사업소득조회", "사업소득"));
@@ -1286,12 +1291,11 @@
     }
     // 급여가 없는 달(복사할지 묻는 창이 뜬 달)은 앱이 0으로 집계하도록 알린다.
     ctx.empty = none;
-    return (
+    return result(monthlyState({got, none, check}),
       (fallbacks ? `(구분 목록 상자 ${fallbacks}번) ` : "") +
       `${got.length}개월 받음` +
       (none.length ? `, 자료 없음 ${none.join("·")}월` : "") +
-      (check.length ? `, 확인 필요 ${check.join("·")}월(손으로 받아 주세요)` : "")
-    );
+      (check.length ? `, 확인 필요 ${check.join("·")}월(손으로 받아 주세요)` : ""));
   }
 
   async function dailyScreen(ctx) {
@@ -1319,9 +1323,9 @@
     await queryOrFail();
     const g = await annualGrid(ctx, () => gridBelow("2.소득자 인적사항"),
       hint === "일용직 급여일괄입력" ? "/smarta/swsa0113/payment/" : "/smarta/swsa0108/submission/", 1);
-    if (!g) return `${NONE}(${hint})`;
+    if (!g) return result("none", `${NONE.text}(${hint})`);
     await exportGrid(g, 60, `${ctx.folder}/${ctx.company}-일용직-${ctx.year}.xlsx`);
-    return `받음(${hint})`;
+    return result("got", `받음(${hint})`);
   }
 
   async function exitsScreen(ctx) {
@@ -1339,7 +1343,7 @@
     if (!g) return NONE;
     // 머리글이 세 줄(약 80px)이라 그 아래 첫 사람 줄을 우클릭한다.
     await exportGrid(g, 100, `${ctx.folder}/${ctx.company}-중도퇴사자-${ctx.year}.xlsx`);
-    return "받음";
+    return result("got", "받음");
   }
 
   async function incomeList(ctx, name, kind) {
@@ -1351,7 +1355,7 @@
     const g = await annualGrid(ctx, () => gridBelow(null), kind === "사업소득" ? "/smarta/swbu0103/tab1/" : "/smarta/swet0107/other/tab01", 1);
     if (!g) return NONE;
     await exportGrid(g, 40, `${ctx.folder}/${ctx.company}-${kind}-${ctx.year}.xlsx`);
-    return "받음";
+    return result("got", "받음");
   }
 
   async function retirementScreen(ctx) {
@@ -1361,7 +1365,7 @@
     const g = await annualGrid(ctx, () => gridBelow(null), "/smarta/swre0103/retire/", 0);
     if (!g) return NONE;
     await exportGrid(g, 40, `${ctx.folder}/${ctx.company}-퇴직소득-${ctx.year}.xlsx`);
-    return "받음";
+    return result("got", "받음");
   }
 
   // [이름, 함수, 앱이 고르는 키]. 급여대장만 귀속월을 순회하고 나머지는 연간 한 번이다.
@@ -1400,7 +1404,8 @@
     const started = Date.now();
     const sec = (t) => `${Math.round((Date.now() - t) / 1000)}초`;
     const todo = [];
-    const emptyKinds = [];
+    // 자료 키 → got·none·check·failed. 앱은 이 값과 받은 파일로만 판단한다.
+    const results = {};
     if (steps.length < STEPS.length) ui.log(`받을 자료: ${steps.map((s) => s[0]).join(", ")}`);
     try {
       steps: for (const [index, [label, fn, kind]] of steps.entries()) {
@@ -1409,14 +1414,12 @@
         // 실패하면 메인화면으로 돌아가 그 자료만 한 번 더 받는다.
         for (let attempt = 1; attempt <= 2; attempt++) {
           ui.status(attempt === 1 ? label : `${label} 다시`);
-          let text;
-          let failed = false;
+          let done;
           try {
             if (fault(`step:${label}`)) throw new Error("시험용 실패");
-            text = await fn(ctx);
+            done = await fn(ctx);
           } catch (e) {
-            text = `실패 - ${e.message}`;
-            failed = true;
+            done = result("failed", `실패 - ${e.message}`);
           }
           if (stopped) throw new Error(stopReason);
           try {
@@ -1424,17 +1427,22 @@
           } catch (e) {
             if (stopped) throw new Error(stopReason);
             ui.log(`멈춤 - ${e.message}`, true);
-            todo.push(...steps.slice(index).map(([name]) => name));
+            for (const [name, , key] of steps.slice(index)) {
+              todo.push(name);
+              results[key] = "failed";
+            }
             break steps;
           }
-          if (failed && attempt === 1) {
+          const text = done?.text ?? "결과를 알 수 없습니다";
+          const state = settledState(done?.state) || done?.state === "failed" ? done.state : "check";
+          if (state === "failed" && attempt === 1) {
             ui.log(`${label}: ${text} → 한 번 더 합니다`);
             continue;
           }
-          const bad = failed || text.includes("확인 필요");
-          if (kind !== "monthly") ui.progress?.(kind, 0, bad ? "check" : text.startsWith(NONE) ? "none" : "got");
+          const bad = !settledState(state);
+          results[kind] = state;
+          if (kind !== "monthly") ui.progress?.(kind, 0, bad ? "check" : state);
           if (bad) todo.push(label);
-          else if (text.startsWith(NONE) || (kind === "exits" && ctx.empty.length === 12)) emptyKinds.push(kind);
           ui.log(`${label}: ${text} (${sec(t)})`, bad);
           break;
         }
@@ -1446,7 +1454,7 @@
       running = false;
       ui.status("끝");
     }
-    return { todo, empty: ctx.empty, emptyKinds };
+    return { todo, empty: ctx.empty, results };
   }
 
   // ---------- 부가세: 회계 매입매출장 ----------
@@ -1715,7 +1723,8 @@
     const notes = [];
     if (bad.length) notes.push(`위하고 합계잔액시산표의 기말 잔액과 받은 원장이 다른 계정이 있습니다. 차변·대변과 누락 여부를 확인하세요: ${bad.join(", ")}`);
     if (unknown.length) notes.push(`시산표의 계정 줄 또는 잔액 방향을 특정할 수 없어 대조하지 못했습니다: ${unknown.join(", ")}`);
-    return notes.length ? notes : [`위하고 합계잔액시산표와 받은 원장의 기말 잔액이 ${codes.length}개 계정 모두 같습니다.`];
+    if (!notes.length) notes.push(`위하고 합계잔액시산표와 받은 원장의 기말 잔액이 ${codes.length}개 계정 모두 같습니다.`);
+    return { notes, trial: { state: bad.length ? "differs" : unknown.length ? "unchecked" : "match", accounts: codes.length } };
   }
 
   function ledgerBooks(ledger, opening, codes, { range, accounts, keys }, company) {
@@ -1801,15 +1810,16 @@
         sDate: from, eDate: to, p_vat_sDate: from, p_vat_eDate: to, ty_year: 0, gubun: 1, cd_acctits,
       }, true);
       ui.status("합계잔액시산표 조회 중");
-      let notes;
+      let notes, trial;
       try {
-        const trial = await wehago(keys, "/smarta/sacl0104/account/", {
+        const sheet = await wehago(keys, "/smarta/sacl0104/account/", {
           div: 1, ac_start_date: from, search_date: to, yn_private: 1, yn_netamount: 1,
         });
-        notes = ledgerTrial(ledger, trial, scope.codes);
+        ({ notes, trial } = ledgerTrial(ledger, sheet, scope.codes));
       } catch (e) {
         if (e.message === CHANGED) throw e;
         notes = [`위하고 합계잔액시산표를 받지 못해 원장이 빠짐없는지 대조하지 못했습니다. (${e.message})`];
+        trial = { state: "unchecked", accounts: scope.codes.length };
       }
       front();
       const books = ledgerBooks(ledger, opening, scope.codes, scope.ledger, scope.company);
@@ -1821,8 +1831,8 @@
         await saveFile(`${folder}/${name}`, books[i], name, "");
       }
       ui.log(`${scope.codes.length}개 계정의 두 파일을 받았습니다.`);
-      for (const note of notes) ui.log(note, !note.includes("모두 같습니다"));
-      return { todo: [], notes };
+      for (const note of notes) ui.log(note, trial.state !== "match");
+      return { todo: [], notes, trial };
     } finally {
       running = false;
       ui.status("끝");

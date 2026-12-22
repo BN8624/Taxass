@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{Datelike, NaiveDate};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// 확장 프로그램이 찾는 연결 도우미 이름 (crates/payroll/extension/background.js 의 HOST와 같아야 함).
 pub const HOST_NAME: &str = "com.taxass.payroll";
@@ -147,17 +147,30 @@ pub enum Event {
     },
     /// 다 받았다: 받은 파일 전체 경로와 손으로 확인할 자료 이름.
     /// `empty`: 위하고에서 급여가 없는 달로 확인한 월(복사할지 묻는 창이 뜬 달)
-    /// empty_kinds: 빈 표로 확인한 연간 자료의 키. 누락·실패와 구별한다.
+    /// results: 자료 키 → 도우미가 알린 상태(got·none·check·failed). 뜻은 받는 쪽이 정하고, 모르는 값은 정상으로 보지 않는다.
     Done {
         files: Vec<PathBuf>,
         todo: Vec<String>,
         empty: Vec<u32>,
-        empty_kinds: Vec<String>,
+        results: BTreeMap<String, String>,
         /// 거래처원장 받기에서 위하고 합계잔액시산표와 맞춰 본 결과 문장. 결과 화면 안내에 붙인다.
         notes: Vec<String>,
+        trial: Trial,
     },
     /// 받는 중에 멈췄다(탭이 닫힘 등).
     Failed(String),
+}
+
+/// 거래처원장 받기에서 위하고 합계잔액시산표와 맞춰 본 결과. 문구(notes)로 판단하지 않는다.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Trial {
+    /// 이 수만큼의 계정이 모두 같다.
+    Match(usize),
+    /// 다르거나 대조하지 못했고, 까닭이 notes에 있다.
+    Noted,
+    /// 도우미가 알리지 않았거나 모르는 값. 같다고 보지 않는다.
+    #[default]
+    Unknown,
 }
 
 /// 확장 프로그램의 인사말: 브라우저 이름과 확장 버전(버전을 적지 않던 예전 확장은 빈 글자).
@@ -210,8 +223,16 @@ fn parse(v: &Value) -> Option<Result<Event, Hello>> {
         "done" => Event::Done {
             files: list("files").into_iter().map(PathBuf::from).collect(),
             todo: list("todo"),
-            empty_kinds: list("emptyKinds"),
+            results: v["results"]
+                .as_object()
+                .map(|m| m.iter().map(|(k, s)| (k.clone(), s.as_str().unwrap_or_default().into())).collect())
+                .unwrap_or_default(),
             notes: list("notes"),
+            trial: match (v["trial"]["state"].as_str(), v["trial"]["accounts"].as_u64()) {
+                (Some("match"), Some(n)) if n > 0 => Trial::Match(n as usize),
+                (Some("differs" | "unchecked"), _) => Trial::Noted,
+                _ => Trial::Unknown,
+            },
             empty: v["empty"]
                 .as_array()
                 .map(|a| {
@@ -915,14 +936,15 @@ mod tests {
         );
         assert_eq!(
             parse(
-                r#"{"type":"done","files":["C:\\d\\가짜-202401.xlsx"],"todo":["퇴직소득"],"empty":[3,13,4],"notes":["맞음"]}"#
+                r#"{"type":"done","files":["C:\\d\\가짜-202401.xlsx"],"todo":["퇴직소득"],"empty":[3,13,4],"results":{"retirement":"check","daily":7},"notes":["맞음"],"trial":{"state":"match","accounts":4}}"#
             ),
             Some(Ok(Event::Done {
                 files: vec![PathBuf::from(r"C:\d\가짜-202401.xlsx")],
                 todo: vec!["퇴직소득".into()],
-                empty_kinds: vec![],
+                results: [("daily", ""), ("retirement", "check")].map(|(k, s)| (k.into(), s.into())).into(),
                 empty: vec![3, 4],
-                notes: vec!["맞음".into()]
+                notes: vec!["맞음".into()],
+                trial: Trial::Match(4),
             }))
         );
         assert!(matches!(
@@ -1329,7 +1351,7 @@ mod tests {
         w.write_all(format!("{{\"id\":{},\"type\":\"started\"}}\n", sent["id"]).as_bytes()).await.unwrap();
         for msg in [
             json!({"type":"done","id":probe_id,"files":["stale.xlsx"]}),
-            json!({"type":"done","id":sent["id"],"files":[],"todo":[],"emptyKinds":["exits"]}),
+            json!({"type":"done","id":sent["id"],"files":[],"todo":[],"results":{"exits":"none"}}),
         ] {
             w.write_all(format!("{msg}\n").as_bytes()).await.unwrap();
         }
@@ -1344,8 +1366,9 @@ mod tests {
                     files: vec![],
                     todo: vec![],
                     empty: vec![],
-                    empty_kinds: vec!["exits".into()],
-                    notes: vec![]
+                    results: [("exits".into(), "none".into())].into(),
+                    notes: vec![],
+                    trial: Trial::Unknown,
                 },
             ]
         );

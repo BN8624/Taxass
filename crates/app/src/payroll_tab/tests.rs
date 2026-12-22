@@ -28,9 +28,28 @@ fn receive(
     t: &mut PayrollTab,
     kinds: &[&'static str],
     files: Vec<PathBuf>,
-    todo: &[&str],
+    failed: &[&str],
     empty: &[u32],
     absent: &[&str],
+) {
+    let state = |k: &&str| {
+        if failed.contains(k) {
+            "check"
+        } else if absent.contains(k) {
+            "none"
+        } else {
+            "got"
+        }
+    };
+    let results: Vec<_> = kinds.iter().map(|k| (*k, state(k))).collect();
+    receive_states(t, kinds, files, empty, &results);
+}
+fn receive_states(
+    t: &mut PayrollTab,
+    kinds: &[&'static str],
+    files: Vec<PathBuf>,
+    empty: &[u32],
+    results: &[(&str, &str)],
 ) {
     let b = t.selected().unwrap();
     let months = if kinds.contains(&"monthly") { b.months(t.period).unwrap() } else { vec![] };
@@ -41,14 +60,18 @@ fn receive(
         months,
         ..Fetch::default()
     };
-    let done = Event::Done {
+    poll(t, vec![Event::Started, done(files, empty, results)]);
+}
+
+fn done(files: Vec<PathBuf>, empty: &[u32], results: &[(&str, &str)]) -> Event {
+    Event::Done {
         files,
-        todo: todo.iter().map(|k| k.to_string()).collect(),
+        todo: vec![],
         empty: empty.to_vec(),
-        empty_kinds: absent.iter().map(|k| k.to_string()).collect(),
+        results: results.iter().map(|(k, s)| (k.to_string(), s.to_string())).collect(),
         notes: vec![],
-    };
-    poll(t, vec![Event::Started, done]);
+        trial: Default::default(),
+    }
 }
 
 fn sal(m: u32) -> PathBuf {
@@ -85,7 +108,7 @@ fn partial_download_applies_what_arrived_and_retries_only_the_rest() {
     let mut t = tab();
     t.period = Period::First;
     let kinds = ["monthly", "exits", "daily", "retirement"];
-    receive(&mut t, &kinds, vec![sal(2)], &["월별 급여대장", "퇴직소득"], &[3, 4, 5, 6], &["exits", "daily"]);
+    receive(&mut t, &kinds, vec![sal(2)], &["monthly", "retirement"], &[3, 4, 5, 6], &["exits", "daily"]);
     let b = t.selected().unwrap();
     assert_eq!(b.status()[0][1], Status::Missing);
     assert_eq!(b.status()[0][2], Status::Data);
@@ -116,18 +139,55 @@ fn partial_download_applies_what_arrived_and_retries_only_the_rest() {
     assert_eq!(run["kinds"], serde_json::json!(["monthly", "exits", "retirement"]));
 
     assert_eq!(t.fetch.months, [1]);
-    let done = Event::Done {
-        files: vec![sal(1)],
-        todo: vec![],
-        empty: vec![],
-        empty_kinds: vec!["exits".into(), "retirement".into()],
-        notes: vec![],
-    };
+    let done = done(vec![sal(1)], &[], &[("monthly", "got"), ("exits", "none"), ("retirement", "none")]);
     t.wehago.as_ref().unwrap().link.push_for_test(done);
     t.poll_fetch();
     assert!(t.error.is_empty(), "{}", t.error);
     assert!(t.retry.is_none());
     assert_eq!(t.selected().unwrap().status()[0][1], Status::Data);
+}
+#[test]
+fn a_state_the_app_does_not_know_is_never_taken_as_received_or_empty() {
+    let daily = || {
+        let p =
+            std::env::temp_dir().join(format!("taxass-state-{}", std::process::id())).join("가상상사-일용직-2024.xlsx");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::copy(fixture("일용직급여.xlsx"), &p).unwrap();
+        p
+    };
+    // 파일이 왔는데 상태가 없거나(예전 도우미) 모르거나 어긋남, 파일 없이 받음이라고 함
+    for (files, states) in [
+        (vec![daily()], vec![]),
+        (vec![daily()], vec![("daily", "partial")]),
+        (vec![daily()], vec![("daily", "")]),
+        (vec![daily()], vec![("daily", "none")]),
+        (vec![], vec![("daily", "got")]),
+        (vec![], vec![("daily", "empty")]),
+        (vec![], vec![]),
+    ] {
+        let mut t = tab();
+        receive_states(&mut t, &["daily"], files, &[], &states);
+        assert_eq!(t.selected().unwrap().status()[3][1], Status::Missing, "{states:?}");
+        assert_eq!(t.retry.as_ref().unwrap().kinds, ["daily"], "{states:?}");
+        assert!(t.error.contains("다시 받기"), "{states:?} {}", t.error);
+    }
+    // 급여대장은 모르는 상태면 한 달도 쓰지 않고 전부 다시 받는다.
+    let mut t = tab();
+    t.period = Period::First;
+    receive_states(&mut t, &["monthly"], vec![sal(1), sal(2)], &[3, 4, 5, 6], &[("monthly", "partial")]);
+    assert_eq!(t.selected().unwrap().status()[0], [Status::Missing; 13]);
+    assert_eq!(t.retry.as_ref().unwrap().months, [1, 2, 3, 4, 5, 6]);
+    // 알려진 실패나 말없이 끊긴 때는 달마다 확인한 것까지 쓴다.
+    for states in [vec![("monthly", "failed")], vec![]] {
+        let mut t = tab();
+        t.period = Period::First;
+        receive_states(&mut t, &["monthly"], vec![sal(1), sal(2)], &[3], &states);
+        assert_eq!(t.selected().unwrap().status()[0][1..4], [Status::Data, Status::Data, Status::Empty]);
+        assert_eq!(t.retry.as_ref().unwrap().months, [4, 5, 6]);
+    }
+    let mut f = Fetch::default();
+    f.mark("daily", 0, "partial");
+    assert_eq!(f.mark_at(KEYS.iter().position(|k| *k == "daily").unwrap(), 1), Some(receive::Mark::Check));
 }
 #[test]
 fn retry_skips_what_was_confirmed_empty_after_the_download() {
@@ -296,16 +356,7 @@ fn late_result_is_ignored_after_book_change() {
         ..Default::default()
     };
     t.open_book(employee("002"), 2024).unwrap();
-    poll(
-        &mut t,
-        vec![Event::Done {
-            files: vec![],
-            todo: vec![],
-            empty: vec![],
-            empty_kinds: vec!["daily".into()],
-            notes: vec![],
-        }],
-    );
+    poll(&mut t, vec![done(vec![], &[], &[("daily", "none")])]);
     assert!(!t.selected().unwrap().ledger().has_daily);
     assert!(t.error.contains("장부"));
 }
@@ -443,13 +494,7 @@ fn stopping_a_fetch_cancels_it_and_ignores_files_that_arrive_late() {
     assert!(t.fetch.since.is_none());
     assert_eq!(msgs(&mut sent), [serde_json::json!({"type":"cancel", "id":run["id"], "reason":"user"})]);
     assert!(t.fetch.log.last().unwrap().0.contains("멈췄습니다"));
-    link.push_for_test(Event::Done {
-        files: vec![sal(1)],
-        todo: vec![],
-        empty: vec![],
-        empty_kinds: vec![],
-        notes: vec![],
-    });
+    link.push_for_test(done(vec![sal(1)], &[], &[("monthly", "got")]));
     t.poll_fetch();
     assert_eq!(t.selected().unwrap().status()[0][1], Status::Missing, "멈춘 뒤 온 파일은 넣지 않는다");
     t.stop_fetch();
@@ -478,7 +523,7 @@ fn audit_other_window_changed_the_book_so_output_is_not_current() {
 #[test]
 fn months_that_have_not_ended_stay_unfilled_and_do_not_make_everyone_a_leaver() {
     TODAY.with(|t| t.set(chrono::NaiveDate::from_ymd_opt(2024, 8, 15)));
-    for (todo, absent) in [(vec!["중도퇴사자"], vec![]), (vec![], vec!["exits"])] {
+    for (todo, absent) in [(vec!["exits"], vec![]), (vec![], vec!["exits"])] {
         let mut t = tab();
         let failed = !todo.is_empty();
         receive(&mut t, &["monthly", "exits"], (1..=6).map(sal).collect(), &todo, &[7, 8, 9, 10, 11, 12], &absent);
@@ -491,7 +536,7 @@ fn months_that_have_not_ended_stay_unfilled_and_do_not_make_everyone_a_leaver() 
     }
     TODAY.with(|t| t.set(chrono::NaiveDate::from_ymd_opt(2024, 7, 1)));
     let mut t = tab();
-    receive(&mut t, &["monthly", "exits"], (1..=6).map(sal).collect(), &["중도퇴사자"], &[7, 8, 9, 10, 11, 12], &[]);
+    receive(&mut t, &["monthly", "exits"], (1..=6).map(sal).collect(), &["exits"], &[7, 8, 9, 10, 11, 12], &[]);
     let stays = t.selected().unwrap().ledger().employees.iter().filter(|e| e.inferred_exit == Some(6)).count();
     assert_eq!(stays, 0, "오지 않은 달을 근거로 6월 퇴사를 추정하지 않는다");
     let before = t.selected().unwrap().version();
@@ -503,7 +548,7 @@ fn months_that_have_not_ended_stay_unfilled_and_do_not_make_everyone_a_leaver() 
         ..Fetch::default()
     };
     t.error.clear();
-    t.finish(&[], &[], &[7, 8, 9, 10, 11, 12], &[]).unwrap();
+    t.finish(&[], &[7, 8, 9, 10, 11, 12], &[("monthly".into(), "none".into())].into()).unwrap();
     assert!(t.retry.is_none() && t.error.is_empty());
     assert_eq!(before, t.selected().unwrap().version());
     // 사람이 체크하면 끝나지 않은 달도 급여 없음으로 둔다.

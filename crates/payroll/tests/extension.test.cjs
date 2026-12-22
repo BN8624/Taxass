@@ -108,6 +108,11 @@ async function browser(manual = false, start = scoped) {
         retirementScreen = (c) => fn("퇴직소득", c);
       },
     };
+    window.answers = (byKind) => {
+      menu = goMain = async () => {};
+      makePanel = () => ({ log() {}, status() {} });
+      for (const step of STEPS) if (step[2] in byKind) step[1] = async () => byKind[step[2]];
+    };
     window.scenario = () => {
       const fetched = [], entered = [];
       let mm;
@@ -466,7 +471,7 @@ test("급여대장은 앱이 허용한 귀속월만, 연간 5종은 각각 한 �
     const result = await b.send({ ...scoped, months, kinds: ["monthly", ...annual] });
     assert.equal(result.type, "done");
     assert.equal(result.id, scoped.id);
-    assert.deepEqual([...result.emptyKinds], annual);
+    assert.deepEqual({ ...result.results }, { ...(months.length && { monthly: "got" }), ...Object.fromEntries(annual.map((k) => [k, "none"])) });
     assert.deepEqual([...entered], months.length ? ["급여자료입력", ...annual] : annual);
     assert.deepEqual([...fetched], months.map((m) => "2026" + String(m).padStart(2, "0") + ".xlsx"));
     assert.equal((await b.send(scoped)).type, "refused", "두 번 받으려면 업체를 다시 확인한다");
@@ -554,7 +559,7 @@ test("앱이 바로 받겠다고 하면 엑셀 내용을 앱에 넘기고, 못 �
       assert.deepEqual([asked.length, saved.length, b.sent.at(-1).type], [1, 0, "failed"]);
       continue;
     }
-    assert.match(await b.env.window.direct.monthly(ctx), /서버에서 2개월 받음/);
+    assert.match((await b.env.window.direct.monthly(ctx)).text, /서버에서 2개월 받음/);
     assert.deepEqual(progress, [[1, "now"], [1, "got"], [2, "now"], [2, "got"]]);
     assert.equal(asked.length, mode === "old app" ? 0 : 2);
     assert.equal(saved.length, mode === "direct" ? 0 : 2);
@@ -626,7 +631,8 @@ test("서버에서 바로 받으면 위하고와 같은 서명으로 탭의 업�
   const b = await browser();
   const { calls, saved } = server(b, normal({ "202602": [], "202603": ["20260325", "20260331"] }));
   const ctx = job([1, 2, 3]);
-  const text = await b.env.window.direct.monthly(ctx);
+  const { state, text } = await b.env.window.direct.monthly(ctx);
+  assert.equal(state, "check");
   assert.match(text, /^서버에서 1개월 받음, 자료 없음 2월, 확인 필요 3월/);
   assert.deepEqual(Array.from(ctx.empty), [2]);
   assert.deepEqual(saved, ["가상상사-202601.xlsx"]);
@@ -662,7 +668,8 @@ test("서버 급여: 필수 합계 누락·사원 교체·중복·공란은 파�
   for (const [rows, valid] of variants) {
     const b = await browser();
     const s = server(b, c => c.path === "excel/export/" ? rows() : normal({})(c));
-    const text = await b.env.window.direct.monthly(job([12]));
+    const { state, text } = await b.env.window.direct.monthly(job([12]));
+    assert.equal(state, valid ? "got" : "check");
     assert.equal(s.saved.length, valid ? 1 : 0);
     assert.equal(text.includes("확인 필요 12월"), !valid);
   }
@@ -673,12 +680,33 @@ test("2월의 명시적 빈 응답 뒤 3월만 서버가 실패하면 이미 받
   const ctx = job([1,2,3,4]);
   const s = server(b, c => c.form.get("ym_rvrs") === "202603" ? 400 : normal({"202602":[]})(c));
   let retried;
-  b.env.window.direct.screen(async c => { retried = [...c.months]; c.empty = [4]; return "확인 필요 3월"; });
+  b.env.window.direct.screen(async c => { retried = [...c.months]; c.empty = [4]; return { state: "check", text: "확인 필요 3월" }; });
   const summary = await b.env.window.direct.monthly(ctx);
   assert.deepEqual(s.saved, ["가상상사-202601.xlsx"]);
   assert.deepEqual(retried, [3,4]);
   assert.deepEqual([...ctx.empty], [2,4]);
-  assert.match(summary,/확인 필요 3월/);
+  assert.equal(summary.state, "check");
+  assert.match(summary.text, /^서버에서 1개월 받음.*; 확인 필요 3월$/);
+});
+
+test("받은 결과는 문구가 아니라 상태로 판단하고, 모르는 상태는 확인할 것으로 알린다", async () => {
+  const run = async (answer) => {
+    const b = await browser(true);
+    b.env.window.answers({ daily: answer });
+    await b.send({ type: "probe", id: 1 });
+    await b.send({ ...scoped, kinds: ["daily"], months: [] });
+    const done = await settled(b);
+    const marks = b.sent.filter((m) => m.type === "progress" && m.kind === "daily").map((m) => m.state);
+    return [done.results.daily, done.todo.length, marks.at(-1)];
+  };
+  for (const text of ["받음", "확인 필요", "자료 없음(다시 조회해도 없음)", ""]) {
+    assert.deepEqual(await run({ state: "got", text }), ["got", 0, "got"], text);
+    assert.deepEqual(await run({ state: "none", text }), ["none", 0, "none"], text);
+    assert.deepEqual(await run({ state: "check", text }), ["check", 1, "check"], text);
+  }
+  for (const answer of [{ state: "partial", text: "받음" }, { text: "받음" }, "받음", undefined, null]) {
+    assert.deepEqual(await run(answer), ["check", 1, "check"], JSON.stringify(answer));
+  }
 });
 
 test("화면의 빈 퇴직소득 표: 이번 조회의 해당 응답 없이 자료 없음으로 확정하지 않는다", async () => {
@@ -705,7 +733,7 @@ test("화면의 빈 퇴직소득 표: 이번 조회의 해당 응답 없이 자�
     await b.send({...scoped,kinds:["retirement"],months:[]});
     const done = await settled(b);
     assert.ok(clicks >= 2);
-    assert.deepEqual([...done.emptyKinds], kind === "ok" ? ["retirement"] : [], kind);
+    assert.deepEqual({ ...done.results }, { retirement: kind === "ok" ? "none" : "failed" }, kind);
     assert.deepEqual([...done.todo], kind === "ok" ? [] : ["퇴직소득"], kind);
   }
 });
@@ -760,7 +788,7 @@ test("서버 연결 오류·5xx는 새 서명으로 다시 보내고, 거절(4xx
   const b = await browser();
   let failures = 2;
   const { calls, saved } = server(b, (c) => (c.path === "saempinfo/" && failures-- > 0 ? (failures ? new TypeError("Failed to fetch") : 503) : normal({})(c)));
-  assert.match(await b.env.window.direct.monthly(job([1])), /^서버에서 1개월 받음$/);
+  assert.match((await b.env.window.direct.monthly(job([1]))).text, /^서버에서 1개월 받음$/);
   assert.deepEqual(saved, ["가상상사-202601.xlsx"]);
   const tries = calls.filter((c) => c.path === "saempinfo/").map((c) => c.init.headers["transaction-id"]);
   assert.equal(new Set(tries).size, 3, "다시 보낼 때마다 거래번호·서명을 새로 만든다");
@@ -798,7 +826,7 @@ test("나머지 다섯 자료도 서버에서 받아 위하고 화면 엑셀과 
   const screens = [];
   b.env.window.direct.screens(async (kind) => { screens.push(kind); return "화면"; });
   for (const [key, kind] of YEARLY) {
-    assert.equal(await b.env.window.direct.yearly[key](year2024()), "서버에서 받음", kind);
+    assert.deepEqual({ ...await b.env.window.direct.yearly[key](year2024()) }, { state: "got", text: "서버에서 받음" }, kind);
   }
   assert.deepEqual(screens, []);
   assert.deepEqual(s.saved, YEARLY.map(([, kind]) => `가상상사-${kind}-2024.xlsx`));
@@ -854,10 +882,10 @@ test("서버 자료가 없으면 파일을 만들지 않고, 일용직은 일괄
     "/smarta/swet0107/other/tab01": { data: [], footer: [] }, "/smarta/swre0103/retire/": { grp1: [], grp2: [], grp3: false } };
   const s = yearlyServer(b, ({ u }) => empty[u.pathname]);
   const screens = [];
-  b.env.window.direct.screens(async (kind) => { screens.push(kind); return "화면에서 받음"; });
+  b.env.window.direct.screens(async (kind) => { screens.push(kind); return { state: "got", text: "화면에서 받음" }; });
   const got = [];
-  for (const [key] of YEARLY) got.push(await b.env.window.direct.yearly[key](year2024()));
-  assert.deepEqual(got, ["화면에서 받음", ...Array(4).fill("자료 없음(다시 조회해도 없음)")]);
+  for (const [key] of YEARLY) got.push((await b.env.window.direct.yearly[key](year2024())).state);
+  assert.deepEqual(got, ["got", ...Array(4).fill("none")]);
   assert.deepEqual(screens, ["일용직"]);
   assert.deepEqual(s.saved, []);
 });
@@ -868,7 +896,7 @@ test("일괄입력을 쓰지 않는 업체의 일용직은 일용근로소득지
   const s = yearlyServer(b, ({ u }) => (u.pathname === "/smarta/swsa0113/payment/" ? { grp3: [] } : u.pathname === "/smarta/swsa0108/submission/" ? daily : undefined));
   const screens = [];
   b.env.window.direct.screens(async (kind) => { screens.push(kind); return "화면"; });
-  assert.equal(await b.env.window.direct.yearly.daily(year2024()), "서버에서 받음");
+  assert.deepEqual({ ...await b.env.window.direct.yearly.daily(year2024()) }, { state: "got", text: "서버에서 받음" });
   assert.deepEqual(screens, []);
   assert.deepEqual(s.calls.map((c) => [c.u.pathname, c.form.get("form")]), [["/smarta/swsa0113/payment/", "SWSA0113"], ["/smarta/swsa0108/submission/", "SWSA0108"]]);
   const f = s.calls[1].form;
@@ -896,7 +924,7 @@ test("서버가 막히면 그 자료만 화면으로 받고, 2021년 전 사업�
   const ctx = year2024({ log: (t) => logs.push(t) });
   assert.equal(await b.env.window.direct.yearly.exits(ctx), "화면에서 받음");
   assert.equal(await b.env.window.direct.yearly.retirement(ctx), "화면에서 받음");
-  assert.equal(await b.env.window.direct.yearly.business(ctx), "서버에서 받음");
+  assert.deepEqual({ ...await b.env.window.direct.yearly.business(ctx) }, { state: "got", text: "서버에서 받음" });
   assert.match(logs[0], /^중도퇴사자: 서버에서 바로 받지 못해 화면으로 받습니다: 위하고 서버가 받지 않았습니다\(401/);
   assert.match(logs[1], /^퇴직소득: .*퇴직소득 목록/);
   assert.deepEqual(screens, ["중도퇴사자", "퇴직소득"]);
@@ -915,7 +943,7 @@ test("중도퇴사자는 익월지급이면 다음 해 1월까지 묻고, 12개�
   const s = yearlyServer(b);
   await b.env.window.direct.yearly.exits(year2024({ deferred: true }));
   assert.equal(s.calls[0].form.get("dt_to"), "202501");
-  assert.equal(await b.env.window.direct.yearly.exits(year2024({ empty: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] })), "급여가 없어 받지 않음");
+  assert.deepEqual({ ...await b.env.window.direct.yearly.exits(year2024({ empty: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] })) }, { state: "none", text: "급여가 없어 받지 않음" });
   assert.equal(s.calls.length, 1);
 });
 
@@ -1266,7 +1294,8 @@ for (const [from, to] of [["20260101", "20261231"], ["20261001", "20270930"]]) {
     assert.equal(done.type, "done");
     assert.equal(done.files.length, 2);
     assert.deepEqual(s.calls.map(c => [c.u.pathname, c.init.method]), [[ACCOUNT_LIST, "GET"], [ALL_ACCOUNTS, "POST"], [ACCOUNT_PRINT, "POST"], [OPENING_PRINT, "POST"], [TRIAL, "GET"]]);
-    assert.deepEqual(Array.from(done.notes), ["위하고 합계잔액시산표와 받은 원장의 기말 잔액이 2개 계정 모두 같습니다."]);
+    assert.deepEqual({ ...done.trial }, { state: "match", accounts: 2 });
+    assert.equal(done.notes.length, 1);
     for (const { form, init } of s.calls) {
       assert.equal(form.get("gisu"), "45");
       assert.equal(form.get("cno"), "7000001");
@@ -1418,7 +1447,7 @@ test("거래처원장·부가세: 주소의 기수와 제목의 기수가 다르
 });
 
 test("거래처원장: 반대편 기말잔액은 일치가 아니며 0원 시산표 줄과 누락도 구분한다", async () => {
-  for (const [variant, note] of [["opposite", /다른 계정.*외상매출금/], ["missing", /시산표.*없.*외상매출금/], ["zero", /모두 같습니다/]]) {
+  for (const [variant, note, state] of [["opposite", /다른 계정.*외상매출금/, "differs"], ["missing", /시산표.*없.*외상매출금/, "unchecked"], ["zero", /모두 같습니다/, "match"]]) {
     const b = await vatBrowser();
     ledgerServer(b, "20260101", "20261231", d => {
       const r = d[TRIAL].main_rows[1];
@@ -1434,6 +1463,7 @@ test("거래처원장: 반대편 기말잔액은 일치가 아니며 0원 시산
     const done = await settled(b);
     assert.equal(done.files.length, 2);
     assert.match(done.notes.join(" "), note);
+    assert.equal(done.trial.state, state);
   }
 });
 

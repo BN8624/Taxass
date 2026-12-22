@@ -34,6 +34,29 @@ impl BrowserKind {
     }
 }
 
+/// 화면이 따로 다루는 문제. 안내 문구가 아니라 이 종류로 가린다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    NotLoggedIn,
+    NotConnected,
+}
+
+#[derive(Debug)]
+pub(crate) struct Problem(pub(crate) Trouble, pub(crate) &'static str);
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(self.1)
+    }
+}
+
+impl std::error::Error for Problem {}
+
+/// 오류에 설명이 덧붙었어도 종류를 찾는다. 따로 다루지 않는 오류는 None.
+pub fn trouble(error: &anyhow::Error) -> Option<Trouble> {
+    error.chain().find_map(|e| e.downcast_ref::<Problem>()).map(|p| p.0)
+}
+
 pub enum Browser {
     Ego(Ego),
     Extension(Extension),

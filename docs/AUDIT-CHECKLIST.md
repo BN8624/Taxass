@@ -151,6 +151,7 @@
 | 카드-C1-02 | 받는 중 계정·탭 변경 또는 회원 ID 소실 | 같은 연결·탭에서 각 조회·상세 전후 가맹점 그룹과 회원 ID 대조. 불명·변경이면 해당 받기 보류, 기존 파일 보존 | 같음 | 로그·파일 | `changed_or_unidentified_batch_never_replaces_the_monthly_export`, ext `받기를 시작한 탭만 사용하고`, ext `끊긴 연결의 응답을`, ext `에고라이트도 같은 작업공간` |
 | 카드-C2-01 | 로그인 화면·조회 화면 아님, 엑셀 대신 HTML | 막힘 | 같음 | 로그 | `empty_result_and_wrong_pages`, `checks_xls_magic` |
 | 카드-C2-02 | 브라우저가 재워 둔 탭, 읽을 수 없는 탭 | 재워 둔 탭은 한 번만 다시 불러와 읽음. 읽을 수 없으면 새로고침 안내 | 같음 | 로그 | ext `카드매출: 재워 둔 탭은` |
+| 카드-C2-03 | 로그인·연결 안내 문구가 바뀜 | 문제 종류로 가려 같은 화면을 보임 | 같음 | 창 | `login_and_connection_problems_carry_their_kind`, `a_login_problem_is_told_by_its_kind_not_its_words`. 시험 없음: 설치 안내 펼치기 |
 | 카드-C3-01 | 무거래 문구가 표의 유일한 행 | 0건, 기존 파일 보존 | 같음 | 파일 | `empty_result_and_wrong_pages`, `empty_export_preserves_previous_file` |
 | 카드-C3-02 | 무거래 문구와 거래 행이 함께 | 막힘 | 같음 | 로그 | 시험 없음 |
 | 카드-C4-01 | 다른 달 행, 같은 날 중복 | 막힘 | 같음 | 로그 | `daily_query_rejects_another_month_or_duplicated_day` |
