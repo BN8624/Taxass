@@ -134,6 +134,12 @@ pub enum Event {
     Refused(String),
     /// 지금 받는 자료(예: "월별 급여대장 3월").
     Status(String),
+    /// 급여 자료 하나의 진행. month 0은 연간 자료, state는 now·got·none·check.
+    Progress {
+        kind: String,
+        month: u32,
+        state: String,
+    },
     /// 진행 기록 한 줄. bad면 손으로 확인할 줄.
     Log {
         text: String,
@@ -196,6 +202,11 @@ fn parse(v: &Value) -> Option<Result<Event, Hello>> {
         "refused" => Event::Refused(text("message")),
         "status" => Event::Status(text("text")),
         "log" => Event::Log { text: text("text"), bad: v["bad"].as_bool().unwrap_or(false) },
+        "progress" => Event::Progress {
+            kind: text("kind"),
+            month: v["month"].as_u64().filter(|m| *m <= 12)? as u32,
+            state: text("state"),
+        },
         "done" => Event::Done {
             files: list("files").into_iter().map(PathBuf::from).collect(),
             todo: list("todo"),
@@ -434,6 +445,8 @@ impl State {
 #[derive(Default)]
 pub struct Link {
     state: Mutex<State>,
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    received: PathBuf,
 }
 
 static LINK: OnceLock<Arc<Link>> = OnceLock::new();
@@ -456,7 +469,7 @@ pub fn started() -> Instant {
 pub fn start() -> Arc<Link> {
     LINK.get_or_init(|| {
         started();
-        let link = Arc::new(Link::default());
+        let link = Arc::new(Link { received: crate::paths::received_dir(), ..Default::default() });
         let l = link.clone();
         std::thread::spawn(move || {
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
@@ -502,7 +515,7 @@ pub fn shared() -> Wehago {
 impl Link {
     #[cfg(test)]
     pub fn with_events(events: Vec<Event>) -> Self {
-        Self { state: Mutex::new(State { events, ..State::default() }) }
+        Self { state: Mutex::new(State { events, ..State::default() }), ..Self::default() }
     }
 
     #[cfg(test)]
@@ -511,7 +524,7 @@ impl Link {
         let mut state = State::default();
         state.connect(1, tx);
         state.clients[0].browser = "Chrome".into();
-        (Self { state: Mutex::new(state) }, rx)
+        (Self { state: Mutex::new(state), ..Self::default() }, rx)
     }
 
     /// 연결된 첫 브라우저가 이 화면을 보고 있는 것으로 한다. 인사말이 없는 가짜 연결이라 버전도 채운다.
@@ -702,6 +715,10 @@ impl Link {
         }
         s.next_id += 1;
         msg["id"] = json!(s.next_id);
+        if matches!(request, Request::Run) {
+            // 확장이 만든 엑셀을 다운로드 없이 file 메시지로 넘기게 한다. [EXT-D09]
+            msg["direct"] = json!(true);
+        }
         let Some(client) = s.client() else {
             return Err("크롬 확장 프로그램과 연결되지 않았습니다. 확장 프로그램을 설치했는지, 크롬이 켜져 있는지 확인해 주세요(크롬을 켠 뒤 30초쯤 걸릴 수 있습니다).".into());
         };
@@ -780,7 +797,33 @@ impl Link {
                         }
                         continue;
                     }
-                    match parse(&msg) {
+                    if msg["type"] == "file" {
+                        let asked = s.active == Some(id)
+                            && matches!(s.waiting, Some(Request::Run))
+                            && msg["id"].as_u64() == Some(s.next_id);
+                        if let Some(c) = s.clients.iter().find(|c| c.id == id).filter(|_| asked) {
+                            let saved = crate::received::store(
+                                &self.received,
+                                msg["path"].as_str().unwrap_or_default(),
+                                msg["data"].as_str().unwrap_or_default(),
+                            );
+                            let _ = c.tx.send(json!({"type":"fileSaved", "token":msg["token"], "file":saved.ok()}).to_string());
+                        }
+                        continue;
+                    }
+                    let mut parsed = parse(&msg);
+                    // 늦은 답이라 반영하지 않더라도 다운로드 폴더에는 남기지 않는다.
+                    if let Some(Ok(Event::Done { files, .. })) = &mut parsed
+                        && crate::received::adopt(files, &self.received) > 0
+                        && s.waiting.is_some()
+                        && msg["id"].as_u64() == Some(s.next_id)
+                    {
+                        s.events.push(Event::Log {
+                            text: "받은 엑셀을 옮기지 못해 다운로드 폴더에 남았습니다.".into(),
+                            bad: false,
+                        });
+                    }
+                    match parsed {
                         Some(Ok(mut e)) if s.active == Some(id) && s.waiting.is_some() && msg["id"].as_u64() == Some(s.next_id) => {
                             if let (Event::Refused(why), Some(reason)) = (&mut e, msg["elsewhere"].as_str()) {
                                 match s.ask_next(std::mem::take(why), reason == "access") {
@@ -794,7 +837,7 @@ impl Link {
                                 | (Some(Request::Probe), Event::Site { .. })
                                 | (Some(Request::LedgerAccounts), Event::LedgerAccounts(_))
                                 | (Some(Request::Run), Event::Done { .. }) => true,
-                                (Some(Request::Run), Event::Started | Event::Status(_) | Event::Log { .. }) => false,
+                                (Some(Request::Run), Event::Started | Event::Status(_) | Event::Log { .. } | Event::Progress { .. }) => false,
                                 _ => continue,
                             };
                             if terminal {
@@ -969,7 +1012,10 @@ mod tests {
         assert!(link.run_vat("가상상사".into(), 26, 7).is_err());
         assert!(rx.try_recv().is_err(), "잘못된 값으로는 보내지 않는다");
         link.run_vat("가상상사".into(), 2026, 7).unwrap();
-        assert_eq!(next(&mut rx), json!({"type": "runVat", "id": 2, "company": "가상상사", "year": 2026, "tabId": 7}));
+        assert_eq!(
+            next(&mut rx),
+            json!({"type": "runVat", "id": 2, "direct":true, "company": "가상상사", "year": 2026, "tabId": 7})
+        );
         assert!(link.probe().is_err(), "부가세를 받는 동안 급여 요청은 받지 않는다");
     }
 
@@ -1168,6 +1214,51 @@ mod tests {
         assert!(first.try_recv().is_err());
         link.look_again();
         assert_eq!(link.screen(Want::Payroll), Screen::Waiting);
+    }
+
+    #[tokio::test]
+    async fn files_handed_over_during_a_run_are_saved_and_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = Arc::new(Link { received: dir.path().join("received"), ..Default::default() });
+        let (app, ext) = tokio::io::duplex(1 << 16);
+        let l = link.clone();
+        let task = tokio::spawn(async move { l.handle(1, app).await });
+        while link.browser().is_none() {
+            tokio::task::yield_now().await;
+        }
+        let (r, mut w) = tokio::io::split(ext);
+        let mut lines = BufReader::new(r).lines();
+        let file = |id: u64, token: &str| json!({"type":"file", "id":id, "token":token, "path":"Taxass 급여자료/가상 2024/가상-202403.xlsx", "data":"UEs="});
+        link.run_scoped(false, vec!["monthly"], "가상상사".into(), 2024, 7, vec![3]).unwrap();
+        let run: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(run["direct"], true);
+        let mut bad = file(1, "b");
+        bad["path"] = json!("../가상.xlsx");
+        for m in [
+            file(9, "늦은 답"),
+            file(1, "a"),
+            bad,
+            json!({"type":"progress", "id":1, "kind":"monthly", "month":3, "state":"got"}),
+        ] {
+            w.write_all(format!("{m}\n").as_bytes()).await.unwrap();
+        }
+        let answers: Vec<Value> = [lines.next_line().await, lines.next_line().await]
+            .map(|l| serde_json::from_str(&l.unwrap().unwrap()).unwrap())
+            .into();
+        assert_eq!(
+            (&answers[0]["token"], &answers[1]["token"]),
+            (&json!("a"), &json!("b")),
+            "다른 요청에는 답하지 않는다"
+        );
+        let saved = PathBuf::from(answers[0]["file"].as_str().unwrap());
+        assert_eq!(std::fs::read(&saved).unwrap(), b"PK");
+        assert!(saved.starts_with(dir.path().join("received")) && answers[1]["file"].is_null());
+        w.write_all(format!("{}\n", json!({"type":"done", "id":1, "files":[&saved]})).as_bytes()).await.unwrap();
+        drop((w, lines));
+        task.await.unwrap();
+        let events = link.take_events();
+        assert_eq!(events[0], Event::Progress { kind: "monthly".into(), month: 3, state: "got".into() });
+        assert!(matches!(&events[1..], [Event::Done { files, .. }] if files[..] == [saved]), "{events:?}");
     }
 
     #[tokio::test]

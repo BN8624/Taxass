@@ -1039,7 +1039,20 @@
     ]);
   }
   // 위하고가 엑셀을 내려받을 때처럼 이 사이트의 blob 주소로 받는다(배경 스크립트가 같은 방식으로 이름·폴더를 정한다).
+  // 앱이 바로 받겠다고 했으면 내용을 넘기고 앱이 저장한 경로를 돌려준다. 못 넘기면 null이고 다운로드로 받는다. [EXT-D09]
+  async function handOver(path, bytes, suffix) {
+    if (!EXT || !scope?.direct || bytes.length > 40e6) return null;
+    front();
+    const parts = [];
+    // 3의 배수로 끊어야 이어 붙인 base64가 한 덩어리와 같다.
+    for (let i = 0; i < bytes.length; i += 24576) parts.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 24576))));
+    const r = await tell({ type: "file", path, suffix, data: parts.join("") }).catch(() => null);
+    front();
+    return r?.ok && r.file?.endsWith(suffix) ? r.file : null;
+  }
   async function saveFile(path, bytes, name, suffix) {
+    const handed = await handOver(path.replace("{name}", () => name), bytes, suffix);
+    if (handed) return handed;
     const href = URL.createObjectURL(new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
     try {
       return await download(path, async () => {
@@ -1058,20 +1071,22 @@
   async function monthlyDirect(ctx, progress) {
     const keys = companyKeys(ctx.year);
     const { got, none, check } = progress;
+    const mark = (list, m, state) => { list.push(m); ctx.progress?.("monthly", m, state); };
     for (const m of ctx.months) {
       if (got.includes(m) || none.includes(m) || check.includes(m)) continue;
       const mm = String(m).padStart(2, "0");
       const ym = ctx.year + mm;
       ctx.status(`월별 급여대장 ${m}월`);
+      ctx.progress?.("monthly", m, "now");
       const pays = await wehago(keys, PAY + "func/pay_right/", { ym_rvrs: ym, fg_pay: "2" });
       if (!Array.isArray(pays)) throw new ApiError("지급 건 목록을 읽지 못했습니다");
       const dates = [...new Set(pays.map((p) => String(p.dt_pay ?? "")))];
       if (!pays.length) {
-        none.push(m);
+        mark(none, m, "none");
         continue;
       }
       if (dates.length !== 1 || !/^\d{8}$/.test(dates[0])) {
-        check.push(m);
+        mark(check, m, "check");
         continue;
       }
       const pay = { ym_rvrs: ym, fg_pay: "2", dt_pay: dates[0] };
@@ -1080,7 +1095,7 @@
       const codes = Array.isArray(people) ? people.map((p) => code(p?.cd_emp)) : [];
       const wanted = new Set(codes);
       if (!codes.length || wanted.has("") || wanted.size !== codes.length) {
-        check.push(m);
+        mark(check, m, "check");
         continue;
       }
       const ask = { ...pay, sort: "1", cd_emps: codes.join(",") };
@@ -1092,13 +1107,13 @@
       const hasTotal = (v) => (typeof v === "number" || (typeof v === "string" && v.trim() !== "")) && Number.isSafeInteger(Number(v));
       if (rows.length !== wanted.size || returned.size !== wanted.size || codes.some((c) => !returned.has(c)) ||
           rows.some((r) => totals.some((key) => !hasTotal(r?.[key])))) {
-        check.push(m);
+        mark(check, m, "check");
         continue;
       }
       const want = ym + ".xlsx";
       const bytes = xlsx(payrollGrid(head, rows));
       await saveFile(`${ctx.folder}/{name}`, bytes, `${ctx.company}-${want}`, want);
-      got.push(m);
+      mark(got, m, "got");
     }
     return monthlyDirectResult(progress);
   }
@@ -1243,6 +1258,7 @@
       front();
       const mm = String(m).padStart(2, "0");
       ctx.status(`월별 급여대장 ${m}월`);
+      ctx.progress?.("monthly", m, "now");
       let ok = false;
       let empty = false;
       // 받은 파일 이름 끝의 연월이 그 달과 다르면 그 달을 다시 불러와 한 번 더 받는다.
@@ -1266,6 +1282,7 @@
       if (ok) got.push(m);
       else if (empty) none.push(m);
       else check.push(m);
+      ctx.progress?.("monthly", m, ok ? "got" : empty ? "none" : "check");
     }
     // 급여가 없는 달(복사할지 묻는 창이 뜬 달)은 앱이 0으로 집계하도록 알린다.
     ctx.empty = none;
@@ -1376,7 +1393,7 @@
     stopped = false;
     stopReason = DISCONNECTED;
     mainHref = location.href;
-    const ctx = { year: m[1], company: safe(m[2]), status: ui.status, log: ui.log, months, empty: [], deferred: !!ui.prior?.() };
+    const ctx = { year: m[1], company: safe(m[2]), status: ui.status, log: ui.log, progress: ui.progress, months, empty: [], deferred: !!ui.prior?.() };
     ctx.folder = `Taxass 급여자료/${ctx.company} ${ctx.year}`;
     ui.log(`${m[2].trim()} ${ctx.year}년 자료를 받습니다. 끝날 때까지 이 탭을 누르지 마세요.`);
     ui.log(`(크롬 창 ${document.hasFocus() ? "앞" : "뒤"} · 화면 ${document.visibilityState === "visible" ? "보임" : "가려짐"})`);
@@ -1388,6 +1405,7 @@
     try {
       steps: for (const [index, [label, fn, kind]] of steps.entries()) {
         const t = Date.now();
+        if (kind !== "monthly") ui.progress?.(kind, 0, "now");
         // 실패하면 메인화면으로 돌아가 그 자료만 한 번 더 받는다.
         for (let attempt = 1; attempt <= 2; attempt++) {
           ui.status(attempt === 1 ? label : `${label} 다시`);
@@ -1414,6 +1432,7 @@
             continue;
           }
           const bad = failed || text.includes("확인 필요");
+          if (kind !== "monthly") ui.progress?.(kind, 0, bad ? "check" : text.startsWith(NONE) ? "none" : "got");
           if (bad) todo.push(label);
           else if (text.startsWith(NONE) || (kind === "exits" && ctx.empty.length === 12)) emptyKinds.push(kind);
           ui.log(`${label}: ${text} (${sec(t)})`, bad);
@@ -1422,7 +1441,6 @@
       }
       ui.log(`모두 ${sec(started)} 걸림`);
       ui.log(todo.length ? `손으로 확인할 것: ${todo.join(", ")}` : `${steps.length}가지 모두 확인했습니다.`, todo.length > 0);
-      ui.log(EXT ? `저장 폴더: 다운로드\\${ctx.folder.replace("/", "\\")}` : "저장 폴더: 다운로드(확장 없이 시험 실행)");
       if (ui.prior()) ui.log("익월지급: 전년도 12월 이월 자료가 없다면 전년도 기수에서 해당 월을 받아 주세요.");
     } finally {
       running = false;
@@ -1572,7 +1590,7 @@
         throw e;
       }
       const { count, totals, split } = received;
-      ui.log(`거래 ${count}건을 받았습니다. 저장 폴더: 다운로드\\${ctx.folder.replace("/", "\\")}`);
+      ui.log(`거래 ${count}건을 받았습니다.`);
       ui.log(totals.text, !totals.ok);
       if (split) ui.log(split.text, !split.ok);
       return { todo: [] };
@@ -1802,7 +1820,7 @@
         const name = `${company}-${kind}-${from}-${to}.xlsx`;
         await saveFile(`${folder}/${name}`, books[i], name, "");
       }
-      ui.log(`${scope.codes.length}개 계정의 두 파일을 다운로드/${folder}에 저장했습니다.`);
+      ui.log(`${scope.codes.length}개 계정의 두 파일을 받았습니다.`);
       for (const note of notes) ui.log(note, !note.includes("모두 같습니다"));
       return { todo: [], notes };
     } finally {
@@ -1872,6 +1890,8 @@
         panel.log(t, bad);
         inform({ type: "log", text: t, bad: !!bad });
       },
+      // 앱의 월별 표에 보일 진행. month 0은 연간 자료다.
+      progress: (kind, month, state) => inform({ type: "progress", kind, month, state }),
       prior: () => prior,
       kinds: () => kinds,
     };

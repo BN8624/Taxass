@@ -2,7 +2,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 
 // 위하고 파일명은 업체명의 금지문자를 _로 바꾼다. filing::safe_name과 같은 규칙.
-fn same_name(saved: &str, seen: &str) -> bool {
+pub(super) fn same_name(saved: &str, seen: &str) -> bool {
     saved == seen || saved.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_") == seen
 }
 
@@ -19,10 +19,55 @@ const STEP_LABELS: [(&str, &str); 6] = [
     ("퇴직소득", "retirement"),
 ];
 
+/// 도우미가 알린 상태 글자가 자료 이름인지("월별 급여대장 3월", "일용직 다시" 등)
+pub(super) fn is_step(status: &str) -> bool {
+    STEP_LABELS.iter().any(|(label, _)| status.starts_with(label))
+}
+
 /// 이번 달과 그 뒤 달은 위하고에 자료가 없어도 급여가 없다는 근거가 되지 않는다.
 fn unfinished(year: i32, month: u32, today: chrono::NaiveDate) -> bool {
     use chrono::Datelike;
     (year, month) >= (today.year(), today.month())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Mark {
+    Now,
+    Got,
+    Empty,
+    Check,
+}
+
+impl Fetch {
+    /// 도우미가 알린 진행을 표의 칸에 적는다. month 0(연간 자료)은 한 해 전체다.
+    pub(super) fn mark(&mut self, kind: &str, month: u32, state: &str) {
+        let Some(i) = KEYS.iter().position(|k| *k == kind).filter(|i| (*i == 0) == (month > 0)) else { return };
+        let mark = match state {
+            "now" => Mark::Now,
+            "got" => Mark::Got,
+            "none" => Mark::Empty,
+            "check" => Mark::Check,
+            _ => return,
+        };
+        if mark == Mark::Now {
+            // 끝났다는 말 없이 다음으로 넘어간 자료는 받지 못한 것이다.
+            for m in self.marks.values_mut().filter(|m| **m == Mark::Now) {
+                *m = Mark::Check;
+            }
+        }
+        self.marks.insert((i, month), mark);
+    }
+
+    pub(super) fn mark_at(&self, kind: usize, month: u32) -> Option<Mark> {
+        self.marks.get(&(kind, if kind == 0 { month } else { 0 })).copied()
+    }
+
+    /// 요청한 급여 달과 연간 자료 가운데 끝난 몫
+    pub(super) fn fraction(&self) -> f32 {
+        let all = self.months.len() + self.kinds.iter().filter(|k| **k != "monthly").count();
+        let done = self.marks.values().filter(|m| **m != Mark::Now).count();
+        if all == 0 { 0. } else { (done as f32 / all as f32).min(1.) }
+    }
 }
 
 #[derive(Default)]
@@ -276,17 +321,14 @@ impl PayrollTab {
         self.begin_fetch(kinds, None);
     }
 
-    /// 받는 중에 사용자가 멈춘다. 받은 파일은 장부에 넣지 않는다(다운로드 폴더에는 남는다).
+    /// 받는 중에 사용자가 멈춘다. 받은 파일은 장부에 넣지 않고 도우미가 지운다.
     pub(super) fn stop_fetch(&mut self) {
         if self.fetch.since.take().is_none() {
             return;
         }
         self.wehago().link.stop();
         self.fetch.status.clear();
-        self.fetch.log.push((
-            "받기를 멈췄습니다. 이번에 받은 파일은 장부에 넣지 않았습니다(다운로드 폴더에는 남아 있습니다).".into(),
-            true,
-        ));
+        self.fetch.log.push(("받기를 멈췄습니다. 이번에 받은 파일은 장부에 넣지 않았습니다.".into(), true));
     }
 
     pub(super) fn retry_fetch(&mut self, r: Retry) {
@@ -502,6 +544,18 @@ impl PayrollTab {
             );
         }
         self.retry = retry;
+        if self.retry.is_none() {
+            let b = self.selected()?;
+            let missing = b.missing(self.period).unwrap_or_default();
+            let tail = if missing.is_empty() {
+                "빠진 달 없음".into()
+            } else {
+                format!("급여대장이 아직 없는 달 {}월", month_list(&missing))
+            };
+            let version = b.version();
+            self.received =
+                Some((version, format!("✓ {}가지를 모두 받아 장부에 넣었습니다.  {tail}", requested.len())));
+        }
         Ok(())
     }
 
@@ -525,6 +579,10 @@ impl PayrollTab {
                 Event::Refused(e) | Event::Failed(e) => Err(e),
                 Event::Status(t) => {
                     self.fetch.status = t;
+                    Ok(())
+                }
+                Event::Progress { kind, month, state } => {
+                    self.fetch.mark(&kind, month, &state);
                     Ok(())
                 }
                 Event::Log { text, bad } => {

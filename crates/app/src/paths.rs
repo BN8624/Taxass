@@ -68,6 +68,23 @@ pub fn extension_dir() -> PathBuf {
     }
 }
 
+/// 위하고에서 받은 원천 엑셀을 두는 폴더. 앱을 켤 때 비운다. [EXT-D09]
+pub fn received_dir() -> PathBuf {
+    match std::env::var_os("LOCALAPPDATA") {
+        Some(local) if cfg!(windows) => PathBuf::from(local).join("Taxass").join("received"),
+        _ => app_data_dir().join("received"),
+    }
+}
+
+/// 결과 저장 창을 처음 열 폴더. 앱이 옮겨 둔 원천이면 지워질 폴더 대신 다운로드 폴더를 연다.
+pub fn save_dir(source: &Path) -> Option<PathBuf> {
+    if !source.starts_with(received_dir()) {
+        return source.parent().map(Path::to_path_buf);
+    }
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    Some(PathBuf::from(home).join("Downloads")).filter(|d| d.is_dir())
+}
+
 /// 크롬이 급여 확장 프로그램의 연결 도우미로 띄울 실행 파일 복사본과 설명 파일을 두는 폴더.
 pub fn payroll_host_dir() -> PathBuf {
     match std::env::var_os("LOCALAPPDATA") {

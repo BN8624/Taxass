@@ -60,9 +60,10 @@ async function browser(manual = false, start = scoped) {
     } },
     windows: { update() {}, getAll: async () => [{ id: 1 }, { id: 2 }] },
     alarms: { create() {}, onAlarm: event() },
-    downloads: { onDeterminingFilename: event(), onChanged: event(), search: ({ id }, cb) => cb([items[id]]) },
+    downloads: { onDeterminingFilename: event(), onChanged: event(), search: ({ id }, cb) => cb([items[id]]),
+      removeFile: async (id) => { items[id].removed = true; }, cancel: async (id) => { items[id].cancelled = true; } },
   };
-  const background = { chrome, navigator: { userAgent: "Chrome" }, URL, URLSearchParams, crypto, setTimeout };
+  const background = { chrome, navigator: { userAgent: "Chrome" }, URL, URLSearchParams, crypto, setTimeout, clearTimeout };
   const access = { granted: true, opened: [], asked: [] };
   allowScreen(chrome, access);
   vm.runInNewContext(script("access.js") + script("background.js"), background);
@@ -72,9 +73,9 @@ async function browser(manual = false, start = scoped) {
     return sent.at(-1);
   }
   function message(m) {
-    let result;
-    chrome.runtime.onMessage.emit({ ...m, nonce: m.nonce ?? nonce }, { tab }, (r) => { result = r; });
-    return Promise.resolve(result);
+    return new Promise((resolve) => {
+      if (chrome.runtime.onMessage.emit({ ...m, nonce: m.nonce ?? nonce }, { tab }, resolve) !== true) resolve();
+    });
   }
   const env = {
     chrome: { runtime: { id: "test", onMessage: receive, sendMessage: message } },
@@ -94,6 +95,7 @@ async function browser(manual = false, start = scoped) {
     };
     window.vat = { ledger: (rows, env) => ledgerGrid(rows, env), totals: (rows) => ledgerTotals(rows), splits: (rows, ledger) => compoundSplits(rows, ledger), quiet: () => { makePanel = () => ({ log() {}, status() {}, done() {} }); } };
     window.direct = {
+      scope: (s) => { scope = s; },
       monthly: (ctx) => monthly(ctx),
       xlsx: (head, rows) => xlsx(payrollGrid(head, rows)),
       screen: (fn) => { monthlyScreen = fn; },
@@ -197,7 +199,7 @@ async function browser(manual = false, start = scoped) {
   function offer(filename, url = site, fileSize = 10) {
     const id = items.length;
     chrome.downloads.onDeterminingFilename.emit({ id, url, filename }, (s) => items.push({ ...s, fileSize }));
-    return { ...items[id], complete: () => chrome.downloads.onChanged.emit({ id, state: { current: "complete" } }) };
+    return { ...items[id], left: () => items[id], complete: () => chrome.downloads.onChanged.emit({ id, state: { current: "complete" } }) };
   }
   if (!manual) {
     assert.equal((await send({ type: "probe", id: 1 })).type, "site");
@@ -503,6 +505,67 @@ test("Taxass의 멈추기는 받던 일을 그만두게 하고 멈춘 이유를 
   assert.equal(failed.message, "Taxass에서 받기를 멈췄습니다.");
   assert.deepEqual(stopped, ["Taxass에서 받기를 멈췄습니다."]);
   assert.equal(b.offer("가상-202601.xlsx").filename, undefined, "멈춘 뒤 받는 파일은 예약하지 않는다");
+});
+
+test("받다가 멈추면 이번에 받은 파일만 다운로드 폴더에서 지우고, 끝까지 받으면 앱에 맡긴다", async () => {
+  for (const cancel of [true, false]) {
+    const b = await browser();
+    const other = b.offer("손으로 받은 것.pdf", "https://example.com/a.pdf");
+    await b.message({ type: "expect", token: "a", path: "Taxass 급여자료/가상 2026/{name}", suffix: "202601.xlsx" });
+    const first = b.offer("가상상사-202601.xlsx");
+    first.complete();
+    await b.message({ type: "forget", token: "a", accept: true });
+    if (cancel) {
+      await b.message({ type: "expect", token: "b", path: "Taxass 급여자료/가상 2026/{name}", suffix: "202602.xlsx" });
+      const second = b.offer("가상상사-202602.xlsx");
+      assert.equal((await b.send({ type: "cancel", id: scoped.id, reason: "user" })).type, "failed");
+      assert.deepEqual([first.left().removed, second.left().cancelled], [true, true]);
+    } else {
+      await b.message({ type: "finished" });
+      assert.equal(b.sent.at(-1).type, "done");
+      assert.equal(first.left().removed, undefined);
+    }
+    assert.deepEqual([other.left().removed, other.left().cancelled], [undefined, undefined]);
+  }
+});
+
+test("앱이 바로 받겠다고 하면 엑셀 내용을 앱에 넘기고, 못 넘긴 것만 다운로드로 받는다", async () => {
+  const month = (m) => [`2026${m}25`];
+  for (const mode of ["direct", "refused", "old app", "stopped"]) {
+    const b = await browser(false, { ...scoped, months: [1, 2], direct: mode === "old app" ? undefined : true });
+    const { saved } = server(b, normal({ "202601": month("01"), "202602": month("02") }));
+    b.env.window.direct.scope(b.runs.at(-1));
+    const asked = [], progress = [];
+    const push = b.sent.push.bind(b.sent);
+    b.sent.push = (m) => {
+      const n = push(m);
+      if (m.type === "progress") progress.push([m.month, m.state]);
+      if (m.type === "file") {
+        asked.push(m);
+        if (mode === "stopped") setImmediate(() => b.send({ type: "cancel", id: scoped.id, reason: "user" }));
+        else setImmediate(() => b.send({ type: "fileSaved", token: m.token, file: mode === "direct" ? "C:/L/" + m.path : null }));
+      }
+      return n;
+    };
+    const ctx = { year: "2026", company: "가상상사", folder: "Taxass 급여자료/가상상사 2026", months: [1, 2], empty: [], status() {}, log() {},
+      progress: (kind, m, state) => b.message({ type: "progress", kind, month: m, state }) };
+    if (mode === "stopped") {
+      await assert.rejects(b.env.window.direct.monthly(ctx), /Taxass에서 받기를 멈췄습니다/);
+      assert.deepEqual([asked.length, saved.length, b.sent.at(-1).type], [1, 0, "failed"]);
+      continue;
+    }
+    assert.match(await b.env.window.direct.monthly(ctx), /서버에서 2개월 받음/);
+    assert.deepEqual(progress, [[1, "now"], [1, "got"], [2, "now"], [2, "got"]]);
+    assert.equal(asked.length, mode === "old app" ? 0 : 2);
+    assert.equal(saved.length, mode === "direct" ? 0 : 2);
+    await b.message({ type: "finished" });
+    const { files } = b.sent.findLast((m) => m.type === "done");
+    assert.equal(files.length, 2);
+    if (mode === "direct") {
+      assert.equal(files[0], "C:/L/Taxass 급여자료/가상상사 2026/가상상사-202601.xlsx");
+      assert.equal(Buffer.from(asked[0].data, "base64").subarray(0, 2).toString(), "PK");
+    }
+  }
 });
 
 // ---------- 위하고 서버에서 바로 받기 ----------

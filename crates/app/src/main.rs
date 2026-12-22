@@ -12,6 +12,7 @@ mod ledger_tab;
 mod paths;
 mod payroll_link;
 mod payroll_tab;
+mod received;
 mod shell;
 mod single;
 mod startup;
@@ -248,6 +249,7 @@ fn main() {
     if !single::acquire(&title, !files.is_empty()) {
         return;
     }
+    received::clear(&paths::received_dir());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)

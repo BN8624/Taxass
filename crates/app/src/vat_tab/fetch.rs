@@ -103,7 +103,7 @@ impl VatTab {
         let [file] = files.as_slice() else {
             return Err("받은 매입매출장 파일을 하나로 확인할 수 없습니다.".into());
         };
-        self.fetch.log.push((format!("받은 파일: {}", file.display()), false));
+        self.fetch.log.push((format!("받은 파일: {}", super::file_name(file)), false));
         self.file = Some(file.clone());
         self.direct_source = Some((file.clone(), settings.name.clone()));
         self.process_file(file.clone(), Ok(settings), super::InputKind::Direct);
@@ -135,7 +135,7 @@ impl VatTab {
             }
             let r = match e {
                 Event::Site { company, year, tab_id } => self.site(company, year, tab_id),
-                Event::LedgerAccounts(_) => continue,
+                Event::LedgerAccounts(_) | Event::Progress { .. } => continue,
                 Event::Started => {
                     self.fetch.started = true;
                     self.fetch.status = "받는 중".into();

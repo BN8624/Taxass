@@ -80,6 +80,7 @@
 | 급여-C8-01 | 지원 원천 시트가 둘인 파일 | 막힘 | 같음 | 창 | 시험 없음 |
 | 급여-C9-01 | 대기 파일을 넣기 전에 교체 | 막힘, 장부 안 바뀜 | 같음 | 창 | `changed_queued_source_never_updates_the_book_after_confirmation` |
 | 급여-C9-02 | 다른 창이 장부 변경·재생성 | 막힘 | 같음 | 창 | `audit_other_window_changed_the_book_so_output_is_not_current`, `audit_recreated_book_does_not_accept_previous_review` |
+| 급여-C4-07 | 받기 진행 중 끝났다는 말 없이 다음 달로 넘어감, 일부만 도착 | 그 달을 빨간 `확인`으로 보이고, 다 들어오기 전에는 저장 단추를 파랗게 하지 않음 | 같음 | 창 | `the_month_table_follows_the_receiving_steps`, `after_everything_arrived_the_result_comes_first_until_the_book_changes` |
 | 급여-C9-03 | 받은 자료를 반영하지 않음 | 기존 장부 유지 | 같음 | 창 | `download_checks_annual_type_employer_and_year_before_replacing`. 시험 없음: 원천 파일 보존 |
 
 ## 부가세 — `crates/vat`, `vat_tab`, 확장 부가세 받기
@@ -215,6 +216,8 @@
 | 확장-07 | 전월 복사 창 | `아니오`로 닫음, 닫을 단추 없으면 멈춤(`[EXT-D02]`) | 같음 | 로그 | ext `복사할지 묻는 창은` |
 | 확장-08 | 다른 사이트 파일, 위하고의 엑셀 외 파일 | 건드리지 않음 | 같음 | - | ext `다른 사이트의 파일과` |
 | 확장-09 | 사이트 접근 권한이 꺼짐 | 허용 화면을 한 번만 열고 권한 안내. 권한은 있고 탭이 없으면 탭 안내만 | 같음 | 로그·브라우저 | ext `위하고 탭이 안 보일 때` |
+| 확장-10 | 확장이 만든 엑셀을 앱에 넘김: 정상, 앱이 저장 못 함, 옛 앱, 넘기는 중 멈춤 | 다운로드 없이 앱 폴더에 저장 / 다운로드로 받아 앱이 옮김 / 다운로드 / 저장 안 함 | 같음 | 파일 | ext `앱이 바로 받겠다고 하면`, `files_handed_over_during_a_run_are_saved_and_answered`, `handed_over_content_is_written_only_under_the_known_folders` |
+| 확장-11 | 다운로드로 받은 원천: 끝까지 받음, 멈춤, 사용자가 둔 파일 | 앱 폴더로 옮김 / 이번에 받은 것만 지움 / 그대로 둠 | 같음 | 파일 | `received_files_leave_downloads_and_their_empty_folders_go_too`, `files_the_user_put_there_or_elsewhere_stay`, `a_file_that_cannot_move_keeps_its_path`, ext `받다가 멈추면` |
 
 ## 앱 공통 — `crates/app/src/update.rs`, `diagnose.rs`, `single.rs`
 

@@ -121,7 +121,7 @@ impl LedgerTab {
                         *status = text;
                     }
                 }
-                Event::Started | Event::Log { .. } => {}
+                Event::Started | Event::Log { .. } | Event::Progress { .. } => {}
                 _ => {
                     self.fetch = None;
                     self.error = "선택한 업체·기수와 위하고 응답이 다릅니다.".into();

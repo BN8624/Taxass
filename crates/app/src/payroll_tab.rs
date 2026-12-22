@@ -55,6 +55,8 @@ struct Fetch {
     target: Option<(Version, Period)>,
     months: Vec<u32>,
     only: Option<Vec<u32>>,
+    /// 받는 동안 표에 보일 진행. 열쇠는 (TYPES 순서, 달), 연간 자료의 달은 0
+    marks: std::collections::BTreeMap<(usize, u32), receive::Mark>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -139,6 +141,8 @@ pub struct PayrollTab {
     chosen: [bool; 5],
     fetch: Fetch,
     retry: Option<Retry>,
+    /// 다 받은 뒤 위에 보일 결과. 장부가 그 뒤 바뀌면 보이지 않는다.
+    received: Option<(Version, String)>,
 }
 
 impl Default for PayrollTab {
@@ -173,6 +177,7 @@ impl Default for PayrollTab {
             chosen: [true; 5],
             fetch: Fetch::default(),
             retry: None,
+            received: None,
         }
     }
 }
@@ -420,10 +425,31 @@ impl PayrollTab {
     }
 
     /// 화면 제목과 같은 줄 오른쪽에 둔다.
+    /// 고른 기간의 자료가 다 들어와 다음에 할 일이 결과 저장인지. 이때 파란 단추를 저장으로 옮긴다. [PAY-D17]
+    fn ready(&self) -> bool {
+        self.fetch.since.is_none()
+            && self.queued.sheets.is_empty()
+            && self.book.as_ref().is_some_and(|b| {
+                b.missing(self.period).is_ok_and(|m| m.is_empty())
+                    && !(1..TYPES.len()).any(|i| b.unfilled(self.period, i))
+                    && self.retry.as_ref().and_then(|r| r.left(b)).is_none()
+            })
+    }
+
+    fn received_text(&self) -> Option<&str> {
+        let (version, text) = self.received.as_ref()?;
+        (self.book.as_ref()?.version() == *version).then_some(text)
+    }
+
     pub fn result_buttons(&mut self, ui: &mut egui::Ui) {
         let on = self.book.is_some() && self.fetch.since.is_none();
+        let save = if self.ready() {
+            widgets::main_button("결과 엑셀 저장")
+        } else {
+            egui::Button::new("결과 엑셀 저장")
+        };
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add_enabled(on, egui::Button::new("결과 엑셀 저장")).clicked() {
+            if ui.add_enabled(on, save).clicked() {
                 let r = self.save();
                 self.notify(r);
             }
@@ -439,7 +465,14 @@ impl PayrollTab {
             return;
         }
         let link = self.wehago().link.clone();
+        let received = self.received_text().map(String::from);
         match link.screen(Want::Payroll) {
+            // 방금 받은 그 업체면 결과 줄 하나만 보인다.
+            Screen::Open(o)
+                if received.is_some()
+                    && self.book.as_ref().is_some_and(|b| {
+                        receive::same_name(&b.office().name, &o.company) && o.year == Some(b.ledger().year)
+                    }) => {}
             Screen::Open(o) => {
                 let year = o.year.unwrap_or_default();
                 widgets::strip(ui, Some(true), &format!("● 위하고에 열린 업체  {} · {year}년 (인사)", o.company), None);
@@ -452,6 +485,13 @@ impl PayrollTab {
             Screen::Waiting => {
                 widgets::strip(ui, None, link.waiting_text(), None);
             }
+        }
+        if let Some(text) = received
+            && widgets::strip(ui, Some(true), &text, Some("월별 집계 보기"))
+        {
+            self.view = View::Summary;
+            let r = self.render();
+            self.notify(r);
         }
         ui.add_space(4.0);
     }
@@ -541,28 +581,25 @@ impl PayrollTab {
         match self.view {
             View::Sources => {
                 egui::ScrollArea::vertical().id_salt("payroll_src").show(ui, |ui| {
-                    ui.add_enabled_ui(!busy, |ui| {
-                        egui::Frame::new()
-                            .fill(Color32::WHITE)
-                            .stroke(egui::Stroke::new(1.0, style::LINE))
-                            .corner_radius(14.0)
-                            .inner_margin(egui::Margin::symmetric(20, 16))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                self.source_controls(ui);
-                            });
-                    });
-                    ui.add_space(6.0);
-                    if busy {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(&self.fetch.status);
-                            if ui.button("멈추기").clicked() {
-                                self.stop_fetch();
-                            }
-                        });
+                    // 받는 중에는 진행만, 다 들어온 뒤에는 표를 먼저 보인다.
+                    let ready = self.ready();
+                    if !busy && !ready {
+                        card(ui, |ui| self.source_controls(ui));
+                        ui.add_space(8.0);
                     }
-                    ui.add_enabled_ui(!busy, |ui| self.progress_ui(ui));
+                    if busy || self.book.is_some() {
+                        card(ui, |ui| {
+                            if busy {
+                                self.receiving_ui(ui);
+                            }
+                            self.progress_ui(ui, busy);
+                        });
+                        ui.add_space(8.0);
+                    }
+                    if ready {
+                        card(ui, |ui| self.source_controls(ui));
+                        ui.add_space(8.0);
+                    }
                     self.extension_ui(ui);
                 });
             }
@@ -745,7 +782,8 @@ impl PayrollTab {
 
     fn source_controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("받을 자료").font(style::bold(16.0)).color(style::INK));
+            let title = if self.ready() { "다시 받기" } else { "받을 자료" };
+            ui.label(RichText::new(title).font(style::bold(16.0)).color(style::INK));
             ui.label(RichText::new(self.scope_label()).color(style::MUTED));
             if ui.small_button(if self.show_setup { "접기" } else { "바꾸기" }).clicked() {
                 self.show_setup = !self.show_setup;
@@ -841,7 +879,9 @@ impl PayrollTab {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let on = self.chosen.contains(&true) && self.queued.sheets.is_empty();
-            if ui.add_enabled(on, widgets::main_button("위하고에서 받기")).clicked() {
+            let name = "위하고에서 받기";
+            let receive = if self.ready() { egui::Button::new(name) } else { widgets::main_button(name) };
+            if ui.add_enabled(on, receive).clicked() {
                 self.start_fetch();
             }
             if self.queued.sheets.is_empty() {
@@ -865,12 +905,30 @@ impl PayrollTab {
         });
     }
 
-    fn progress_ui(&mut self, ui: &mut egui::Ui) {
+    fn receiving_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            let named = receive::is_step(&self.fetch.status);
+            let status = if named { format!("{} 받는 중", self.fetch.status) } else { self.fetch.status.clone() };
+            ui.label(RichText::new(status).font(style::bold(15.0)).color(style::INK));
+            ui.label(RichText::new("위하고 탭을 건드리지 마세요").color(style::MUTED));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("멈추기").clicked() {
+                    self.stop_fetch();
+                }
+            });
+        });
+        ui.add_space(2.0);
+        ui.add(egui::ProgressBar::new(self.fetch.fraction()).fill(style::ACCENT).desired_height(8.0));
+        ui.add_space(6.0);
+    }
+
+    fn progress_ui(&mut self, ui: &mut egui::Ui, busy: bool) {
         if let Some(b) = &self.book {
             let mut empty_type = None;
             let missing = b.missing(self.period).unwrap_or_default();
             egui::ScrollArea::horizontal().id_salt("payroll_progress").show(ui, |ui| {
-                egui::Grid::new("payroll_months").striped(true).spacing([10., 5.]).show(ui, |ui| {
+                egui::Grid::new("payroll_months").striped(true).min_col_width(46.).spacing([12., 7.]).show(ui, |ui| {
                     ui.strong("원천");
                     for m in 1..=12 {
                         ui.strong(format!("{m}월"));
@@ -880,6 +938,12 @@ impl PayrollTab {
                         ui.label(*kind);
                         for (m, state) in b.status()[i].iter().enumerate().skip(1) {
                             let (s, c) = match state {
+                                _ if busy && let Some(mark) = self.fetch.mark_at(i, m as u32) => match mark {
+                                    receive::Mark::Now => ("받는 중", style::ACCENT),
+                                    receive::Mark::Got => ("✓", style::OK),
+                                    receive::Mark::Empty => ("없음", style::MUTED),
+                                    receive::Mark::Check => ("확인", style::ERROR),
+                                },
                                 _ if i >= 4 && b.pending_exit_at(m) => ("보류", style::ERROR),
                                 Status::Missing => ("·", style::MUTED),
                                 Status::Empty => ("없음", style::MUTED),
@@ -887,18 +951,20 @@ impl PayrollTab {
                             };
                             ui.label(RichText::new(s).small().color(c));
                         }
-                        if i != 0 && b.unfilled(self.period, i) && ui.small_button("자료 없음 확인").clicked() {
+                        if !busy && i != 0 && b.unfilled(self.period, i) && ui.small_button("자료 없음 확인").clicked()
+                        {
                             empty_type = Some(i);
                         }
                         ui.end_row();
                     }
                 });
             });
-            ui.label(
-                RichText::new("· 미입력   /   없음: 실제로 자료가 없다고 확인한 달   /   반영: 장부에 저장됨")
-                    .small()
-                    .color(style::MUTED),
-            );
+            let legend = if busy {
+                "✓ 받음   /   반영: 전에 장부에 저장됨. 이번에 받은 것은 다 받은 뒤 한꺼번에 넣습니다."
+            } else {
+                "· 미입력   /   없음: 실제로 자료가 없다고 확인한 달   /   반영: 장부에 저장됨"
+            };
+            ui.label(RichText::new(legend).small().color(style::MUTED));
             if let Some(k) = empty_type
                 && confirm(
                     "자료 없음 확인",
@@ -914,14 +980,14 @@ impl PayrollTab {
                 let r = self.change(Change::Import(self.period, Batch { empty_types: &[k], ..Default::default() }));
                 self.notify(r);
             }
-            if !missing.is_empty()
+            if !busy
+                && !missing.is_empty()
                 && ui.button("빠진 달은 급여 없음으로 확인").clicked()
                 && confirm("급여 없음 확인", format!("{}월에 급여가 없는 것이 맞습니까?", month_list(&missing)))
             {
                 let r = self.change(Change::Import(self.period, Batch { empty_pay: &missing, ..Default::default() }));
                 self.notify(r);
             }
-            ui.separator();
         }
     }
 
@@ -975,7 +1041,7 @@ impl PayrollTab {
             ui.set_width(ui.available_width());
             let using = [
                 "크롬에서 위하고 T에 로그인해 받을 업체·연도를 열고 메인화면에 둔 채 '위하고에서 받기'를 누릅니다.",
-                "고른 자료(허용한 월의 급여대장(구분 2)과 중도퇴사자, 일용직, 사업·기타·퇴직소득)를 차례로 받아 다운로드\\Taxass 급여자료\\{업체} {연도} 폴더에 모으고 여기에 바로 넣습니다. 2분쯤 걸립니다. 크롬 창은 다른 창 뒤에 있어도 되지만 최소화하지 않으며, 끝날 때까지 위하고 탭을 건드리지 않습니다.",
+                "고른 자료(허용한 월의 급여대장(구분 2)과 중도퇴사자, 일용직, 사업·기타·퇴직소득)를 차례로 받아 여기에 바로 넣습니다. 받은 엑셀은 다운로드 폴더에 남기지 않습니다. 2분쯤 걸립니다. 크롬 창은 다른 창 뒤에 있어도 되지만 최소화하지 않으며, 끝날 때까지 위하고 탭을 건드리지 않습니다.",
                 "빨간 줄(확인 필요)이 있으면 그 자료만 위하고에서 손으로 받아 넣습니다.",
             ];
             for s in using {
@@ -1029,73 +1095,85 @@ impl PayrollTab {
         let pending = b.pending().clone();
         let mut action = None;
         let token = rendered.version.clone();
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("결과 엑셀 미리보기");
-            ui.label(RichText::new("빨간색 윗줄: 정정값").color(style::ERROR));
-            ui.label("검은색: 당초 신고값");
-            ui.add(egui::Slider::new(&mut self.zoom, 0.55..=1.5).show_value(false).text("배율"));
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut rendered.checked, "이 버전의 결과표를 검토했습니다");
-            if let Some(p) = b.draft() {
-                if ui.add_enabled(rendered.checked, egui::Button::new(format!("{} 정정본 확정", p.label()))).clicked()
-                    && confirm(
-                        "정정본 확정",
-                        "당초 신고값은 보존합니다. 정정본을 확정할까요? 실제 신고는 전송하지 않습니다.",
-                    )
-                {
-                    action = Some(Change::Confirm(&token));
-                }
-            } else {
-                for p in b.periods() {
-                    if b.locked(p) {
-                        ui.colored_label(style::OK, format!("{} 마감", p.label()));
-                        if ui.small_button("마감 해제").clicked() && confirm_reopen(&self.company, self.year, p) {
-                            action = Some(Change::Reopen(p));
+        egui::Panel::bottom("payroll_close").frame(egui::Frame::new()).show_separator_line(false).show(ui, |ui| {
+            ui.add_space(8.0);
+            card(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("신고 마감").font(style::bold(15.0)).color(style::INK));
+                    ui.label(RichText::new("신고를 마친 뒤에만 누릅니다. 마감하면 값이 잠깁니다.").color(style::MUTED));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut rendered.checked, "표를 실제 신고값과 대조했습니다");
+                    if !rendered.checked && (b.draft().is_some() || b.periods().iter().any(|p| !b.locked(*p))) {
+                        ui.label(RichText::new("← 먼저 표시하면 마감 단추가 켜집니다").small().color(style::MUTED));
+                    }
+                    if let Some(p) = b.draft() {
+                        if ui.add_enabled(rendered.checked, egui::Button::new(format!("{} 정정본 확정", p.label()))).clicked()
+                            && confirm(
+                                "정정본 확정",
+                                "당초 신고값은 보존합니다. 정정본을 확정할까요? 실제 신고는 전송하지 않습니다.",
+                            )
+                        {
+                            action = Some(Change::Confirm(&token));
                         }
-                    } else if ui
-                        .add_enabled(rendered.checked, egui::Button::new(format!("{} 확정마감", p.label())))
-                        .clicked()
-                        && confirm(
-                            "신고분 확정마감",
-                            format!(
-                                "{} · {}년 {}의 실제 신고값과 대조했습니까? 마감한 당초값은 다시 덮어쓸 수 없습니다.",
-                                self.company,
-                                self.year,
-                                p.label()
-                            ),
-                        )
-                    {
-                        action = Some(Change::Close(p, &token));
+                    } else {
+                        for p in b.periods() {
+                            if b.locked(p) {
+                                ui.colored_label(style::OK, format!("{} 마감", p.label()));
+                                if ui.small_button("마감 해제").clicked() && confirm_reopen(&self.company, self.year, p) {
+                                    action = Some(Change::Reopen(p));
+                                }
+                            } else if ui
+                                .add_enabled(rendered.checked, egui::Button::new(format!("{} 확정마감", p.label())))
+                                .clicked()
+                                && confirm(
+                                    "신고분 확정마감",
+                                    format!(
+                                        "{} · {}년 {}의 실제 신고값과 대조했습니까? 마감한 당초값은 다시 덮어쓸 수 없습니다.",
+                                        self.company,
+                                        self.year,
+                                        p.label()
+                                    ),
+                                )
+                            {
+                                action = Some(Change::Close(p, &token));
+                            }
+                        }
                     }
-                }
-            }
-        });
-        if !pending.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                for (v, p) in pending {
-                    let label = format!("{} 정정본 #{v} · 수정신고 완료 기록", p.label());
-                    if ui.small_button(&label).clicked()
-                        && confirm(
-                            &label,
-                            "해당 버전으로 실제 수정신고를 완료했습니까? 신고는 전송하지 않고 완료 여부만 기록합니다.",
-                        )
-                    {
-                        action = Some(Change::Filed(v));
-                    }
+                });
+                if !pending.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        for (v, p) in pending {
+                            let label = format!("{} 정정본 #{v} · 수정신고 완료 기록", p.label());
+                            if ui.small_button(&label).clicked()
+                                && confirm(
+                                    &label,
+                                    "해당 버전으로 실제 수정신고를 완료했습니까? 신고는 전송하지 않고 완료 여부만 기록합니다.",
+                                )
+                            {
+                                action = Some(Change::Filed(v));
+                            }
+                        }
+                    });
                 }
             });
-        }
-        // 결과 엑셀처럼 값이 있는 시트만 탭으로 보인다.
-        if rendered.cells.len() > 1 {
-            ui.horizontal(|ui| {
+        });
+        let red = rendered.cells.iter().any(|(_, rows)| rows.iter().flatten().any(|(_, red)| *red));
+        ui.horizontal_wrapped(|ui| {
+            // 결과 엑셀처럼 값이 있는 시트만 탭으로 보인다.
+            if rendered.cells.len() > 1 {
                 for (i, (name, rows)) in rendered.cells.iter().enumerate() {
                     let red = rows.iter().flatten().any(|(_, red)| *red);
                     let label = if red { format!("{name} (정정)") } else { name.clone() };
                     ui.selectable_value(&mut rendered.sheet, i, label);
                 }
-            });
-        }
+            }
+            ui.add(egui::Slider::new(&mut self.zoom, 0.55..=1.5).show_value(false).text("배율"));
+            if red {
+                ui.label(RichText::new("빨간색 윗줄: 정정값").color(style::ERROR));
+                ui.label("검은색: 당초 신고값");
+            }
+        });
         let sheet = rendered.sheet.min(rendered.cells.len().saturating_sub(1));
         if let Some((name, rows)) = rendered.cells.get(sheet) {
             draw_preview(ui, name, rows, self.zoom);
@@ -1105,6 +1183,18 @@ impl PayrollTab {
             self.notify(r);
         }
     }
+}
+
+fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(Color32::WHITE)
+        .stroke(egui::Stroke::new(1.0, style::LINE))
+        .corner_radius(14.0)
+        .inner_margin(egui::Margin::symmetric(20, 14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
 }
 
 fn draw_preview(ui: &mut egui::Ui, sheet: &str, rows: &Preview, zoom: f32) {

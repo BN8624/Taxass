@@ -682,7 +682,7 @@ impl VatTab {
             .set_title("결과 엑셀 저장")
             .add_filter("Excel 통합 문서", &["xlsx"])
             .set_file_name(format!("{}_{period}_부가세_집계.xlsx", crate::paths::file_name_part(&self.company)));
-        if let Some(dir) = p.file.parent() {
+        if let Some(dir) = crate::paths::save_dir(&p.file) {
             dialog = dialog.set_directory(dir);
         }
         let Some(mut path) = dialog.save_file() else { return };

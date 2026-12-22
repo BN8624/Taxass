@@ -554,3 +554,70 @@ fn the_top_line_shows_the_open_company_or_why_it_cannot_be_received() {
     assert!(seen.iter().any(|s| s == "다시 확인"));
     assert!(seen.iter().any(|s| s == "업체 코드"));
 }
+
+#[test]
+fn the_month_table_follows_the_receiving_steps() {
+    let mut t = tab();
+    let b = t.selected().unwrap();
+    t.fetch = Fetch {
+        since: Some(Instant::now()),
+        kinds: vec!["monthly", "exits", "daily"],
+        target: Some((b.version(), t.period)),
+        months: (1..=12).collect(),
+        ..Fetch::default()
+    };
+    let step = |kind: &str, month, state: &str| Event::Progress { kind: kind.into(), month, state: state.into() };
+    poll(
+        &mut t,
+        vec![
+            Event::Started,
+            step("monthly", 1, "now"),
+            step("monthly", 1, "got"),
+            step("monthly", 2, "now"),
+            step("monthly", 2, "none"),
+            step("monthly", 3, "now"),
+            step("daily", 0, "now"),
+            step("daily", 0, "got"),
+            step("daily", 4, "check"),
+            step("모름", 1, "got"),
+            step("monthly", 4, "now"),
+            Event::Status("월별 급여대장 4월".into()),
+        ],
+    );
+    use receive::Mark;
+    let at = |i, m| t.fetch.mark_at(i, m);
+    assert_eq!([at(0, 1), at(0, 2), at(0, 4)], [Some(Mark::Got), Some(Mark::Empty), Some(Mark::Now)]);
+    assert_eq!(at(0, 3), Some(Mark::Check), "끝났다는 말 없이 넘어간 달");
+    assert_eq!(t.fetch.marks.len(), 5, "연간 자료는 한 칸, 모르는 자료는 적지 않는다");
+    assert!((t.fetch.fraction() - 4. / 14.).abs() < 1e-6);
+    let seen = texts(&mut t);
+    for s in ["월별 급여대장 4월 받는 중", "멈추기", "확인"] {
+        assert!(seen.iter().any(|x| x == s), "{s} {seen:?}");
+    }
+    let daily = KEYS.iter().position(|k| *k == "daily").unwrap();
+    assert!((1..=12).all(|m| t.fetch.mark_at(daily, m) == Some(Mark::Got)));
+    assert!(!seen.iter().any(|x| x == "위하고에서 받기"), "받는 중에는 진행만 보인다");
+}
+
+#[test]
+fn after_everything_arrived_the_result_comes_first_until_the_book_changes() {
+    let mut t = tab();
+    assert!(!t.ready());
+    let all = ["monthly", "exits", "daily", "business", "other", "retirement"];
+    receive(&mut t, &all, (1..=11).map(sal).collect(), &[], &[], &all[1..]);
+    assert!(!t.ready() && t.received.is_none(), "12월을 못 받았으면 끝난 것이 아니다");
+    assert!(texts(&mut t).iter().any(|s| s == "받을 자료"));
+    receive(&mut t, &all, (1..=12).map(sal).collect(), &[], &[], &all[1..]);
+    assert!(t.ready(), "{} {:?}", t.error, t.fetch.log);
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s.contains("6가지를 모두 받아") && s.contains("빠진 달 없음")), "{seen:?}");
+    let at = |s: &str| seen.iter().position(|x| x == s).unwrap_or_else(|| panic!("{s} {seen:?}"));
+    assert!(at("월별 집계 보기") < at("원천") && at("원천") < at("다시 받기"));
+    t.view = View::Summary;
+    t.render().unwrap();
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s == "신고 마감") && seen.iter().any(|s| s.contains("먼저 표시하면")), "{seen:?}");
+    assert!(!seen.iter().any(|s| s.contains("정정값")), "정정이 없으면 빨간 설명을 보이지 않는다");
+    t.change(Change::Import(Period::All, Batch { empty_pay: &[12], ..Default::default() })).unwrap();
+    assert!(t.received_text().is_none(), "그 뒤 장부가 바뀌면 받은 결과 줄을 지운다");
+}

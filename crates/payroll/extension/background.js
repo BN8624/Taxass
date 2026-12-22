@@ -50,6 +50,7 @@ function connect() {
       }
       return;
     }
+    if (msg.type === "fileSaved") return void (handing?.token === msg.token && handed(msg.file));
     if (msg.type === "reload") return reloadWhenIdle();
     if (msg.type === "diagnose") {
       return void diagnose().then((found) => { if (owner === port) send({ type: "diagnosis", round: msg.round, ...found }); },
@@ -110,9 +111,27 @@ function disconnect() {
   if (job) failJob("Taxass 연결이 끊겼습니다. 연결 후 다시 받아 주세요.");
 }
 
+// 앱에 넘긴 엑셀 하나의 답을 내용 스크립트에 전한다. file이 없으면 앱이 저장하지 못한 것이다.
+let handing = null;
+function handed(file) {
+  const { id, reply, timer } = handing;
+  handing = null;
+  clearTimeout(timer);
+  const ok = !!file && job?.id === id;
+  if (ok && !job.files.includes(file)) job.files.push(file);
+  reply({ ok, file: ok ? file : undefined });
+}
+// 급여대장은 요청한 귀속월의 파일만 받는다.
+const wrongMonth = (suffix) => suffix && (!job.kinds.includes("monthly") ||
+  !job.months.some((m) => suffix === String(job.year) + String(m).padStart(2, "0") + ".xlsx"));
+
 function failJob(message) {
-  const { id, tabId, nonce } = job;
+  const { id, tabId, nonce, request, saved = [] } = job;
+  if (handing) handed(null);
   job = null; // 진행 중이었던 다운로드 예약과 부분 파일 목록도 함께 버린다.
+  // 이번에 이 확장이 받은 것만 번호로 지운다. 이미 옮겨졌거나 지워졌으면 그대로 둔다. [EXT-D09]
+  for (const file of saved) chrome.downloads.removeFile(file).catch(() => {});
+  if (request?.id !== undefined && !saved.includes(request.id)) chrome.downloads.cancel(request.id).catch(() => {});
   chrome.tabs.sendMessage(tabId, { type: "stop", nonce, message }).catch(() => {});
   send({ id, type: "failed", message });
 }
@@ -243,7 +262,7 @@ async function prepare(msg, previous) {
   // 확인 단계에서는 탭 활성화도 하지 않는다. 실제 요청 시에도 창은 앞으로 가져오지 않는다.
   await chrome.tabs.update(tab.id, { active: true });
   if (pending !== msg) return;
-  const current = { ...previous, id: msg.id, months: vat ? [] : msg.months, kinds: vat ? [ledger ? "ledger" : "vat"] : msg.kinds, files: [], request: null };
+  const current = { ...previous, id: msg.id, months: vat ? [] : msg.months, kinds: vat ? [ledger ? "ledger" : "vat"] : msg.kinds, files: [], request: null, direct: msg.direct === true };
   job = current;
   const reply = await chrome.tabs.sendMessage(tab.id, { ...msg, nonce: current.nonce });
   if (job !== current) return;
@@ -298,14 +317,21 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   }
   if (msg.type === "expect") {
     // 위하고는 한 번에 한 파일만 받는다. 예약은 이번 받기에만 속한다.
-    if (job.request || (msg.suffix && (!job.kinds.includes("monthly") ||
-        !job.months.some((m) => msg.suffix === String(job.year) + String(m).padStart(2, "0") + ".xlsx")))) {
+    if (job.request || handing || wrongMonth(msg.suffix)) {
       reply({ ok: false });
       failJob("선택한 급여 귀속월과 일치하지 않아 중단했습니다.");
       return;
     }
     job.request = { token: msg.token, path: msg.path, suffix: msg.suffix, at: Date.now() };
     reply({ ok: true });
+  } else if (msg.type === "file") {
+    if (!job.direct || job.request || handing || wrongMonth(msg.suffix)) return void reply({ ok: false });
+    const token = crypto.randomUUID();
+    handing = { id: job.id, token, reply, timer: setTimeout(() => { if (handing?.token === token) handed(null); }, 20000) };
+    send({ id: job.id, type: "file", token, path: msg.path, data: msg.data });
+    return true; // 앱의 답을 받은 뒤 reply한다.
+  } else if (msg.type === "progress") {
+    send({ id: job.id, type: "progress", kind: msg.kind, month: msg.month, state: msg.state });
   } else if (msg.type === "forget") {
     const request = job.request;
     if (request && request.token === msg.token) {
@@ -371,6 +397,7 @@ chrome.downloads.onChanged.addListener((delta) => {
     chrome.tabs.sendMessage(job.tabId, { type: "downloaded", token: request.token, ...result }).catch(() => {});
   }
   if (delta.state.current === "complete") {
+    (job.saved ??= []).push(delta.id);
     chrome.downloads.search({ id: delta.id }, (items) => {
       const it = items?.[0];
       const path = it?.filename?.replaceAll("\\", "/");
