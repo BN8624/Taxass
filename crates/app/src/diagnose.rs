@@ -144,6 +144,21 @@ fn inspect(target: Target, b: &Seen, expected: &str, lines: &mut Vec<(Mark, Stri
         ));
     }
     line(Mark::Good, format!("{site} 탭 {tabs}개"));
+    let asleep = state["asleep"].as_u64().unwrap_or(0);
+    let unreadable = state["unreadable"].as_u64().unwrap_or(0);
+    if unreadable > 0 {
+        line(Mark::Bad, format!("{site} 탭 {unreadable}개를 읽을 수 없음"));
+        return Some((
+            4,
+            format!("{site} 탭에 오류 화면이 떠 있는지 보고, 새로고침(F5)해 정상으로 보이면 다시 시도하세요."),
+        ));
+    }
+    if asleep > 0 && target == Target::Card {
+        line(Mark::Info, format!("{site} 탭 {asleep}개가 절전 상태 (받을 때 도우미가 다시 불러옴)"));
+    } else if asleep > 0 {
+        line(Mark::Bad, format!("{site} 탭 {asleep}개가 절전 상태"));
+        return Some((4, format!("{site} 탭을 한 번 눌러 화면이 다시 보이면 다시 시도하세요.")));
+    }
     if target == Target::Card {
         return None;
     }
@@ -446,6 +461,24 @@ mod tests {
         assert!(advice(Target::Payroll, vec![none(), off]).contains("사이트 액세스"));
         let away = seen("Chrome", json!({"access": true, "tabs": 1, "mains": 0}));
         assert!(advice(Target::Payroll, vec![none(), away]).contains("메인화면으로 돌려"));
+    }
+
+    #[test]
+    fn a_tab_that_cannot_be_read_is_a_problem_and_a_sleeping_card_tab_is_not() {
+        let card = |state: Value| {
+            let b =
+                Seen { browser: "Chrome".into(), version: Some("1.0".into()), answer: Some(json!({ "card": state })) };
+            let mut i = input(vec![b]);
+            i.card = Some(CardPipe { browsers: vec!["Chrome".into()], error: None });
+            examine(Target::Card, &i)
+        };
+        let broken = card(json!({"access": true, "tabs": 1, "asleep": 0, "unreadable": 1}));
+        assert!(broken.advice.as_ref().unwrap().contains("새로고침(F5)"));
+        let asleep = card(json!({"access": true, "tabs": 1, "asleep": 1, "unreadable": 0}));
+        assert!(asleep.advice.is_none() && asleep.text().contains("절전 상태"));
+        let mut wehago = ready("year");
+        wehago["asleep"] = json!(1);
+        assert!(advice(Target::Payroll, vec![seen("Chrome", wehago)]).contains("한 번 눌러"));
     }
 
     #[test]

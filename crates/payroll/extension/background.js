@@ -153,14 +153,24 @@ async function diagnose() {
     access: await chrome.permissions.contains({ origins: [origin] }),
     tabs: await chrome.tabs.query({ url: origin }),
   });
+  // 재워 둔 탭과, 오류 화면처럼 안을 읽을 수 없는 탭. 불러오는 중인 탭은 답이 늦으므로 세지 않는다.
+  const health = async (tabs) => {
+    const readable = (tab) => Promise.race([
+      chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => true }).then(() => true, () => false),
+      new Promise((resolve) => setTimeout(resolve, 1000, true)),
+    ]);
+    const awake = tabs.filter((tab) => !taxassAsleep(tab));
+    const results = await Promise.all(awake.map(readable));
+    return { asleep: tabs.length - awake.length, unreadable: results.filter((ok) => !ok).length };
+  };
   const wehago = await look(SITE), card = await look("https://www.cardsales.or.kr/*");
   const mains = wehago.tabs.map((t) => t.title || "").filter((title) => title.startsWith("메인화면"));
   const screen = mains.length !== 1 ? null : MAIN_TITLE.test(mains[0]) ? "year" : VAT_TITLE.test(mains[0]) ? "term" : null;
   return {
     // 화면에 보이는 수와 다르면 도우미가 다른 브라우저·프로필에 붙은 것이다. tabs 권한이 없어도 개수는 나온다.
     windows: (await chrome.windows.getAll()).length, allTabs: (await chrome.tabs.query({})).length,
-    wehago: { access: wehago.access, tabs: wehago.tabs.length, mains: mains.length, screen },
-    card: { access: card.access, tabs: card.tabs.length },
+    wehago: { access: wehago.access, tabs: wehago.tabs.length, mains: mains.length, screen, ...(await health(wehago.tabs)) },
+    card: { access: card.access, tabs: card.tabs.length, ...(await health(card.tabs)) },
   };
 }
 
@@ -183,6 +193,7 @@ async function prepare(msg, previous) {
   }
   if (mains.length > 1) throw Error("위하고 메인화면이 여러 개입니다. 받을 업체의 메인화면 하나만 남겨 주세요.");
   const tab = mains[0];
+  if (taxassAsleep(tab)) throw Error("크롬이 메모리를 아끼려고 위하고 탭을 재워 두었습니다. 위하고 탭을 한 번 눌러 메인화면이 다시 보이면 다시 확인해 주세요.");
   const site = vat ? vatIdentity(tab.id, tab.title) : identity(tab.id, tab.title);
   if (!site || tab.status === "loading") throw Error("위하고 업체와 연도가 표시되면 다시 확인해 주세요.");
   if (pending !== msg) return;

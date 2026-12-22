@@ -1,3 +1,6 @@
+// 메모리 절약으로 재워 둔 탭. tabs.query에는 그대로 나오지만 스크립트를 넣으면 권한이 없다는 영어 오류가 난다.
+globalThis.taxassAsleep = (tab) => !!tab.discarded || tab.status === "unloaded";
+
 // 사이트 접근 권한이 꺼지면 tabs.query가 열린 탭도 빈 목록으로 돌려준다. 탭을 못 찾았을 때만 부른다.
 // 권한 요청은 사용자가 누른 단추에서만 되므로 허용 화면(access.html)을 연다. background.js와 card.js가 함께 쓴다.
 // 막 연 탭은 getContexts에 아직 안 나오므로 연 탭을 기억하고 차례로 처리한다. 배경 스크립트가 다시 시작되면 getContexts로 찾는다.

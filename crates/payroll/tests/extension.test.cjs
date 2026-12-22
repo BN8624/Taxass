@@ -54,6 +54,10 @@ async function browser(manual = false, start = scoped) {
         return reply;
       },
     },
+    scripting: { executeScript: async ({ target }) => {
+      if (tabs.find((t) => t.id === target.tabId)?.broken) throw Error("Frame with ID 0 is showing error page");
+      return [{ result: true }];
+    } },
     windows: { update() {}, getAll: async () => [{ id: 1 }, { id: 2 }] },
     alarms: { create() {}, onAlarm: event() },
     downloads: { onDeterminingFilename: event(), onChanged: event(), search: ({ id }, cb) => cb([items[id]]) },
@@ -251,12 +255,13 @@ test("연결 진단은 받는 중에도 권한·탭 개수·화면 종류만 답
   const b = await browser();
   const ask = async (round) => {
     await b.send({ type: "diagnose", round });
-    await new Promise(setImmediate);
+    for (let n = 0; n < 50 && b.sent.at(-1).round !== round; n++) await new Promise(setImmediate);
     return JSON.parse(JSON.stringify(b.sent.at(-1)));
   };
+  const fine = { asleep: 0, unreadable: 0 };
   assert.deepEqual(await ask(3), {
     type: "diagnosis", round: 3, windows: 2, allTabs: 3,
-    wehago: { access: true, tabs: 1, mains: 1, screen: "year" }, card: { access: true, tabs: 1 },
+    wehago: { access: true, tabs: 1, mains: 1, screen: "year", ...fine }, card: { access: true, tabs: 1, ...fine },
   });
   assert.equal(b.sent.some((m) => m.type === "failed"), false);
   assert.deepEqual(b.access.opened, []);
@@ -266,10 +271,15 @@ test("연결 진단은 받는 중에도 권한·탭 개수·화면 종류만 답
   assert.equal((await ask(5)).wehago.screen, null);
   b.tabs[0].title = "급여자료입력";
   assert.equal((await ask(6)).wehago.mains, 0);
+  b.tabs[0].broken = true;
+  assert.equal((await ask(8)).card.unreadable, 1, "탭이 있어도 읽을 수 없으면 알린다");
+  b.tabs[0].discarded = true;
+  const { asleep, unreadable } = (await ask(9)).card;
+  assert.deepEqual([asleep, unreadable], [1, 0]);
   b.access.granted = false;
   b.tabs.length = 0;
   const none = await ask(7);
-  assert.deepEqual(none.wehago, { access: false, tabs: 0, mains: 0, screen: null });
+  assert.deepEqual(none.wehago, { access: false, tabs: 0, mains: 0, screen: null, ...fine });
   assert.deepEqual([none.windows, none.allTabs], [2, 2], "사이트 탭을 못 봐도 전체 개수는 보낸다");
   assert.deepEqual(b.access.opened, [], "진단만으로는 허용 화면을 열지 않는다");
 });
@@ -1314,6 +1324,37 @@ test("카드매출: 받기를 시작한 탭만 사용하고 닫혔으면 다른 
   assert.deepEqual(network,[["/page/api/commonCode/merGrpCode","no-store"],["/page/purchase/term","no-store"],["/file","no-store"]]);
 });
 
+test("카드매출: 재워 둔 탭은 한 번 다시 불러온 뒤 읽고, 읽을 수 없는 탭은 할 일을 알린다", async () => {
+  const base = "https://example.invalid";
+  const tab = { id: 7, discarded: true, status: "unloaded" };
+  const reloads = [];
+  let answer, broken = false;
+  const port = { onMessage: event(), onDisconnect: event(), postMessage: (m) => answer?.(m) };
+  const chrome = {
+    runtime: { connectNative: () => port, getManifest: () => ({}), onStartup: event(), onInstalled: event() },
+    alarms: { create() {}, onAlarm: event() },
+    tabs: {
+      query: async () => [tab], get: async () => tab,
+      reload: async (id) => { reloads.push(id); tab.discarded = false; tab.status = "complete"; },
+    },
+    scripting: { executeScript: async () => {
+      if (tab.discarded || broken) throw Error("Cannot access contents of the page.");
+      return [{ result: { loggedIn: true, memberId: "A", groups: [] } }];
+    } },
+  };
+  const quiet = { error() {} };
+  vm.runInNewContext(script("access.js") + script("card.js"), { chrome, navigator: { userAgent: "Chrome" }, URL, console: quiet, setTimeout: (fn) => setImmediate(fn) });
+  const ask = () => new Promise((resolve) => { answer = resolve; port.onMessage.emit({ id: 1, type: "session", base }); });
+  assert.equal((await ask()).type, "session");
+  assert.equal((await ask()).type, "session");
+  assert.deepEqual(reloads, [7], "깨어 있는 탭은 다시 불러오지 않는다");
+  broken = true;
+  const failed = await ask();
+  assert.equal(failed.type, "error");
+  assert.match(failed.message, /새로고침/);
+  assert.doesNotMatch(failed.message, /Cannot access/);
+});
+
 test("카드매출: 끊긴 연결의 응답을 새 연결에 전하지 않는다", async () => {
   const channels = [];
   let release;
@@ -1327,7 +1368,7 @@ test("카드매출: 끊긴 연결의 응답을 새 연결에 전하지 않는다
     alarms:{create(){},onAlarm:event()}, tabs:{query:async()=>[{id:7}]},
     scripting:{executeScript:async()=>deferred}
   };
-  vm.runInNewContext(script("card.js"), {chrome,navigator:{userAgent:"Chrome"},URL});
+  vm.runInNewContext(script("access.js") + script("card.js"), {chrome,navigator:{userAgent:"Chrome"},URL});
   const old = channels[0];
   old.onMessage.emit({type:"session", id:1, base});
   await new Promise(setImmediate);

@@ -67,8 +67,22 @@
     return tabs[0] || null;
   }
 
+  // 재워 둔 탭은 사용자가 탭을 누른 것처럼 한 번 다시 불러온다. 로그인은 쿠키에 남아 있다.
+  async function wake(tab) {
+    if (!taxassAsleep(tab)) return;
+    await chrome.tabs.reload(tab.id);
+    for (let n = 0; n < 30; n++) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      if ((await chrome.tabs.get(tab.id)).status === "complete") return;
+    }
+    throw new Error("쉬고 있던 카드매출 탭이 다시 열리지 않았습니다. 카드매출 탭을 눌러 화면을 확인한 뒤 다시 시도해 주세요.");
+  }
+
   async function inTab(tabId, func, args) {
-    const [res] = await chrome.scripting.executeScript({ target: { tabId }, func, args });
+    const [res] = await chrome.scripting.executeScript({ target: { tabId }, func, args }).catch((e) => {
+      console.error("카드매출 탭을 읽지 못했습니다", e);
+      throw new Error("카드매출 탭을 읽을 수 없습니다. 카드매출 탭을 새로고침해 화면이 정상으로 보이면 다시 시도해 주세요.");
+    });
     const r = res && res.result;
     if (!r) throw new Error("사이트 탭에서 실행하지 못했습니다");
     if (r.error) throw new Error(r.error);
@@ -81,6 +95,7 @@
       await taxassNeedAccess(msg.base + "/*", "카드매출");
       return { type: "no_tab" };
     }
+    await wake(tab);
     if (msg.type === "session") {
       const r = await inTab(tab.id, pageSession, [msg.base]);
       return r.loggedIn ? { type: "session", tabId: tab.id, memberId: r.memberId, groups: r.groups } : { type: "not_logged_in" };
