@@ -27,7 +27,7 @@
 
 ### 2.2 저장소·git
 - `NEVER` `BN8624/taxloom`·`BN8624/ledger`에 push하지 않는다(읽기만).
-- `MUST` `main`에 바로 커밋하고 push한다. 브랜치·PR은 요청할 때만. force push·`reset --hard` 금지. 커밋·push 전에 사용자에게 묻는다.
+- `MUST` `main`에 바로 커밋하고 push한다. 브랜치·PR은 요청할 때만. force push·`reset --hard` 금지. 커밋 전에 사용자에게 묻고, 커밋하면 따로 묻지 않고 바로 push한다.
 - `MUST` 커밋 전 3장의 fmt·clippy·test를 통과시키고, push 뒤 CI 결과를 본다. 문서만 바꾼 push에는 CI가 돌지 않는다.
 - 커밋 메시지는 영어, 끝에 도구가 붙이는 `Co-Authored-By:` 트레일러를 둔다.
 - 코드 주석은 다음 AI 에이전트에게 필요한 것만 쓴다(사용자는 코드를 읽지 않는다).
