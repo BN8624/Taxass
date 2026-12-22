@@ -1027,6 +1027,15 @@ impl Ledger {
         {
             return Err(s.err(total_row, "지급 상세와 연간소득계의 금액 또는 세액이 다릅니다."));
         }
+        let read = s.rows_after(1).into_iter().filter(|&row| !s.at(row, name).is_empty()).count();
+        if total_row == 0 && read > 0 {
+            self.note(format!(
+                "{} 파일에 ‘연간소득계’ 줄이 없어 빠진 건이 있는지 확인하지 못했습니다. 읽은 {}건, 지급액 합계 {}원을 위하고 화면과 대조하세요.",
+                s.kind,
+                read,
+                num(all[0])
+            ));
+        }
         let differing = items.iter().filter(|(_, _, x)| (x.year, x.month) != (x.paid.year(), x.paid.month())).count();
         if differing > 0 {
             let halves = halves_of(&items);

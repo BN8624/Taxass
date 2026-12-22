@@ -687,6 +687,20 @@ fn with_business(business: payroll::Sheet) -> payroll::Ledger {
 }
 
 #[test]
+fn income_file_without_its_total_line_asks_for_a_check() {
+    let warned = |s: payroll::Sheet| {
+        payroll::guide_lines(&with_business(s))
+            .iter()
+            .any(|(k, v)| k == payroll::CHECK_KEY && v.contains("‘연간소득계’ 줄이 없어") && v.contains("읽은 6건"))
+    };
+    assert!(!warned(deferred_business()));
+    let mut cut = deferred_business();
+    let last = *cut.rows.keys().next_back().unwrap();
+    cut.rows.remove(&last);
+    assert!(warned(cut));
+}
+
+#[test]
 fn business_income_is_counted_by_attribution_month_with_halves_cut_at_the_filing() {
     // 전년 12월 귀속·1월 지급, 5월 귀속·6월 지급, 6월 귀속·6월 지급, 11월 귀속·12월 지급, 12월 귀속·다음 해 1월 지급:
     // 상반기 신고(지급 1~6월)는 귀속 12~6월, 하반기 신고(지급 7~12월)는 귀속 7~11월이다.
