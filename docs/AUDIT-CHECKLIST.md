@@ -112,6 +112,7 @@
 | 부가세-C9-01 | 처리 뒤 같은 경로 파일 교체 | 저장·기간 변경 막힘 | 같음 | 창 | `same_path_replaced_workbook_cannot_export_or_change_period` |
 | 부가세-C9-02 | 결과 뒤 업체 설정 파일 손상 | 막힘 | 같음 | 창 | `unreadable_settings_do_not_allow_export_of_cached_result` |
 | 부가세-C9-03 | 최종 신고서 대조 창에 엑셀·PDF를 끌어다 놓음(함께, 하나씩, 다른 형식) | 두 파일이 모이면 바로 읽고, 다른 형식은 빨간 안내 | 같음 | 창 | `files_dropped_on_the_open_dialog_are_compared` |
+| 부가세-C10-01 | 위하고 월계와 다르거나 맞춰 보지 못한 매입매출장으로 처리한 뒤 과세기간을 바꾸거나 저장 | 기록의 빨간 줄만 남고 화면 위 빨간 줄은 사라짐. 결과 엑셀에는 아무 표시가 없음 | 결과 엑셀 검산 시트에 남고, 화면 경고도 다시 받을 때까지 남음(C10) | 파일·창 | 시험 없음(2026-12-23 재현) |
 | 부가세-신고-01 | 신고서: 다른 업체 | 막힘 | 같음 | 창 | `wrong_company_blocks_even_when_all_amounts_match`, `shipped_worker_accepts_real_files_and_rejects_wrong_company` |
 | 부가세-신고-02 | 신고서: 다른 기간, 예정·확정 체크 없음, 회전 | 막힘 | 같음 | 창 | `wrong_period_unchecked_kind_and_rotation_are_blocked` |
 | 부가세-신고-03 | 신고서: 본지 중복, 글자 없음 | 막힘 | 같음 | 창 | `duplicate_body_and_missing_text_are_blocked` |
@@ -223,6 +224,7 @@
 | 확장-12 | 앱 폴더에 받은 원천으로 만든 결과를 저장, 사용자가 그 폴더에 직접 저장한 뒤 앱을 다시 켬 | 저장 창은 다운로드 폴더에서 열림 / 받은 파일만 지우고 결과는 남김 | 같음 | 파일 | `saving_never_starts_in_the_folder_that_is_cleared`(원장), `a_result_saved_among_the_received_files_survives_the_next_start`. 시험 없음: 부가세 저장 창(2026-12-23 직접 확인) |
 | 확장-13 | 결과 상태가 없음(예전 도우미), 모르는 값, 파일과 어긋남, 안내 문구만 바뀜 | 급여는 반영하지 않고 다시 받기, 원장은 초록 줄 없이 직접 확인 안내 / 문구만 바뀌면 결과 같음(`[EXT-D10]`). 급여대장은 상태가 없어도 달마다 확인한 것은 씀 | 같음 | 창 | `a_state_the_app_does_not_know_is_never_taken_as_received_or_empty`, `direct_receipt_chooses_nonzero_accounts_and_runs_the_existing_review`, ext `받은 결과는 문구가 아니라` |
 | 확장-14 | 인사·회계 메인화면을 함께 열고 업체 확인·진단·자료 받기 | 급여는 인사, 부가세·원장은 회계 선택. 대상 종류가 중복되거나 확인한 탭이 바뀌면 중단 | 같음 | 창·로그 | ext `인사와 회계를 함께`, ext `부가세: 회계 메인화면에서`, ext `거래처원장: 두 계정`, `the_open_screen_says_what_can_be_received`, `mixed_tabs_only_report_problems_for_the_requested_task` |
+| 확장-15 | 원장 받는 중 소식이 계속 옴, 160초 조용함, 10분 넘음 / 급여·부가세가 첫 답 없음, 시작 뒤 오래 조용함 | 계속 받음, 끊김으로 멈춤, 멈춤 / 멈춤, 계속 기다림(`[EXT-D11]`) | 같음 | 창 | `ledger_keeps_going_while_news_arrives_and_stops_when_it_ends`, `news_that_came_with_the_limit_is_not_thrown_away`, `no_answer_stops_every_screen_but_a_started_page_receive_has_no_quiet_limit` |
 
 ## 앱 공통 — `crates/app/src/update.rs`, `diagnose.rs`, `single.rs`
 
@@ -238,6 +240,8 @@
 | 앱-진단-02 | 브라우저 여럿 중 하나만 준비됨 | 문제없음. 모두 안 되면 가장 가까운 것을 설명 | 같음 | 창 | `one_ready_browser_is_enough_and_otherwise_the_closest_one_is_explained` |
 | 앱-진단-03 | 카드매출 통로 끊김, 재워 둔 탭, 읽을 수 없는 탭 | 통로와 읽을 수 없는 탭은 문제, 재워 둔 카드 탭은 문제 아님 | 같음 | 창 | `card_needs_its_own_pipe_and_ignores_wehago`, `a_tab_that_cannot_be_read_is_a_problem_and_a_sleeping_card_tab_is_not` |
 | 앱-진단-04 | 진단 결과를 복사해 전달 | 업체명과 Windows 사용자 이름 없음 | 같음 | 창 | ext `연결 진단은 받는 중에도`, `copied_text_names_the_problem_without_the_windows_user` |
+| 앱-알림-01 | 받기·처리·저장 실패, 기록에 문제 줄이 생김 | 창 대신 화면 위 빨간 줄이 다음 동작까지 남고 기록이 저절로 펴짐(`[APP-D04]`). 제로페이만 `다시 시작`이 필요한 오류가 아니면 초록 줄로 나옴 | 제로페이도 빨간 줄 | 창 | `record_opens_itself_only_when_trouble_appears`, `problems_stay_on_screen_until_the_next_action`(건별산출). 시험 없음: 카드매출(2026-12-23 재현), 제로페이(코드로만) |
+| 앱-알림-02 | 결과 엑셀을 저장한 뒤 과세기간(부가세)이나 금액·기간(건별산출)을 바꿈 | 앞 결과의 `저장했습니다` 초록 줄이 그대로 남음 | 조건을 바꾸면 사라짐 | 창 | 시험 없음(2026-12-23 재현) |
 
 ## 직접 써 볼 것
 
@@ -245,10 +249,10 @@
 
 | 할 일 | 맞는 결과 | 관련 행 | 확인 |
 |---|---|---|---|
-| 이전 버전이 있는 PC에서 `업데이트` | 새 버전으로 다시 켜지고 설정이 그대로 | 앱-업데이트-03 | 2026-12-23 v0.1.4 → v0.1.5 (업체 설정과 급여 장부가 그대로임. 켜지지 않을 때 되돌리기는 안 해 봄) |
+| 이전 버전이 있는 PC에서 `업데이트` | 새 버전으로 다시 켜지고 설정이 그대로 | 앱-업데이트-03 | 2026-12-23 v0.1.6 → v0.1.7 (업체 설정과 급여 장부가 그대로임. 켜지지 않을 때 되돌리기는 안 해 봄) |
 | 자료를 받는 중 업데이트 띠 보기 | 버튼이 꺼져 있음 | 앱-업데이트-04 | 기록 없음 |
 | Taxass를 켜 둔 채 또 실행 | 두 번째는 끝나고 창은 하나 | 앱-실행-01 | 2026-12-23 v0.1.3 |
-| 위하고에서 부가세와 거래처 원장 받기 | 받아지고 다운로드 폴더에 새 파일이 없음 | 확장-10 | 2026-12-23 `29f7c8f` 빌드(확장 0.11.18, 인사·회계 메인화면을 함께 열고 급여까지) |
+| 위하고에서 부가세와 거래처 원장 받기 | 받아지고 다운로드 폴더에 새 파일이 없음 | 확장-10 | 2026-12-23 `728cab7` 빌드(확장 0.11.19, 인사·회계 메인화면을 함께 열고 급여까지) |
 | `최종 신고서 대조` 창에 엑셀과 PDF 끌어다 놓기 | 두 파일이 모이면 바로 대조 | 부가세-C9-03 | 기록 없음 |
 | 받지 못하는 PC에서 연결 진단 | 실제 원인과 할 일이 맞음 | 앱-진단-01 | 기록 없음 |
 | 도우미의 사이트 액세스를 끄고 받기 | 허용 화면이 뜨고, 허용하면 받아짐 | 확장-09 | 기록 없음 |
@@ -256,4 +260,5 @@
 
 ## 고칠 것 (현재 ≠ 목표)
 
+- 부가세-C10-01, 앱-알림-01(제로페이), 앱-알림-02
 - 목표 미정: 부가세-C6-04, 원장-C5-03, 카드-C7-03, 제로-C10-02
