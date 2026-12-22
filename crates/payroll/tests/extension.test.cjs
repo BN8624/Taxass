@@ -62,7 +62,7 @@ async function browser(manual = false, start = scoped) {
     alarms: { create() {}, onAlarm: event() },
     downloads: { onDeterminingFilename: event(), onChanged: event(), search: ({ id }, cb) => cb([items[id]]) },
   };
-  const background = { chrome, navigator: { userAgent: "Chrome" }, URL, crypto, setTimeout };
+  const background = { chrome, navigator: { userAgent: "Chrome" }, URL, URLSearchParams, crypto, setTimeout };
   const access = { granted: true, opened: [], asked: [] };
   allowScreen(chrome, access);
   vm.runInNewContext(script("access.js") + script("background.js"), background);
@@ -282,6 +282,25 @@ test("연결 진단은 받는 중에도 권한·탭 개수·화면 종류만 답
   assert.deepEqual(none.wehago, { access: false, tabs: 0, mains: 0, screen: null, ...fine });
   assert.deepEqual([none.windows, none.allTabs], [2, 2], "사이트 탭을 못 봐도 전체 개수는 보낸다");
   assert.deepEqual(b.access.opened, [], "진단만으로는 허용 화면을 열지 않는다");
+});
+
+test("열린 화면 물음에는 탭 제목·주소만 읽어 업체·연도·기수를 답하고 받기를 건드리지 않는다", async () => {
+  const b = await browser();
+  const look = async () => {
+    const count = () => b.sent.filter((m) => m.type === "screen").length;
+    const before = count();
+    await b.send({ type: "look" });
+    for (let n = 0; n < 50 && count() === before; n++) await new Promise(setImmediate);
+    return JSON.parse(JSON.stringify(b.sent.findLast((m) => m.type === "screen")));
+  };
+  const base = { type: "screen", access: true, tabs: 1, mains: 1, asleep: false, company: "가상상사", year: null, gisu: null, companyCode: "" };
+  assert.deepEqual(await look(), { ...base, year: 2026 });
+  b.tabs[0].title = "메인화면(16기) - 가상상사";
+  b.tabs[0].url = "https://smarta.wehagot.com/#/main?cNum=0000000&taxNum=1&taxAccounts=16";
+  assert.deepEqual(await look(), { ...base, gisu: 16, companyCode: "0000000" });
+  b.tabs[0].title = "급여자료입력";
+  assert.deepEqual(await look(), { ...base, mains: 0, company: "" });
+  assert.equal(b.sent.some((m) => m.type === "failed"), false);
 });
 
 test("앱 연결이 끊기면 대기 중인 파일의 경로를 해제하고 즉시 실패한다", async () => {

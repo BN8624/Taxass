@@ -72,6 +72,47 @@ pub fn section<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui
         .inner
 }
 
+/// 한 줄 알림 띠. good이 None이면 아직 모르는 상태(회색). button이 있으면 오른쪽에 두고, 눌렸는지 돌려준다.
+pub fn strip(ui: &mut egui::Ui, good: Option<bool>, text: &str, button: Option<&str>) -> bool {
+    use crate::style;
+    let (fill, line, ink) = match good {
+        Some(true) => (style::OK_SOFT, style::OK_LINE, style::OK),
+        Some(false) => (style::ERROR_SOFT, style::ERROR_LINE, style::ERROR),
+        None => (style::PANEL, style::LINE, style::MUTED),
+    };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, line))
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::symmetric(16, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let row = |ui: &mut egui::Ui| ui.add(egui::Label::new(egui::RichText::new(text).color(ink)).wrap());
+            let Some(button) = button else {
+                row(ui);
+                return false;
+            };
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 120.0).max(120.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, ui.spacing().interact_size.y),
+                    egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                    row,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.button(button).clicked()).inner
+            })
+            .inner
+        })
+        .inner
+}
+
+/// 화면에서 가장 먼저 누를 파란 단추.
+pub fn main_button(text: &str) -> egui::Button<'static> {
+    egui::Button::new(egui::RichText::new(text.to_string()).font(crate::style::bold(15.0)).color(egui::Color32::WHITE))
+        .fill(crate::style::ACCENT)
+        .min_size(egui::vec2(0.0, 36.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

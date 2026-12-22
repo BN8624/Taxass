@@ -106,6 +106,7 @@ fn direct_receipt_chooses_nonzero_accounts_and_runs_the_existing_review() -> Res
         wehago: Some(Wehago { link: link.clone(), extension: Ok(PathBuf::new()), register_error: None }),
         company: "가상상사".into(),
         gisu: "45".into(),
+        manual: true,
         ..Default::default()
     };
     let ctx = egui::Context::default();
@@ -196,4 +197,42 @@ fn direct_receipt_chooses_nonzero_accounts_and_runs_the_existing_review() -> Res
     assert!(tab.error.contains("다릅니다"));
     assert_eq!(rx.len(), 1);
     Ok(())
+}
+
+#[test]
+fn the_open_company_is_received_without_typing_and_a_match_is_green() {
+    use crate::payroll_link::{Link, Wehago};
+    let (link, mut rx) = Link::connected();
+    let link = std::sync::Arc::new(link);
+    let mut tab = LedgerTab {
+        wehago: Some(Wehago { link: link.clone(), extension: Ok(PathBuf::new()), register_error: None }),
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    crate::style::install(&ctx);
+    let hits = frame(&mut tab, &ctx, vec![]);
+    assert!(!hits.iter().any(|(s, _)| s == "위하고에서 받기"), "{hits:?}");
+    link.show_for_test(serde_json::json!({"access":true, "tabs":1, "mains":1, "company":"가상상사", "gisu":16, "companyCode":"0000000"}));
+    frame(&mut tab, &ctx, vec![]);
+    let hits = frame(&mut tab, &ctx, vec![]);
+    assert!(hits.iter().any(|(s, _)| s == "가상상사 · 제16기"), "{hits:?}");
+    let pos = hits.iter().find(|(s, _)| s == "위하고에서 받기").unwrap().1;
+    let button = |pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(&mut tab, &ctx, vec![Event::PointerMoved(pos), button(true)]);
+    frame(&mut tab, &ctx, vec![button(false)]);
+    let probe: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+    assert_eq!(
+        (&probe["type"], &probe["company"], &probe["gisu"], &probe["companyCode"]),
+        (&"probeLedger".into(), &"가상상사".into(), &16.into(), &"0000000".into())
+    );
+
+    let js = include_str!("../../payroll/extension/content.js");
+    assert!(js.contains("`위하고 합계잔액시산표와 받은 원장의 기말 잔액이 ${codes.length}개 계정 모두 같습니다.`"));
+    assert_eq!(trial_match("위하고 합계잔액시산표와 받은 원장의 기말 잔액이 4개 계정 모두 같습니다."), Some(4));
+    assert_eq!(trial_match("위하고 합계잔액시산표의 기말 잔액과 받은 원장이 다른 계정이 있습니다."), None);
 }

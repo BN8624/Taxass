@@ -511,3 +511,46 @@ fn months_that_have_not_ended_stay_unfilled_and_do_not_make_everyone_a_leaver() 
     assert_eq!(t.selected().unwrap().status()[0][12], Status::Empty);
     TODAY.with(|t| t.set(None));
 }
+
+fn texts(t: &mut PayrollTab) -> Vec<String> {
+    fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(s) => out.push(s.galley.job.text.clone()),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut out = vec![];
+    for _ in 0..2 {
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100., 800.)));
+        let mut full = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| t.ui(ui));
+        full.textures_delta.clear();
+        out.clear();
+        full.shapes.iter().for_each(|s| collect(&s.shape, &mut out));
+    }
+    out
+}
+
+#[test]
+fn the_top_line_shows_the_open_company_or_why_it_cannot_be_received() {
+    let mut t = tab();
+    t.book = None;
+    let (link, _rx) = Link::connected();
+    let link = Arc::new(link);
+    t.wehago = Some(Wehago { link: link.clone(), extension: Ok(PathBuf::new()), register_error: None });
+    let mut open =
+        serde_json::json!({"access":true, "tabs":1, "mains":1, "company":"가상상사", "year":2026, "gisu":16});
+    link.show_for_test(open.clone());
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s.contains("가상상사 · 2026년 (인사)")), "{seen:?}");
+    assert!(seen.iter().any(|s| s == "반기 신고 · 당월지급"));
+    assert!(!seen.iter().any(|s| s == "업체 코드"), "평소에는 입력 칸을 펴지 않는다");
+    open["year"] = serde_json::Value::Null;
+    link.show_for_test(open);
+    t.show_setup = true;
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s.contains("지금 열린 화면은 회계입니다")), "{seen:?}");
+    assert!(seen.iter().any(|s| s == "다시 확인"));
+    assert!(seen.iter().any(|s| s == "업체 코드"));
+}

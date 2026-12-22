@@ -55,6 +55,10 @@ function connect() {
       return void diagnose().then((found) => { if (owner === port) send({ type: "diagnosis", round: msg.round, ...found }); },
         (e) => console.error("진단하지 못했습니다", e));
     }
+    if (msg.type === "look") {
+      return void openScreen().then((found) => { if (owner === port) send({ type: "screen", ...found }); },
+        (e) => console.error("열린 화면을 읽지 못했습니다", e));
+    }
     if (job || pending) return send({ id: msg.id, type: "refused", message: "이미 위하고 요청을 처리 중입니다." });
     if (!REQUESTS.includes(msg.type)) {
       return send({ id: msg.id, type: "refused", message: "Taxass를 업데이트한 뒤 위하고 업체를 다시 확인해 주세요." });
@@ -174,6 +178,25 @@ async function diagnose() {
   };
 }
 
+// Taxass 화면에 지금 열린 업체를 보여 주려고 몇 초마다 묻는다. 탭 제목·주소만 읽고 위하고에는 아무것도 보내지 않는다.
+// 업체명이 들어 있으므로 사용자가 복사해 보내는 연결 진단(diagnose)과 섞지 않는다.
+async function openScreen() {
+  const access = await chrome.permissions.contains({ origins: [SITE] });
+  const tabs = await chrome.tabs.query({ url: SITE });
+  const mains = tabs.filter((t) => (t.title || "").startsWith("메인화면"));
+  const found = { access, tabs: tabs.length, mains: mains.length, asleep: false, company: "", year: null, gisu: null, companyCode: "" };
+  if (mains.length !== 1) return found;
+  const [tab] = mains;
+  found.asleep = taxassAsleep(tab);
+  found.company = vatIdentity(tab.id, tab.title)?.company || "";
+  found.year = identity(tab.id, tab.title)?.year ?? null;
+  const hash = new URLSearchParams((tab.url || "").split("#")[1]?.split("?")[1] || "");
+  const gisu = Number(/^메인화면\((\d+)기\)/.exec(tab.title)?.[1] || hash.get("taxAccounts"));
+  if (Number.isInteger(gisu) && gisu > 0) found.gisu = gisu;
+  found.companyCode = hash.get("cNum") || "";
+  return found;
+}
+
 async function prepare(msg, previous) {
   const ledger = msg.type === "probeLedger" || msg.type === "runLedger";
   const vat = ledger || msg.type === "probeVat" || msg.type === "runVat";
@@ -195,6 +218,9 @@ async function prepare(msg, previous) {
   const tab = mains[0];
   if (taxassAsleep(tab)) throw Error("크롬이 메모리를 아끼려고 위하고 탭을 재워 두었습니다. 위하고 탭을 한 번 눌러 메인화면이 다시 보이면 다시 확인해 주세요.");
   const site = vat ? vatIdentity(tab.id, tab.title) : identity(tab.id, tab.title);
+  if (!site && !vat && vatIdentity(tab.id, tab.title)) {
+    throw Error("지금 열린 화면은 회계입니다. 급여는 위하고에서 인사 메인화면을 열어야 받습니다.");
+  }
   if (!site || tab.status === "loading") throw Error("위하고 업체와 연도가 표시되면 다시 확인해 주세요.");
   if (pending !== msg) return;
   if (msg.type.startsWith("probe")) {

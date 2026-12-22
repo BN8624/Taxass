@@ -12,6 +12,11 @@ pub const ACCENT: Color32 = Color32::from_rgb(0x2B, 0x5B, 0xD7);
 pub const ACCENT_SOFT: Color32 = Color32::from_rgb(0xEA, 0xF1, 0xFD);
 pub const ERROR: Color32 = Color32::from_rgb(190, 40, 60);
 pub const OK: Color32 = Color32::from_rgb(20, 120, 80);
+/// 알림 줄(widgets::strip)의 바탕과 테두리: 정상, 문제
+pub const OK_SOFT: Color32 = Color32::from_rgb(0xE6, 0xF5, 0xEC);
+pub const OK_LINE: Color32 = Color32::from_rgb(0xA9, 0xD8, 0xBB);
+pub const ERROR_SOFT: Color32 = Color32::from_rgb(0xFD, 0xEC, 0xEC);
+pub const ERROR_LINE: Color32 = Color32::from_rgb(0xF0, 0xB4, 0xB4);
 /// 흐린 글자(설명, 묶음 이름, 버전)
 pub const MUTED: Color32 = Color32::from_rgb(0x5A, 0x6B, 0x85);
 

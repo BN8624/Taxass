@@ -230,6 +230,80 @@ struct Client {
     /// 진단을 물은 차례와 그 답.
     asked: u64,
     answer: Option<Value>,
+    looked: Option<Instant>,
+    screen: Option<(Instant, Value)>,
+}
+
+/// 위하고에 지금 열린 메인화면. 확장이 탭 제목·주소에서 읽은 값이라 받기 전 확인(probe)을 대신하지 않는다.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Open {
+    pub company: String,
+    /// 인사 메인화면일 때만 있다.
+    pub year: Option<i32>,
+    pub gisu: Option<u32>,
+    pub company_code: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Screen {
+    /// 도우미가 아직 이어지지 않았거나 답하지 않음.
+    Waiting,
+    Open(Open),
+    /// 받을 수 없는 이유와 할 일.
+    Blocked(String),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Want {
+    Payroll,
+    Ledger,
+}
+
+const LOOK_EVERY: Duration = Duration::from_secs(3);
+const LOOK_STALE: Duration = Duration::from_secs(12);
+
+/// 확장의 답 하나를 판정한다. 숫자는 받을 준비가 된 정도로, 여러 브라우저 중 가장 큰 쪽을 보여 준다.
+fn judge(browser: &str, v: &Value, want: Want) -> (u8, Screen) {
+    let blocked = |rank, why: String| (rank, Screen::Blocked(why));
+    if v["access"] != true {
+        return blocked(
+            2,
+            format!(
+                "위하고 사이트 접근 권한이 꺼져 있습니다. {browser} 확장 프로그램 목록에서 Taxass 도우미의 ‘세부정보’를 열고 위하고 사이트를 허용하세요."
+            ),
+        );
+    }
+    match (v["tabs"].as_u64().unwrap_or(0), v["mains"].as_u64().unwrap_or(0)) {
+        (0, _) => {
+            return blocked(1, "열린 위하고 화면이 없습니다. 위하고 T에서 받을 업체를 열어 메인화면에 두세요.".into());
+        }
+        (_, 0) => return blocked(3, "위하고가 메인화면이 아닙니다. 위하고 탭을 업체 메인화면으로 돌려 두세요.".into()),
+        (_, 1) => {}
+        _ => return blocked(4, "위하고 메인화면이 여러 개입니다. 받을 업체의 메인화면 하나만 남기세요.".into()),
+    }
+    if v["asleep"] == true {
+        return blocked(4, "브라우저가 위하고 탭을 재워 두었습니다. 위하고 탭을 한 번 눌러 주세요.".into());
+    }
+    let open = Open {
+        company: v["company"].as_str().unwrap_or_default().trim().to_string(),
+        year: v["year"].as_i64().filter(|y| (1000..=9999).contains(y)).map(|y| y as i32),
+        gisu: v["gisu"].as_u64().and_then(|g| u32::try_from(g).ok()).filter(|g| *g > 0),
+        company_code: v["companyCode"].as_str().unwrap_or_default().to_string(),
+    };
+    if open.company.is_empty() {
+        return blocked(
+            4,
+            "위하고 메인화면에서 업체를 읽지 못했습니다. 업체와 연도·기수가 표시되는지 보고, 안 되면 새로고침(F5)하세요."
+                .into(),
+        );
+    }
+    if want == Want::Payroll && open.year.is_none() {
+        return blocked(4, "지금 열린 화면은 회계입니다. 급여는 위하고에서 인사 메인화면을 열어야 받습니다.".into());
+    }
+    if want == Want::Ledger && open.gisu.is_none() {
+        return blocked(4, "위하고 화면에서 기수를 읽지 못했습니다. 위하고에서 회계 메인화면을 여세요.".into());
+    }
+    (9, Screen::Open(open))
 }
 
 /// 진단에 쓰는 브라우저 하나의 상태.
@@ -274,7 +348,16 @@ const RELOAD_WAIT: Duration = Duration::from_secs(20);
 #[cfg(any(windows, test))]
 impl State {
     fn connect(&mut self, id: u64, tx: tokio::sync::mpsc::UnboundedSender<String>) {
-        self.clients.push(Client { id, browser: "브라우저".into(), tx, version: None, asked: 0, answer: None });
+        self.clients.push(Client {
+            id,
+            browser: "브라우저".into(),
+            tx,
+            version: None,
+            asked: 0,
+            answer: None,
+            looked: None,
+            screen: None,
+        });
         self.active.get_or_insert(id);
     }
 
@@ -416,6 +499,15 @@ impl Link {
         (Self { state: Mutex::new(state) }, rx)
     }
 
+    /// 연결된 첫 브라우저가 이 화면을 보고 있는 것으로 한다. 인사말이 없는 가짜 연결이라 버전도 채운다.
+    #[cfg(test)]
+    pub fn show_for_test(&self, v: Value) {
+        let c = &mut self.state.lock().unwrap().clients[0];
+        c.version = Some(String::new());
+        c.looked = Some(Instant::now());
+        c.screen = Some((Instant::now(), v));
+    }
+
     #[cfg(test)]
     pub fn push_for_test(&self, e: Event) {
         let mut s = self.state.lock().unwrap();
@@ -451,6 +543,45 @@ impl Link {
                 Seen { browser: c.browser.clone(), version: c.version.clone(), answer: c.answer.clone() }
             })
             .collect()
+    }
+
+    /// 위하고에 지금 열린 화면. 화면을 그릴 때마다 불러도 확장에는 몇 초에 한 번만 묻는다.
+    /// 받을 화면이 있는 브라우저를 다음 요청을 보낼 곳으로 정해, 화면에 보인 업체와 실제로 받는 곳을 맞춘다.
+    pub fn screen(&self, want: Want) -> Screen {
+        let mut guard = self.state.lock().unwrap();
+        let s = &mut *guard;
+        let mut best: Option<(u8, u64, Screen)> = None;
+        for c in &mut s.clients {
+            if c.version.is_none() || (s.expected.is_some() && c.version != s.expected) {
+                continue;
+            }
+            if c.looked.is_none_or(|at| at.elapsed() >= LOOK_EVERY) {
+                c.looked = Some(Instant::now());
+                let _ = c.tx.send(json!({"type": "look"}).to_string());
+            }
+            if let Some((_, v)) = c.screen.as_ref().filter(|(at, _)| at.elapsed() < LOOK_STALE) {
+                let (rank, screen) = judge(&c.browser, v, want);
+                if best
+                    .as_ref()
+                    .is_none_or(|(r, id, _)| rank > *r || (rank == *r && s.active == Some(c.id) && *id != c.id))
+                {
+                    best = Some((rank, c.id, screen));
+                }
+            }
+        }
+        let Some((_, id, screen)) = best else { return Screen::Waiting };
+        if matches!(screen, Screen::Open(_)) && s.waiting.is_none() {
+            s.active = Some(id);
+        }
+        screen
+    }
+
+    /// 지금까지의 답을 버리고 바로 다시 묻게 한다.
+    pub fn look_again(&self) {
+        for c in &mut self.state.lock().unwrap().clients {
+            c.looked = None;
+            c.screen = None;
+        }
     }
 
     pub fn error(&self) -> Option<String> {
@@ -614,6 +745,12 @@ impl Link {
                     if msg["type"] == "diagnosis" {
                         if let Some(c) = s.clients.iter_mut().find(|c| c.id == id && msg["round"] == c.asked) {
                             c.answer = Some(msg);
+                        }
+                        continue;
+                    }
+                    if msg["type"] == "screen" {
+                        if let Some(c) = s.clients.iter_mut().find(|c| c.id == id) {
+                            c.screen = Some((Instant::now(), msg));
                         }
                         continue;
                     }
@@ -939,6 +1076,62 @@ mod tests {
         }
         assert!(link.diagnose(round)[0].answer.is_none());
         assert_eq!(link.diagnose(round)[1].answer.as_ref().unwrap()["round"], round);
+    }
+
+    #[test]
+    fn the_open_screen_says_what_can_be_received() {
+        let hr = json!({"access":true, "tabs":1, "mains":1, "asleep":false, "company":"가상상사", "year":2026, "gisu":null, "companyCode":""});
+        let mut books = hr.clone();
+        (books["year"], books["gisu"], books["companyCode"]) = (Value::Null, json!(16), json!("0000000"));
+        let why = |v: &Value, want| match judge("Chrome", v, want).1 {
+            Screen::Blocked(w) => w,
+            other => panic!("{other:?}"),
+        };
+        assert!(matches!(judge("Chrome", &hr, Want::Payroll).1, Screen::Open(o) if o.year == Some(2026)));
+        assert!(why(&books, Want::Payroll).contains("인사 메인화면"));
+        assert!(matches!(judge("Chrome", &books, Want::Ledger).1, Screen::Open(o) if o.gisu == Some(16)));
+        assert!(why(&hr, Want::Ledger).contains("기수"));
+        for (key, value, text) in [
+            ("access", json!(false), "권한"),
+            ("tabs", json!(0), "열린 위하고 화면이 없습니다"),
+            ("mains", json!(0), "메인화면이 아닙니다"),
+            ("mains", json!(2), "여러 개"),
+            ("asleep", json!(true), "재워"),
+            ("company", json!(""), "업체를 읽지"),
+        ] {
+            let mut v = hr.clone();
+            v[key] = value;
+            assert!(why(&v, Want::Payroll).contains(text), "{key}");
+        }
+    }
+
+    #[test]
+    fn the_browser_showing_the_company_is_the_one_asked_to_receive() {
+        let (link, mut first) = Link::connected();
+        let (tx, mut second) = tokio::sync::mpsc::unbounded_channel();
+        link.state.lock().unwrap().connect(2, tx);
+        assert_eq!(link.screen(Want::Payroll), Screen::Waiting);
+        assert!(first.try_recv().is_err(), "인사말 전에는 묻지 않는다");
+        let books = json!({"access":true, "tabs":1, "mains":1, "company":"가상상사", "gisu":16});
+        let hr = json!({"access":true, "tabs":1, "mains":1, "company":"가상다른", "year":2026});
+        {
+            let mut s = link.state.lock().unwrap();
+            for (c, v) in s.clients.iter_mut().zip([books, hr]) {
+                c.version = Some("1".into());
+                c.screen = Some((Instant::now(), v));
+            }
+        }
+        for _ in 0..3 {
+            assert!(matches!(link.screen(Want::Payroll), Screen::Open(o) if o.company == "가상다른"));
+        }
+        assert_eq!(first.try_recv().unwrap(), r#"{"type":"look"}"#);
+        assert!(first.try_recv().is_err(), "그릴 때마다 묻지 않는다");
+        second.try_recv().unwrap();
+        link.probe().unwrap();
+        assert!(second.try_recv().unwrap().contains("probe"));
+        assert!(first.try_recv().is_err());
+        link.look_again();
+        assert_eq!(link.screen(Want::Payroll), Screen::Waiting);
     }
 
     #[tokio::test]

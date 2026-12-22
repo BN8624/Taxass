@@ -1,8 +1,8 @@
 //! 급여·소득 집계. 원천 파일과 최종 결과 엑셀 미리보기만 둔다.
 //! 업무용 DB와 확장 프로그램 사이의 작업 단위는 (업체 코드, 연도, 버전, 기간)이다.
 use crate::employer_names::EmployerNames;
-use crate::payroll_link::{self, Event, Wehago};
-use crate::{paths, style};
+use crate::payroll_link::{self, Event, Screen, Want, Wehago};
+use crate::{paths, style, widgets};
 use eframe::egui::{self, Color32, RichText};
 use payroll::filing::{Batch, Book, Change, Entry, Office, Period, Status, Store, Version};
 use payroll::output::{Preview, Sheets, save_review};
@@ -15,7 +15,7 @@ mod receive;
 /// 위하고에서 받을 수 있는 자료: (확장 프로그램의 키, 화면 이름). 업체마다 있는 자료가 달라 고르게 한다.
 /// 중도퇴사자는 급여가 있을 때만 필요하므로 급여대장을 고르면 함께 받는다(`fetch_kinds`).
 const FETCH_KINDS: [(&str, &str); 5] = [
-    ("monthly", "급여대장(중도퇴사자 포함)"),
+    ("monthly", "급여대장"),
     ("daily", "일용직"),
     ("business", "사업소득"),
     ("other", "기타소득"),
@@ -118,6 +118,8 @@ pub struct PayrollTab {
     years: Vec<i32>,
     years_of: Option<String>,
     other_year: bool,
+    /// ‘바꾸기’로 편 업체·연도·신고 주기(장부가 열려 있으면 기간·결과 업체명) 칸
+    show_setup: bool,
     db_unlocked: bool,
     db_rows: Option<Vec<Entry>>,
     semiannual: bool,
@@ -151,6 +153,7 @@ impl Default for PayrollTab {
             years: vec![],
             years_of: None,
             other_year: false,
+            show_setup: false,
             db_unlocked: false,
             db_rows: None,
             semiannual: true,
@@ -167,7 +170,7 @@ impl Default for PayrollTab {
             show_extension: false,
             diagnose: Default::default(),
             wehago: None,
-            chosen: [false; 5],
+            chosen: [true; 5],
             fetch: Fetch::default(),
             retry: None,
         }
@@ -416,6 +419,43 @@ impl PayrollTab {
         Ok(path)
     }
 
+    /// 화면 제목과 같은 줄 오른쪽에 둔다.
+    pub fn result_buttons(&mut self, ui: &mut egui::Ui) {
+        let on = self.book.is_some() && self.fetch.since.is_none();
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.add_enabled(on, egui::Button::new("결과 엑셀 저장")).clicked() {
+                let r = self.save();
+                self.notify(r);
+            }
+            if ui.add_enabled(on, egui::Button::new("결과 인쇄")).clicked() {
+                let r = self.print();
+                self.notify(r);
+            }
+        });
+    }
+
+    fn screen_ui(&mut self, ui: &mut egui::Ui, busy: bool) {
+        if self.view != View::Sources || busy {
+            return;
+        }
+        let link = self.wehago().link.clone();
+        match link.screen(Want::Payroll) {
+            Screen::Open(o) => {
+                let year = o.year.unwrap_or_default();
+                widgets::strip(ui, Some(true), &format!("● 위하고에 열린 업체  {} · {year}년 (인사)", o.company), None);
+            }
+            Screen::Blocked(why) => {
+                if widgets::strip(ui, Some(false), &why, Some("다시 확인")) {
+                    link.look_again();
+                }
+            }
+            Screen::Waiting => {
+                widgets::strip(ui, None, "크롬의 Taxass 도우미와 이어지면 위하고에 열린 업체가 여기에 나옵니다.", None);
+            }
+        }
+        ui.add_space(4.0);
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         if let Err(e) = self.init_db() {
             ui.colored_label(style::ERROR, e);
@@ -429,6 +469,7 @@ impl PayrollTab {
         if !drop.is_empty() {
             self.import(drop, None);
         }
+        self.screen_ui(ui, busy);
         ui.add_enabled_ui(!busy, |ui| self.identity_ui(ui));
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.view, View::Sources, RichText::new("원천 파일").strong());
@@ -468,22 +509,20 @@ impl PayrollTab {
                     ui.colored_label(style::ERROR, format!("{} 정정 초안", p.label()));
                 }
             }
-            ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                if ui
-                    .add_enabled(
-                        self.book.is_some() && !busy,
-                        egui::Button::new(RichText::new("결과 엑셀 저장").color(Color32::WHITE)).fill(style::ACCENT),
-                    )
-                    .clicked()
-                {
-                    let r = self.save();
-                    self.notify(r);
+            if self.book.is_none() && !self.offices.is_empty() && self.view == View::Sources {
+                let mut picked = None;
+                egui::ComboBox::from_id_salt("payroll_office").selected_text("저장한 업체 열기").show_ui(ui, |ui| {
+                    for o in &self.offices {
+                        if ui.selectable_label(o.code == self.code, format!("{} · {}", o.code, o.name)).clicked() {
+                            picked = Some(o.clone());
+                        }
+                    }
+                });
+                if let Some(o) = picked {
+                    self.pick_office(o);
+                    self.show_setup = true;
                 }
-                if ui.add_enabled(self.book.is_some() && !busy, egui::Button::new("결과 인쇄")).clicked() {
-                    let r = self.print();
-                    self.notify(r);
-                }
-            });
+            }
         });
         if let Some(b) = &self.book {
             let held = b.ledger().exits.iter().filter(|e| e.month.is_none()).count();
@@ -502,7 +541,18 @@ impl PayrollTab {
         match self.view {
             View::Sources => {
                 egui::ScrollArea::vertical().id_salt("payroll_src").show(ui, |ui| {
-                    ui.add_enabled_ui(!busy, |ui| self.source_controls(ui));
+                    ui.add_enabled_ui(!busy, |ui| {
+                        egui::Frame::new()
+                            .fill(Color32::WHITE)
+                            .stroke(egui::Stroke::new(1.0, style::LINE))
+                            .corner_radius(14.0)
+                            .inner_margin(egui::Margin::symmetric(20, 16))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                self.source_controls(ui);
+                            });
+                    });
+                    ui.add_space(6.0);
                     if busy {
                         ui.horizontal(|ui| {
                             ui.spinner();
@@ -512,6 +562,7 @@ impl PayrollTab {
                             }
                         });
                     }
+                    ui.add_enabled_ui(!busy, |ui| self.progress_ui(ui));
                     self.extension_ui(ui);
                 });
             }
@@ -624,6 +675,7 @@ impl PayrollTab {
                     self.book = None;
                     self.invalidate();
                     self.view = View::Sources;
+                    self.show_setup = true;
                     self.status.clear();
                 }
                 if self.book.is_some() && ui.small_button("다시 불러오기").clicked() {
@@ -633,20 +685,11 @@ impl PayrollTab {
                 }
                 ui.label(RichText::new("이 PC에만 저장").small().color(style::MUTED));
             });
-            return;
         }
+    }
+
+    fn setup_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            let mut picked = None;
-            egui::ComboBox::from_id_salt("payroll_office").selected_text("저장한 업체").show_ui(ui, |ui| {
-                for o in &self.offices {
-                    if ui.selectable_label(o.code == self.code, format!("{} · {}", o.code, o.name)).clicked() {
-                        picked = Some(o.clone());
-                    }
-                }
-            });
-            if let Some(o) = picked {
-                self.pick_office(o);
-            }
             ui.label("업체 코드");
             ui.add(egui::TextEdit::singleline(&mut self.code).desired_width(90.));
             ui.label("업체명");
@@ -684,8 +727,31 @@ impl PayrollTab {
         ui.label(RichText::new("위하고에서 받기나 엑셀 넣기만 해도 업체명과 코드를 채워 장부를 엽니다. 저장한 업체를 고르면 저장된 연도에서 고릅니다. 새 장부는 여기서 고른 신고 주기로 만듭니다.").small().color(style::MUTED));
     }
 
+    /// 받을 범위 한 줄: 장부가 열려 있으면 기간, 없으면 새 장부에 쓸 신고 주기.
+    fn scope_label(&self) -> String {
+        let Some(b) = &self.book else {
+            return match (self.semiannual, self.deferred) {
+                (false, _) => "월별 신고".into(),
+                (true, false) => "반기 신고 · 당월지급".into(),
+                (true, true) => "반기 신고 · 익월지급".into(),
+            };
+        };
+        match b.months(self.period) {
+            Ok(m) if m.is_empty() => format!("{} · 급여대장 제외", self.period.label()),
+            Ok(m) => format!("{} · 급여 귀속 {}월", self.period.label(), month_list(&m)),
+            Err(_) => self.period.label().to_string(),
+        }
+    }
+
     fn source_controls(&mut self, ui: &mut egui::Ui) {
-        if let Some(b) = &self.book {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("받을 자료").font(style::bold(16.0)).color(style::INK));
+            ui.label(RichText::new(self.scope_label()).color(style::MUTED));
+            if ui.small_button(if self.show_setup { "접기" } else { "바꾸기" }).clicked() {
+                self.show_setup = !self.show_setup;
+            }
+        });
+        if let Some(b) = self.book.as_ref().filter(|_| self.show_setup) {
             ui.horizontal_wrapped(|ui| {
                 ui.label("가져올 기간");
                 for p in [Period::First, Period::Second, Period::All] {
@@ -724,6 +790,11 @@ impl PayrollTab {
                 }
                 ui.label("마감한 기간은 전체에서도 제외합니다. 연간 자료는 한 번 받고 해당 기간만 반영합니다.");
             });
+        }
+        if self.book.is_none() && (self.show_setup || !self.queued.sheets.is_empty()) {
+            self.setup_ui(ui);
+        }
+        if let Some(b) = &self.book {
             let periods = b.periods();
             let locked: Vec<_> = periods.into_iter().filter(|&p| b.locked(p)).collect();
             let draft = b.draft();
@@ -750,23 +821,13 @@ impl PayrollTab {
                 }
             });
         }
-        ui.separator();
+        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            let mut all = self.chosen.iter().all(|v| *v);
-            if ui.checkbox(&mut all, "전체 선택").changed() {
-                self.chosen.fill(all);
-            }
-            for ((_, title), on) in FETCH_KINDS.iter().zip(&mut self.chosen) {
-                ui.checkbox(on, *title);
-            }
-            if ui
-                .add_enabled(
-                    self.chosen.contains(&true) && self.queued.sheets.is_empty(),
-                    egui::Button::new("위하고에서 받기"),
-                )
-                .clicked()
-            {
-                self.start_fetch();
+            for ((key, title), on) in FETCH_KINDS.iter().zip(&mut self.chosen) {
+                let check = ui.checkbox(on, *title);
+                if *key == "monthly" {
+                    check.on_hover_text("중도퇴사자 명단도 함께 받습니다");
+                }
             }
         });
         if let Some(r) = self.retry.as_ref().zip(self.book.as_ref()).and_then(|(r, b)| r.left(b)) {
@@ -777,7 +838,15 @@ impl PayrollTab {
                 }
             });
         }
-        ui.horizontal_wrapped(|ui| {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let on = self.chosen.contains(&true) && self.queued.sheets.is_empty();
+            if ui.add_enabled(on, widgets::main_button("위하고에서 받기")).clicked() {
+                self.start_fetch();
+            }
+            if self.queued.sheets.is_empty() {
+                ui.label(RichText::new("또는 엑셀을 끌어 놓기").color(style::MUTED));
+            }
             if ui.button("직접 고르기").clicked()
                 && let Some(paths) = rfd::FileDialog::new().add_filter("Excel", &["xlsx"]).pick_files()
             {
@@ -792,10 +861,11 @@ impl PayrollTab {
                 if ui.small_button("선택 취소").clicked() {
                     self.queued = Default::default();
                 }
-            } else {
-                ui.label("급여대장 한 달부터 추가할 수 있습니다. 엑셀 파일을 끌어 놓아도 됩니다.");
             }
         });
+    }
+
+    fn progress_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(b) = &self.book {
             let mut empty_type = None;
             let missing = b.missing(self.period).unwrap_or_default();

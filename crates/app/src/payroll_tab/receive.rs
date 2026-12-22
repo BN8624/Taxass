@@ -127,6 +127,7 @@ impl PayrollTab {
                 self.company = company.to_string();
                 self.year = year;
                 self.code.clear();
+                self.show_setup = true;
                 return Err(
                     "같은 업체명이 여러 개 저장돼 있습니다. 저장한 업체에서 코드를 골라 장부를 연 뒤 다시 하세요."
                         .into(),
@@ -179,7 +180,9 @@ impl PayrollTab {
         self.init_db()?;
         let year = self.year;
         if self.db.as_ref().ok_or("장부를 여세요.")?.registered(&office, year)? {
-            return self.open_book(office, year);
+            self.open_book(office, year)?;
+            self.show_setup = false;
+            return Ok(());
         }
         self.create_book(office, year, "저장된 장부가 없는 연도입니다.").map(|_| ())
     }
@@ -196,6 +199,7 @@ impl PayrollTab {
             return Ok(false);
         }
         self.open_book(office, year)?;
+        self.show_setup = false;
         Ok(true)
     }
 
@@ -341,6 +345,7 @@ impl PayrollTab {
         if fresh {
             let detail = format!("위하고에서 받을 자료\n{}", kind_names(&self.fetch.kinds));
             if !self.create_book(office.clone(), year, &detail)? {
+                self.show_setup = true;
                 return Err("장부를 만들지 않았습니다. 신고 주기를 고른 뒤 다시 받으세요.".into());
             }
         }

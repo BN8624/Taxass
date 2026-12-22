@@ -1,6 +1,6 @@
 use super::{LedgerTab, primary, won};
-use crate::payroll_link::{self, Event, LedgerSite};
-use crate::style;
+use crate::payroll_link::{self, Event, LedgerSite, Open, Screen, Want};
+use crate::{style, widgets};
 use chrono::{Datelike, Months, NaiveDate};
 use eframe::egui;
 use std::collections::BTreeSet;
@@ -157,6 +157,10 @@ impl LedgerTab {
             }
             return;
         }
+        if !self.manual {
+            self.open_company_ui(ui);
+            return;
+        }
         ui.label("위하고 업체 메인화면을 열고 대조할 업체와 기수를 지정하세요.");
         ui.horizontal_wrapped(|ui| {
             ui.label("업체");
@@ -184,11 +188,66 @@ impl LedgerTab {
                 }
                 ui.ctx().request_repaint();
             }
+            if ui.button("열린 업체로 받기").clicked() {
+                self.manual = false;
+                self.error.clear();
+            }
             self.diagnose.ui(ui, crate::diagnose::Target::Ledger);
         });
         ui.small(
             "같은 이름의 업체가 있으면 위하고 업체코드를 지정하세요. 다음 화면에서 계정과 대조 마감월을 선택합니다.",
         );
+    }
+
+    fn open_company_ui(&mut self, ui: &mut egui::Ui) {
+        ui.ctx().request_repaint_after(Duration::from_millis(1000));
+        let link = self.wehago.as_ref().map(|w| w.link.clone());
+        match link.as_ref().map_or(Screen::Waiting, |l| l.screen(Want::Ledger)) {
+            Screen::Open(open) => {
+                let gisu = open.gisu.unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(format!("{} · 제{gisu}기", open.company)).font(style::bold(17.0)));
+                        let code = if open.company_code.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · 업체코드 {}", open.company_code)
+                        };
+                        ui.small(format!("위하고에 열린 화면에서 읽음{code}"));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add_enabled(self.job.is_none(), widgets::main_button("위하고에서 받기")).clicked()
+                        {
+                            self.receive_open(open);
+                        }
+                        if ui.button("다른 업체").clicked() {
+                            self.manual = true;
+                        }
+                    });
+                });
+            }
+            Screen::Blocked(why) => {
+                if widgets::strip(ui, Some(false), &why, Some("다시 확인"))
+                    && let Some(link) = link
+                {
+                    link.look_again();
+                }
+            }
+            Screen::Waiting => {
+                widgets::strip(ui, None, "크롬의 Taxass 도우미와 이어지면 위하고에 열린 업체가 여기에 나옵니다.", None);
+            }
+        }
+        self.diagnose.ui(ui, crate::diagnose::Target::Ledger);
+    }
+
+    fn receive_open(&mut self, open: Open) {
+        self.company = open.company;
+        self.gisu = open.gisu.map(|g| g.to_string()).unwrap_or_default();
+        self.company_code = open.company_code;
+        self.error.clear();
+        if let Err(e) = self.probe() {
+            self.error = e;
+        }
     }
 
     pub(super) fn accounts_ui(&mut self, ctx: &egui::Context) {

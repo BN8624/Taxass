@@ -202,7 +202,14 @@ impl eframe::App for Taxass {
                 if tool == Tool::Vat {
                     self.vat.tabs(ui);
                 }
-                shell::title(ui, tool);
+                if tool == Tool::Payroll {
+                    ui.horizontal(|ui| {
+                        shell::title(ui, tool);
+                        self.payroll.result_buttons(ui);
+                    });
+                } else {
+                    shell::title(ui, tool);
+                }
                 match tool {
                     Tool::Payroll => self.payroll.ui(ui),
                     Tool::Vat => self.vat.ui(ui),

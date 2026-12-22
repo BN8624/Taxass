@@ -138,6 +138,8 @@ pub struct LedgerTab {
     diagnose: crate::diagnose::Panel,
     fetch: Option<fetch::Fetch>,
     companies: Vec<String>,
+    /// 열린 화면 대신 업체·기수를 직접 적는다.
+    manual: bool,
     company: String,
     company_code: String,
     gisu: String,
@@ -191,6 +193,14 @@ fn badge(ui: &mut egui::Ui, text: &str, (bg, fg): (Color32, Color32)) {
 
 fn primary(text: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(text.to_string()).strong().color(Color32::WHITE)).fill(style::ACCENT)
+}
+
+/// 도우미(content.js)가 시산표와 모두 같을 때만 보내는 문장의 계정 수. 다른 안내는 None.
+fn trial_match(line: &str) -> Option<u32> {
+    line.strip_prefix("위하고 합계잔액시산표와 받은 원장의 기말 잔액이 ")?
+        .strip_suffix("개 계정 모두 같습니다.")?
+        .parse()
+        .ok()
 }
 
 /// 원본 행 위치(날짜 · 시트 n행, 초기이월이면 날짜 대신 `초기이월`)
@@ -549,7 +559,16 @@ impl LedgerTab {
             }
         }
         for line in &report.coverage {
-            ui.label(RichText::new(format!("· {line}")).color(Color32::from_rgb(0x7A, 0x43, 0x00)));
+            if let Some(count) = trial_match(line) {
+                crate::widgets::strip(
+                    ui,
+                    Some(true),
+                    &format!("✓ 시산표와 {count}개 계정 잔액이 모두 같습니다."),
+                    None,
+                );
+            } else {
+                ui.label(RichText::new(format!("· {line}")).color(Color32::from_rgb(0x7A, 0x43, 0x00)));
+            }
         }
         ui.add_space(6.0);
 
