@@ -106,6 +106,16 @@ pub fn strip(ui: &mut egui::Ui, good: Option<bool>, text: &str, button: Option<&
         .inner
 }
 
+/// 도우미가 붙어 있지 않을 때의 상태 줄. 켠 직후에는 missing 대신 연결하는 중으로 보인다.
+pub fn helper_missing(ui: &mut egui::Ui, since: std::time::Instant, missing: &str) {
+    let (text, color) = if crate::payroll_link::connecting(since) {
+        (crate::payroll_link::CONNECTING, crate::style::MUTED)
+    } else {
+        (missing, egui::Color32::from_rgb(190, 120, 20))
+    };
+    ui.label(egui::RichText::new(format!("● {text}")).color(color).small());
+}
+
 /// 화면에서 가장 먼저 누를 파란 단추.
 pub fn main_button(text: &str) -> egui::Button<'static> {
     egui::Button::new(egui::RichText::new(text.to_string()).font(crate::style::bold(15.0)).color(egui::Color32::WHITE))

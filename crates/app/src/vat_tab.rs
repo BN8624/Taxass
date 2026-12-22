@@ -21,6 +21,18 @@ mod fetch;
 const RESULT_WIDE: f32 = 940.0;
 const EXCEL_EXTENSIONS: [&str; 2] = ["xlsx", "xlsm"];
 
+/// 결과 요약 표. heads 줄(묶음 제목)만 옅은 강조색으로 칠한다. 빈 줄로 묶음 사이를 띄울 수 있게 줄의 최소 높이를 낮춘다.
+fn summary_grid(id: impl std::hash::Hash + std::fmt::Debug, heads: Vec<usize>) -> egui::Grid {
+    egui::Grid::new(id)
+        .spacing([6.0, 2.0])
+        .min_row_height(4.0)
+        .with_row_color(move |row, _| heads.contains(&row).then_some(style::ACCENT_SOFT))
+}
+
+fn right_head(ui: &mut egui::Ui, text: &str) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(text).strong()));
+}
+
 /// 업체 설정 입력 칸(새 업체 추가와 설정 수정에 같이 쓴다)
 struct CompanyForm {
     /// 수정 중이면 원래 업체명
@@ -770,47 +782,56 @@ impl VatTab {
                 });
                 ui.end_row();
 
-                ui.label("매입매출장");
-                match &self.file {
-                    Some(p) => ui.label(RichText::new(file_name(p)).color(style::ACCENT)),
-                    None => ui.label(RichText::new("파일을 선택하거나 끌어 놓으세요").color(style::MUTED)),
-                };
-                if ui.button("엑셀 선택").clicked()
-                    && let Some(p) = rfd::FileDialog::new()
-                        .set_title("매입매출장 선택")
-                        .add_filter("Excel 통합 문서", &EXCEL_EXTENSIONS)
-                        .pick_file()
-                {
-                    self.choose_file(p);
+                if let Some(p) = &self.file {
+                    ui.label("매입매출장");
+                    ui.label(RichText::new(file_name(p)).strong().color(style::ACCENT));
+                    ui.end_row();
                 }
-                ui.end_row();
-                ui.label("");
-                ui.label("");
-                ui.horizontal(|ui| {
-                    if self.fetch.since.is_some() {
-                        if ui.button("받기 멈춤").clicked() {
-                            self.stop_fetch();
-                        }
-                    } else if ui
-                        .button("위하고에서 받기")
-                        .on_hover_text("크롬의 위하고 회계 메인화면(기수 표시)에서 매입매출장을 받습니다")
-                        .clicked()
-                    {
-                        self.start_fetch();
-                    }
-                });
-                ui.end_row();
             });
-            self.fetch_ui(ui);
             ui.add_space(6.0);
-            let start =
-                egui::Button::new(RichText::new("처리 시작").strong().color(Color32::WHITE)).fill(style::ACCENT);
-            if ui.add_sized([ui.available_width(), 34.0], start).clicked() {
-                self.process();
-            }
+            self.intake_buttons(ui);
+            ui.add_space(4.0);
+            self.fetch_ui(ui);
             if self.processed.is_some() {
                 ui.add_space(6.0);
                 self.period_ui(ui);
+            }
+        });
+    }
+
+    /// 다음에 누를 단추 하나만 파랗게 앞에 둔다: 파일이 없으면 받기, 있으면 처리 시작.
+    fn intake_buttons(&mut self, ui: &mut egui::Ui) {
+        let ready = self.file.is_some();
+        ui.horizontal(|ui| {
+            if ready && ui.add(crate::widgets::main_button("처리 시작")).clicked() {
+                self.process();
+            }
+            let name = "위하고에서 받기";
+            let receive = if ready { egui::Button::new(name) } else { crate::widgets::main_button(name) };
+            if self.fetch.since.is_some() {
+                if ui.button("받기 멈춤").clicked() {
+                    self.stop_fetch();
+                }
+            } else if ui
+                .add(receive)
+                .on_hover_text("크롬의 위하고 회계 메인화면(기수 표시)에서 매입매출장을 받습니다")
+                .clicked()
+            {
+                self.start_fetch();
+            }
+            if !ready {
+                ui.label(RichText::new("또는 엑셀을 끌어 놓기").color(style::MUTED));
+            }
+            if ui.button("엑셀 선택").clicked()
+                && let Some(p) = rfd::FileDialog::new()
+                    .set_title("매입매출장 선택")
+                    .add_filter("Excel 통합 문서", &EXCEL_EXTENSIONS)
+                    .pick_file()
+            {
+                self.choose_file(p);
+            }
+            if !ready {
+                ui.add_enabled(false, egui::Button::new("처리 시작"));
             }
         });
     }
@@ -887,9 +908,18 @@ impl VatTab {
         let r = &p.result;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().interact_size.y = 16.0;
+            ui.style_mut().text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(13.0));
+            let wide = ui.available_width() >= RESULT_WIDE;
+            egui::Frame::new()
+                .fill(Color32::WHITE)
+                .stroke(egui::Stroke::new(1.0, style::LINE))
+                .corner_radius(10.0)
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             // 넓은 창에서는 합계를 두 단으로 나눠 스크롤 없이 보이게 한다.
             let rows = |blocks: &[(&'static str, Vec<vat::core::Column>)]| blocks.iter().map(|(_, c)| c.len() + 1).sum::<usize>();
-            let half = if ui.available_width() < RESULT_WIDE {
+            let half = if !wide {
                 r.layout.len()
             } else {
                 (1..=r.layout.len())
@@ -897,16 +927,34 @@ impl VatTab {
                     .unwrap_or(0)
             };
             let parts: Vec<_> = [&r.layout[..half], &r.layout[half..]].into_iter().filter(|b| !b.is_empty()).collect();
+            ui.spacing_mut().item_spacing.x = 18.0;
             ui.columns(parts.len() + 1, |cols| {
               for (n, blocks) in parts.iter().enumerate() {
                 let left = &mut cols[n];
-                let first = n == 0;
-                left.label(RichText::new(if first { "블록별 기간 합계" } else { "" }).strong());
-                let hint = if first { "매수 · 공급가액 · 세액 (결제 채널은 합계금액)" } else { "" };
-                left.label(RichText::new(hint).small().color(style::MUTED));
-                egui::Grid::new(("vat-blocks", n)).striped(true).spacing([10.0, 2.0]).show(left, |ui| {
-                    for (block, columns) in blocks.iter() {
+                let (mut heads, mut row) = (vec![], 0);
+                for (i, (_, columns)) in blocks.iter().enumerate() {
+                    if i > 0 {
+                        row += 1;
+                    }
+                    heads.push(row);
+                    row += 1 + columns.len();
+                }
+                let mut lines = vec![];
+                let grid = summary_grid(("vat-blocks", n), heads).show(left, |ui| {
+                    for (i, (block, columns)) in blocks.iter().enumerate() {
+                        if i > 0 {
+                            ui.allocate_space(egui::vec2(1.0, 4.0));
+                            ui.end_row();
+                        }
+                        let names = if columns.iter().all(|c| c.kind == "amount") {
+                            ["", "합계금액", ""]
+                        } else {
+                            ["매수", "공급가액", "세액"]
+                        };
                         ui.label(RichText::new(block_title(block)).strong());
+                        for name in names {
+                            right_head(ui, name);
+                        }
                         ui.end_row();
                         for column in columns {
                             let labels: Vec<String> = if column.sum_of.is_empty() {
@@ -916,7 +964,10 @@ impl VatTab {
                             };
                             let bold = !column.sum_of.is_empty();
                             let text = |s: String| if bold { RichText::new(s).strong() } else { RichText::new(s) };
-                            ui.label(text(format!("  {}", column.label)));
+                            let label = ui.label(text(format!("  {}", column.label)));
+                            if bold {
+                                lines.push(label.rect.top() - 1.0);
+                            }
                             let right = |ui: &mut egui::Ui, s: String| {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     ui.label(text(s))
@@ -935,16 +986,16 @@ impl VatTab {
                         }
                     }
                 });
-
+                for y in lines {
+                    left.painter().hline(grid.response.rect.x_range(), y, egui::Stroke::new(1.0, style::LINE));
+                }
               }
                 let right_col = &mut cols[parts.len()];
-                right_col.label(RichText::new("요약").strong());
-                right_col.label(
-                    RichText::new("입력 칸은 0으로 계산했습니다. 최종 금액은 저장한 엑셀에서 확인하세요.")
-                        .small()
-                        .color(style::MUTED),
-                );
-                egui::Grid::new("vat-summary").striped(true).spacing([12.0, 2.0]).show(right_col, |ui| {
+                summary_grid("vat-summary", vec![0]).show(right_col, |ui| {
+                    ui.label(RichText::new("요약").strong());
+                    right_head(ui, "공급가액");
+                    right_head(ui, "세액");
+                    ui.end_row();
                     for row in &r.summary {
                         let bold = ["purchase", "taxable", "final", "payable"].contains(&row.key);
                         let text = |s: String| if bold { RichText::new(s).strong() } else { RichText::new(s) };
@@ -957,6 +1008,11 @@ impl VatTab {
                         ui.end_row();
                     }
                 });
+                right_col.label(
+                    RichText::new("입력 칸은 0으로 계산했습니다. 최종 금액은 저장한 엑셀에서 확인하세요.")
+                        .small()
+                        .color(style::MUTED),
+                );
                 if r.settings.card_deduction_eligible {
                     right_col.label(
                         RichText::new("카드공제는 연 1,000만원까지입니다. 올해 앞선 신고에서 받은 카드공제가 있으면 저장한 엑셀의 요약 맨 아래 ‘올해 이미 받은 카드공제’ 칸에 입력하세요.")
@@ -988,6 +1044,7 @@ impl VatTab {
                     }
                     right_col.label(RichText::new(line).small().color(color));
                 }
+            });
             });
         });
     }

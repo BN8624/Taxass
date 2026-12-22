@@ -20,8 +20,6 @@ use eframe::egui::{self, Color32, RichText};
 use crate::style;
 use crate::widgets::section;
 
-const WARN: Color32 = Color32::from_rgb(180, 83, 9);
-
 enum Event {
     Log(String),
     Checked(Result<Account, String>),
@@ -43,6 +41,7 @@ enum LoginState {
 
 /// 처음 화면을 열 때 준비하는 것들(연결 통로, 설정, 상호 목록).
 struct Ready {
+    since: std::time::Instant,
     bridge: Arc<Bridge>,
     /// 예전에 등록해 둔 상호 목록(아이디로 상호 이름을 찾아 파일 이름에 씀).
     store: Store,
@@ -132,7 +131,14 @@ impl CardTab {
         let dir = crate::paths::extension_dir();
         let extension = payroll::extension::write_extension(&dir).map(|()| dir).map_err(|e| e.to_string());
         let launchers = Launcher::ALL.into_iter().map(|l| (l, l.find())).collect();
-        self.ready = Some(Ready { bridge: bridge::start(), store, settings, extension, launchers });
+        self.ready = Some(Ready {
+            since: std::time::Instant::now(),
+            bridge: bridge::start(),
+            store,
+            settings,
+            extension,
+            launchers,
+        });
         // 브라우저에 먼저 로그인해 두고 여는 방식이므로 열자마자 로그인된 계정을 확인한다.
         self.check_after = Some(Instant::now());
     }
@@ -412,7 +418,7 @@ impl CardTab {
             if let Some(e) = self.ready().bridge.error() {
                 ui.label(RichText::new(format!("확장 프로그램 연결 불가: {e}")).color(style::ERROR).small());
             } else if browsers.is_empty() {
-                ui.label(RichText::new("● 확장 프로그램 연결 안 됨").color(WARN).small());
+                crate::widgets::helper_missing(ui, self.ready().since, "확장 프로그램 연결 안 됨");
             } else {
                 ui.label(
                     RichText::new(format!("● 확장 프로그램 연결됨 ({})", browsers.join(", "))).color(style::OK).small(),

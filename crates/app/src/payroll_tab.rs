@@ -450,7 +450,7 @@ impl PayrollTab {
                 }
             }
             Screen::Waiting => {
-                widgets::strip(ui, None, "크롬의 Taxass 도우미와 이어지면 위하고에 열린 업체가 여기에 나옵니다.", None);
+                widgets::strip(ui, None, link.waiting_text(), None);
             }
         }
         ui.add_space(4.0);
@@ -943,9 +943,7 @@ impl PayrollTab {
             } else if let Some(b) = browser {
                 ui.label(RichText::new(format!("● 위하고 확장 프로그램 연결됨 ({b})")).color(style::OK).small());
             } else {
-                ui.label(
-                    RichText::new("● 위하고 확장 프로그램 연결 안 됨").color(Color32::from_rgb(190, 120, 20)).small(),
-                );
+                widgets::helper_missing(ui, payroll_link::started(), "위하고 확장 프로그램 연결 안 됨");
             }
             let label = if self.show_extension { "설치 방법 접기" } else { "설치 방법" };
             if ui.small_button(label).clicked() {

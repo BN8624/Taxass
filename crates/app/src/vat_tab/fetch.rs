@@ -191,11 +191,12 @@ impl VatTab {
             } else if let Some(b) = w.link.browser() {
                 ui.label(RichText::new(format!("● 위하고 확장 프로그램 연결됨 ({b})")).color(style::OK).small());
             } else {
-                ui.label(
-                    RichText::new("● 위하고 확장 프로그램 연결 안 됨 (설치 방법은 급여·소득 집계 화면에 있습니다)")
-                        .color(orange)
-                        .small(),
+                crate::widgets::helper_missing(
+                    ui,
+                    crate::payroll_link::started(),
+                    "위하고 확장 프로그램 연결 안 됨 (설치 방법은 급여·소득 집계 화면에 있습니다)",
                 );
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
             }
             self.diagnose.ui(ui, crate::diagnose::Target::Vat);
             if self.fetch.since.is_some() {
@@ -374,7 +375,7 @@ mod tests {
         for text in ["처리 시작", "과세기간", "엑셀 저장", "기록 1", "기록 5"] {
             assert!(has(&shown, text), "{text}: {shown:?}");
         }
-        assert!(!has(&shown, "블록별 기간 합계"));
+        assert!(!has(&shown, "세금계산서 계"));
         let pos = shown.iter().find(|(s, _)| s == "결과 요약").unwrap().1.center();
         let click = |pressed| egui::Event::PointerButton {
             pos,
@@ -385,11 +386,52 @@ mod tests {
         frame(&mut tab, &ctx, vec![egui::Event::PointerMoved(pos), click(true)]);
         frame(&mut tab, &ctx, vec![click(false)]);
         let shown = frame(&mut tab, &ctx, vec![]);
-        for text in ["과세기간", "엑셀 저장", "블록별 기간 합계", "요약", "세금계산서 계", "검산"]
+        for text in ["과세기간", "엑셀 저장", "매수", "합계금액", "요약", "세금계산서 계", "검산"]
         {
             assert!(has(&shown, text), "{text}: {shown:?}");
         }
         assert!(!has(&shown, "기록 5") && !has(&shown, "처리 시작"));
+    }
+
+    #[test]
+    fn processing_needs_a_file_and_receiving_comes_first() {
+        fn fills(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Rect(r) if r.fill == style::ACCENT => out.push(r.rect),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| fills(s, out)),
+                _ => {}
+            }
+        }
+        fn blue(tab: &mut VatTab) -> Vec<String> {
+            let ctx = egui::Context::default();
+            crate::style::install(&ctx);
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(973.0, 760.0)));
+            let mut names = vec![];
+            for _ in 0..2 {
+                let input = egui::RawInput { screen_rect, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| tab.input_ui(ui));
+                out.textures_delta.clear();
+                let mut rects = vec![];
+                out.shapes.iter().for_each(|s| fills(&s.shape, &mut rects));
+                names = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if rects.iter().any(|r| r.contains(t.pos)) => {
+                            Some(t.galley.job.text.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+            }
+            names
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut tab = tab(dir.path());
+        tab.fetch = Fetch::default();
+        assert_eq!(blue(&mut tab), ["위하고에서 받기"]);
+        tab.file = Some(dir.path().join("가상.xlsx"));
+        assert_eq!(blue(&mut tab), ["처리 시작"]);
     }
 
     #[test]

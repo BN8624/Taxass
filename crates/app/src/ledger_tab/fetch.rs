@@ -234,7 +234,7 @@ impl LedgerTab {
                 }
             }
             Screen::Waiting => {
-                widgets::strip(ui, None, "크롬의 Taxass 도우미와 이어지면 위하고에 열린 업체가 여기에 나옵니다.", None);
+                widgets::strip(ui, None, link.as_ref().map_or("", |l| l.waiting_text()), None);
             }
         }
         self.diagnose.ui(ui, crate::diagnose::Target::Ledger);

@@ -438,9 +438,24 @@ pub struct Link {
 
 static LINK: OnceLock<Arc<Link>> = OnceLock::new();
 
+/// 도우미는 파이프가 열린 뒤 길게는 40초쯤 지나 붙는다. 그동안은 문제가 아니라 연결하는 중으로 보인다.
+pub fn connecting(since: Instant) -> bool {
+    since.elapsed() < Duration::from_secs(60)
+}
+
+pub const CONNECTING: &str = "크롬 도우미와 연결하는 중입니다. 보통 40초 안에 이어집니다.";
+
+static STARTED: OnceLock<Instant> = OnceLock::new();
+
+/// 급여·부가세·원장이 쓰는 연결을 연 때.
+pub fn started() -> Instant {
+    *STARTED.get_or_init(Instant::now)
+}
+
 /// 급여 화면을 처음 열 때 한 번 파이프를 연다.
 pub fn start() -> Arc<Link> {
     LINK.get_or_init(|| {
+        started();
         let link = Arc::new(Link::default());
         let l = link.clone();
         std::thread::spawn(move || {
@@ -574,6 +589,17 @@ impl Link {
             s.active = Some(id);
         }
         screen
+    }
+
+    /// 열린 화면을 아직 모를 때(Screen::Waiting) 보일 말.
+    pub fn waiting_text(&self) -> &'static str {
+        if self.browser().is_some() {
+            "위하고에 열린 화면을 확인하는 중입니다."
+        } else if connecting(started()) {
+            CONNECTING
+        } else {
+            "크롬의 Taxass 도우미와 이어지면 위하고에 열린 업체가 여기에 나옵니다."
+        }
     }
 
     /// 지금까지의 답을 버리고 바로 다시 묻게 한다.
@@ -1076,6 +1102,16 @@ mod tests {
         }
         assert!(link.diagnose(round)[0].answer.is_none());
         assert_eq!(link.diagnose(round)[1].answer.as_ref().unwrap()["round"], round);
+    }
+
+    #[test]
+    fn the_first_minute_is_connecting_not_a_failure() {
+        let now = Instant::now();
+        assert!(connecting(now));
+        assert!(!connecting(now.checked_sub(Duration::from_secs(61)).unwrap()));
+        started();
+        assert_eq!(Link::default().waiting_text(), CONNECTING);
+        assert!(Link::connected().0.waiting_text().contains("확인하는 중"));
     }
 
     #[test]
