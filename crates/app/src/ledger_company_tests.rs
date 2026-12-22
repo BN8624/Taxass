@@ -66,7 +66,7 @@ fn confirm_in_preview_and_reject_an_overwritten_source() -> Result<()> {
     assert!(ledger::ledger_xlsx(&view.review.as_ref().unwrap().report, &keys)?.0.starts_with(b"PK"));
     // A stale print attempt must return to intake, not launch the browser.
     std::fs::write(&a, fixture::book(false, &[None, Some("갑")], false)?)?;
-    view.print(&ctx, keys);
+    view.print(keys);
     assert!(view.review.is_none());
     assert!(view.error.contains("다시 대조"), "{}", view.error);
     Ok(())

@@ -358,7 +358,7 @@ impl ZeropayTab {
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("변경").clicked()
+                if ui.button("폴더 바꾸기").clicked()
                     && let Some(path) = rfd::FileDialog::new()
                         .set_title("결제내역 저장 폴더")
                         .set_directory(&model.folder)
@@ -452,7 +452,7 @@ fn job_ui(ui: &mut egui::Ui, model: &Model, job: &zeropay::state::Job, actions: 
                 actions.push(Action::Retry);
             }
             if job.output.is_some() {
-                if ui.button("저장 폴더 열기").clicked() {
+                if ui.button("폴더 열기").clicked() {
                     actions.push(Action::Open);
                 }
             } else if model.running {

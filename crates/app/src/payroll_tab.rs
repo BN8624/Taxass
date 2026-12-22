@@ -509,6 +509,10 @@ impl PayrollTab {
         if !drop.is_empty() {
             self.import(drop, None);
         }
+        if !self.error.is_empty() {
+            widgets::strip(ui, Some(false), &self.error, None);
+            ui.add_space(6.0);
+        }
         self.screen_ui(ui, busy);
         ui.add_enabled_ui(!busy, |ui| self.identity_ui(ui));
         ui.horizontal_wrapped(|ui| {
@@ -572,9 +576,7 @@ impl PayrollTab {
                 ));
             }
         }
-        if !self.error.is_empty() {
-            ui.colored_label(style::ERROR, &self.error);
-        } else if !self.status.is_empty() {
+        if self.error.is_empty() && !self.status.is_empty() {
             ui.label(RichText::new(&self.status).small().color(style::MUTED));
         }
         ui.separator();
@@ -887,7 +889,7 @@ impl PayrollTab {
             if self.queued.sheets.is_empty() {
                 ui.label(RichText::new("또는 엑셀을 끌어 놓기").color(style::MUTED));
             }
-            if ui.button("직접 고르기").clicked()
+            if ui.button("엑셀 선택").clicked()
                 && let Some(paths) = rfd::FileDialog::new().add_filter("Excel", &["xlsx"]).pick_files()
             {
                 self.import(paths, None);
@@ -1017,23 +1019,7 @@ impl PayrollTab {
             }
             self.diagnose.ui(ui, crate::diagnose::Target::Payroll);
         });
-        if !self.fetch.log.is_empty() {
-            egui::Frame::new()
-                .fill(Color32::WHITE)
-                .stroke(egui::Stroke::new(1.0, style::LINE))
-                .corner_radius(6.0)
-                .inner_margin(8.0)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    egui::ScrollArea::vertical().max_height(160.0).stick_to_bottom(true).show(ui, |ui| {
-                        for (line, bad) in &self.fetch.log {
-                            let text = RichText::new(line).small();
-                            let text = if *bad { text.color(style::ERROR).strong() } else { text.color(style::INK) };
-                            ui.add(egui::Label::new(text).wrap());
-                        }
-                    });
-                });
-        }
+        widgets::record_lines(ui, "payroll-fetch-log", &self.fetch.log, self.fetch.since.is_some());
         if !self.show_extension {
             return;
         }

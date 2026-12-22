@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, RichText};
 
 use super::{VatTab, confirm};
-use crate::payroll_link::{self, Event, Wehago};
+use crate::payroll_link::{self, Event, Trial, Wehago};
 use crate::style;
+use crate::widgets::{self, Notice};
 use vat::CompanySettings;
 
 #[derive(Default)]
@@ -30,24 +31,25 @@ impl VatTab {
             return;
         }
         self.fetch = Fetch::default();
+        self.notice = None;
         if self.company.is_empty() {
-            self.fetch.log.push(("위하고에서 받기 전에 부가세 업체를 추가하고 선택하세요.".into(), true));
+            self.fail("위하고에서 받기 전에 부가세 업체를 추가하고 선택하세요.".into());
             return;
         }
         match self.store.get(&self.company) {
             Ok(settings) if settings.name == self.company => self.fetch.company_at_start = Some(settings),
             Ok(_) => {
-                self.fetch.log.push(("업체 설정 이름이 선택한 업체와 다릅니다.".into(), true));
+                self.fail("업체 설정 이름이 선택한 업체와 다릅니다.".into());
                 return;
             }
             Err(e) => {
-                self.fetch.log.push((e, true));
+                self.fail(e);
                 return;
             }
         }
         let w = self.wehago().clone();
         if let Err(e) = &w.extension {
-            self.fetch.log.push((format!("확장 프로그램 파일을 풀지 못했습니다: {e}"), true));
+            self.fail(format!("확장 프로그램 파일을 풀지 못했습니다: {e}"));
             return;
         }
         match w.link.probe_vat() {
@@ -56,8 +58,14 @@ impl VatTab {
                 self.fetch.since = Some(Instant::now());
                 self.fetch.status = "위하고의 업체 확인 중".into();
             }
-            Err(e) => self.fetch.log.push((e, true)),
+            Err(e) => self.fail(e),
         }
+    }
+
+    fn fail(&mut self, text: String) {
+        self.fetch.since = None;
+        self.fetch.log.push((text.clone(), true));
+        self.notice = Notice::bad(text).map(|n| Notice { again: true, ..n });
     }
 
     fn verified_fetch_company(&self) -> Result<&CompanySettings, String> {
@@ -95,7 +103,7 @@ impl VatTab {
         Ok(())
     }
 
-    fn finish(&mut self, files: Vec<PathBuf>, todo: Vec<String>) -> Result<(), String> {
+    fn finish(&mut self, files: Vec<PathBuf>, todo: Vec<String>, totals: Trial) -> Result<(), String> {
         let settings = self.verified_fetch_company()?.clone();
         if !todo.is_empty() {
             return Err("매입매출장을 완전히 받지 못했습니다. 위하고 탭의 기록을 확인해 주세요.".into());
@@ -107,6 +115,24 @@ impl VatTab {
         self.file = Some(file.clone());
         self.direct_source = Some((file.clone(), settings.name.clone()));
         self.process_file(file.clone(), Ok(settings), super::InputKind::Direct);
+        match (&self.processed, &mut self.notice) {
+            (Some(p), notice) => {
+                let count = super::money(p.source.len().into());
+                *notice = match totals {
+                    Trial::Match(_) => {
+                        Notice::ok(format!("거래 {count}건을 받았습니다. 위하고 월계와 건수·금액이 같습니다."))
+                    }
+                    Trial::Noted | Trial::Unknown => Notice::bad(format!(
+                        "거래 {count}건을 받았지만 위하고 월계와 같은지 확인하지 못했습니다.\n자세한 기록을 보고 위하고 매입매출장의 합계와 비교하세요."
+                    )),
+                };
+            }
+            (None, Some(notice)) => {
+                notice.again = true;
+                self.fetch.log.push((notice.text.clone(), true));
+            }
+            (None, None) => {}
+        }
         // 복수거래를 찾는 도우미는 못 찾아도 까닭을 적는다. 비어 있으면 그 기능이 없는 도우미가 받은 것이다. [VAT-D04]
         let unchecked = self.processed.as_ref().map_or(0, |p| {
             let rows = p.result.unclassified.iter().map(|&i| &p.result.rows[i].t);
@@ -150,20 +176,18 @@ impl VatTab {
                     self.fetch.log.push((text, bad));
                     Ok(())
                 }
-                Event::Done { files, todo, .. } => {
+                Event::Done { files, todo, trial, .. } => {
                     self.fetch.since = None;
-                    self.finish(files, todo)
+                    self.finish(files, todo, trial)
                 }
             };
             if let Err(e) = r {
-                self.fetch.since = None;
-                self.fetch.log.push((e, true));
+                self.fail(e);
             }
         }
         if self.fetch.since == Some(since) && !self.fetch.started && since.elapsed() > Duration::from_secs(30) {
             w.link.cancel();
-            self.fetch.since = None;
-            self.fetch.log.push(("위하고 탭이 답하지 않습니다. 탭을 새로 고친 뒤 다시 눌러 주세요.".into(), true));
+            self.fail("위하고 탭이 답하지 않습니다. 탭을 새로 고친 뒤 다시 눌러 주세요.".into());
         }
     }
 
@@ -206,30 +230,10 @@ impl VatTab {
     }
 
     pub(super) fn log_ui(&self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("기록").strong());
         if self.fetch.log.is_empty() {
             ui.label(RichText::new("위하고에서 받으면 진행 기록이 여기에 나옵니다.").color(style::MUTED));
-            return;
         }
-        egui::Frame::new()
-            .fill(Color32::WHITE)
-            .stroke(egui::Stroke::new(1.0, style::LINE))
-            .corner_radius(6.0)
-            .inner_margin(8.0)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                egui::ScrollArea::vertical()
-                    .id_salt("vat-fetch-log")
-                    .auto_shrink([false, true])
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        for (line, bad) in &self.fetch.log {
-                            let text = RichText::new(line).small();
-                            let text = if *bad { text.color(style::ERROR).strong() } else { text.color(style::INK) };
-                            ui.add(egui::Label::new(text).wrap());
-                        }
-                    });
-            });
+        widgets::record_lines(ui, "vat-fetch-log", &self.fetch.log, self.fetch.since.is_some());
     }
 }
 
@@ -254,6 +258,7 @@ mod tests {
             direct_source: None,
             processed: None,
             status: String::new(),
+            notice: None,
             form: None,
             review: Default::default(),
             wehago: Some(Wehago {
@@ -276,13 +281,13 @@ mod tests {
         let input =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct/가상상사-매입매출장-2026.xlsx");
         tab.company = "가상 B".into();
-        assert!(tab.finish(vec![input.clone()], vec![]).is_err());
+        assert!(tab.finish(vec![input.clone()], vec![], Trial::Match(2)).is_err());
         assert!(tab.file.is_none() && tab.processed.is_none());
         tab.company = "가상 A".into();
         tab.store.save(&CompanySettings::basic("가상 A", "택시").unwrap()).unwrap();
-        assert!(tab.finish(vec![input.clone()], vec![]).is_err());
+        assert!(tab.finish(vec![input.clone()], vec![], Trial::Match(2)).is_err());
         tab.store.save(&CompanySettings::basic("가상 A", "기본").unwrap()).unwrap();
-        tab.finish(vec![input], vec![]).unwrap();
+        tab.finish(vec![input], vec![], Trial::Match(2)).unwrap();
         assert!(tab.is_current());
         let result = tab.processed.as_mut().unwrap();
         assert_eq!(result.company, "가상 A");
@@ -290,6 +295,32 @@ mod tests {
         tab.company = "가상 B".into();
         assert!(tab.settings_for_file(tab.file.as_ref().unwrap()).is_err());
         assert_eq!(tab.settings_for_file(&dir.path().join("다른 수동 파일.xlsx")).unwrap().name, "가상 B");
+    }
+
+    /// [EXT-D10] 월계와 같다는 상태값이 왔을 때만 초록 줄로 알린다.
+    #[test]
+    fn green_line_needs_the_matching_state_and_problems_stay_on_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let input =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct/가상상사-매입매출장-2026.xlsx");
+        for (state, good) in [(Trial::Match(2), true), (Trial::Noted, false), (Trial::Unknown, false)] {
+            let mut tab = tab(dir.path());
+            tab.finish(vec![input.clone()], vec![], state).unwrap();
+            let notice = tab.notice.clone().unwrap();
+            assert_eq!(notice.good, good, "{state:?} {}", notice.text);
+            assert_eq!(notice.text.contains("월계와 건수·금액이 같습니다"), good, "{}", notice.text);
+        }
+        let mut tab = tab(dir.path());
+        let broken = dir.path().join("깨진 파일.xlsx");
+        std::fs::write(&broken, b"x").unwrap();
+        tab.finish(vec![broken], vec![], Trial::Match(2)).unwrap();
+        let notice = tab.notice.clone().unwrap();
+        assert!(!notice.good && notice.again && notice.text.contains("다시 받거나"), "{notice:?}");
+        assert!(tab.fetch.log.iter().any(|(_, bad)| *bad));
+        tab.choose_file(dir.path().join("a.txt"));
+        assert!(tab.notice.as_ref().is_some_and(|n| !n.good && !n.again));
+        tab.choose_file(input);
+        assert!(tab.notice.is_none(), "새 파일을 고르면 앞 안내를 지운다");
     }
 
     #[test]
@@ -320,7 +351,7 @@ mod tests {
             }
             let input = dir.path().join("받은 파일.xlsx");
             book.save(&input).unwrap();
-            tab.finish(vec![input], vec![]).unwrap();
+            tab.finish(vec![input], vec![], Trial::Match(2)).unwrap();
             assert!(tab.processed.is_some());
             tab.fetch.log.iter().any(|(m, bad)| *bad && m.contains("복수거래 1건"))
         };
@@ -364,15 +395,26 @@ mod tests {
         let mut tab = tab(dir.path());
         let source =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct/가상상사-매입매출장-복수거래.xlsx");
-        tab.finish(vec![source], vec![]).unwrap();
+        tab.finish(vec![source], vec![], Trial::Match(2)).unwrap();
         for n in 1..=5 {
             tab.fetch.log.push((format!("기록 {n}"), false));
         }
+        tab.fetch.since = None;
         let ctx = egui::Context::default();
         crate::style::install(&ctx);
         frame(&mut tab, &ctx, vec![]);
         let shown = frame(&mut tab, &ctx, vec![]);
-        for text in ["처리 시작", "과세기간", "엑셀 저장", "기록 1", "기록 5"] {
+        for text in ["처리 시작", "과세기간", "결과 엑셀 저장", "✓ 거래", "자세한 기록 (6줄)"] {
+            assert!(has(&shown, text), "{text}: {shown:?}");
+        }
+        assert!(!has(&shown, "기록 5"), "잘 끝난 기록은 접는다");
+        tab.fetch.log.push(("문제 줄".into(), true));
+        frame(&mut tab, &ctx, vec![]);
+        for _ in 0..30 {
+            frame(&mut tab, &ctx, vec![]);
+        }
+        let shown = frame(&mut tab, &ctx, vec![]);
+        for text in ["기록 1", "기록 5", "문제 줄"] {
             assert!(has(&shown, text), "{text}: {shown:?}");
         }
         assert!(!has(&shown, "세금계산서 계"));
@@ -445,7 +487,7 @@ mod tests {
         tab.start_fetch();
         assert!(commands.try_recv().is_err());
         assert!(tab.fetch.since.is_none() && tab.fetch.log.iter().any(|(m, bad)| *bad && m.contains("업체")));
-        assert!(tab.finish(vec![dir.path().join("orphan.xlsx")], vec![]).is_err());
+        assert!(tab.finish(vec![dir.path().join("orphan.xlsx")], vec![], Trial::Match(2)).is_err());
         assert!(tab.file.is_none());
     }
 
@@ -455,7 +497,7 @@ mod tests {
         let mut tab = tab(dir.path());
         let input =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct/가상상사-매입매출장-2026.xlsx");
-        tab.finish(vec![input], vec![]).unwrap();
+        tab.finish(vec![input], vec![], Trial::Match(2)).unwrap();
         assert!(tab.check_current("저장하").is_ok());
         std::fs::write(&tab.store.path, b"[").unwrap();
         assert!(tab.check_current("저장하").is_err());

@@ -11,9 +11,11 @@ use eframe::egui::{self, Color32, RichText};
 
 use crate::cpc_presets::{Preset, PresetStore};
 use crate::style;
-use crate::widgets::{amount_edit, amount_value, digits_edit};
+use crate::widgets::{self, Notice, amount_edit, amount_value, digits_edit};
 
 const EXCEL_EXTENSIONS: [&str; 3] = ["xlsx", "xlsm", "xls"];
+/// 기록 줄에서 문제를 뜻하는 표시(원본 그대로)
+const TROUBLE: [&str; 4] = ["❌", "🛑", "⚠️", "🚨"];
 const UNITS: [i64; 4] = [10, 100, 1000, 10000];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -93,6 +95,7 @@ pub struct CpcTab {
     preset_note: String,
     /// 업체 설정 파일을 읽지 못한 오류(읽으면 지운다)
     companies_error: Option<String>,
+    notice: Option<Notice>,
 }
 
 impl Default for CpcTab {
@@ -129,16 +132,13 @@ impl CpcTab {
             company: String::new(),
             preset_note: String::new(),
             companies_error: None,
+            notice: None,
         }
     }
 }
 
 fn now() -> String {
     chrono::Local::now().format("%H:%M:%S").to_string()
-}
-
-fn alert(title: &str, text: &str, level: rfd::MessageLevel) {
-    rfd::MessageDialog::new().set_title(title).set_description(text).set_level(level).show();
 }
 
 fn is_excel(path: &Path) -> bool {
@@ -264,9 +264,10 @@ impl CpcTab {
             return;
         }
         if !is_excel(&path) {
-            alert("건별산출", ".xlsx, .xlsm 또는 .xls 엑셀 파일만 선택할 수 있습니다.", rfd::MessageLevel::Warning);
+            self.notice = Notice::bad(".xlsx, .xlsm 또는 .xls 엑셀 파일만 선택할 수 있습니다.");
             return;
         }
+        self.notice = None;
         self.file = Some(path);
     }
 
@@ -298,14 +299,15 @@ impl CpcTab {
 
     fn start(&mut self, ctx: &egui::Context) {
         let Some(source) = self.file.clone() else {
-            alert("건별산출", "원본 엑셀 파일을 선택해주세요.", rfd::MessageLevel::Warning);
+            self.notice = Notice::bad("원본 엑셀 파일을 선택해 주세요.");
             return;
         };
         let req = self.request(&source);
         if req.total() <= 0 {
-            alert("건별산출", "배분할 금액을 입력해주세요.", rfd::MessageLevel::Warning);
+            self.notice = Notice::bad("배분할 금액을 입력해 주세요.");
             return;
         }
+        self.notice = None;
         self.logs.clear();
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
@@ -339,6 +341,7 @@ impl CpcTab {
             Err(TryRecvError::Disconnected) => {
                 self.job = None;
                 self.log("❌ 오류: 처리 중 예기치 않게 멈췄습니다.");
+                self.notice = Notice::bad("처리 중 예기치 않게 멈췄습니다. 다시 실행해 주세요.");
             }
             Ok(result) => {
                 self.job = None;
@@ -356,7 +359,7 @@ impl CpcTab {
                     }
                     Err(Failure::Cancelled) => {}
                     Err(Failure::Input(msg) | Failure::Error(msg)) => {
-                        alert("건별산출", &msg, rfd::MessageLevel::Warning);
+                        self.notice = Notice::bad(msg);
                     }
                 }
             }
@@ -379,24 +382,20 @@ impl CpcTab {
             Ok(true) => {
                 self.log("🎉 작업 성공!");
                 self.remember_preset();
-                alert(
-                    "건별산출",
-                    &format!("완료!\n합계: {}원\n건수: {}건", cpc::js::group(out.sum), out.count),
-                    rfd::MessageLevel::Info,
-                );
+                self.notice = Notice::ok(format!(
+                    "결과 엑셀을 저장했습니다.  합계 {}원 · {}건",
+                    cpc::js::group(out.sum),
+                    out.count
+                ));
             }
             Err(msg) => {
                 self.log(format!("❌ 오류: {msg}"));
-                alert("건별산출", &msg, rfd::MessageLevel::Error);
+                self.notice = Notice::bad(msg);
             }
         }
     }
 
-    fn save_logs(&self) {
-        if self.logs.is_empty() {
-            alert("건별산출", "저장할 로그가 없습니다.", rfd::MessageLevel::Info);
-            return;
-        }
+    fn save_logs(&mut self) {
         let name = format!("건별산출_로그_{}.txt", chrono::Local::now().format("%Y-%m-%d"));
         let Some(path) = rfd::FileDialog::new().set_file_name(&name).add_filter("텍스트", &["txt"]).save_file()
         else {
@@ -407,7 +406,7 @@ impl CpcTab {
             text.push_str(&format!("[{}] {}\n", l.time, l.text));
         }
         if let Err(e) = std::fs::write(&path, text) {
-            alert("건별산출", &format!("로그를 저장할 수 없습니다: {e}"), rfd::MessageLevel::Error);
+            self.notice = Notice::bad(format!("기록을 저장할 수 없습니다: {e}"));
         }
     }
 
@@ -423,6 +422,10 @@ impl CpcTab {
         }
         let hovering = !busy && ctx.input(|i| !i.raw.hovered_files.is_empty());
 
+        // 실행 단추가 아래쪽에 있어, 알림은 스크롤되지 않는 자리에 둔다.
+        if let Some(notice) = &self.notice {
+            notice.ui(ui);
+        }
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.set_max_width(640.0);
@@ -598,7 +601,7 @@ impl CpcTab {
         ui.add_space(4.0);
         let size = egui::vec2(ui.available_width(), 42.0);
         if busy {
-            let stop = egui::Button::new(RichText::new("중단").strong().color(Color32::WHITE)).fill(style::ERROR);
+            let stop = egui::Button::new(RichText::new("멈추기").strong().color(Color32::WHITE)).fill(style::ERROR);
             if ui.add_sized(size, stop).clicked()
                 && let Some(job) = &self.job
             {
@@ -619,26 +622,26 @@ impl CpcTab {
             return;
         }
         ui.add_space(4.0);
+        // 저장 창을 띄우기 전에 기간별 결과를 볼 수 있게, 저장을 마칠 때까지는 펴 둔다.
+        let trouble = self.logs.iter().any(|l| TROUBLE.iter().any(|m| l.text.contains(m)));
+        let open = trouble || self.is_busy() || !self.notice.as_ref().is_some_and(|n| n.good);
         section(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("작업 로그").small().strong().color(style::MUTED));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("로그 저장").clicked() {
-                        self.save_logs();
+            widgets::record(ui, "cpc-log", self.logs.len(), open, |ui| {
+                if ui.small_button("기록 저장").clicked() {
+                    self.save_logs();
+                }
+                egui::ScrollArea::vertical().max_height(180.0).stick_to_bottom(true).show(ui, |ui| {
+                    for l in &self.logs {
+                        let color = if TROUBLE.iter().any(|m| l.text.contains(m)) {
+                            style::ERROR
+                        } else if ["✅", "🎉"].iter().any(|m| l.text.contains(m)) {
+                            style::OK
+                        } else {
+                            style::INK
+                        };
+                        ui.label(RichText::new(format!("[{}] {}", l.time, l.text)).small().color(color));
                     }
                 });
-            });
-            egui::ScrollArea::vertical().max_height(180.0).stick_to_bottom(true).show(ui, |ui| {
-                for l in &self.logs {
-                    let color = if ["❌", "🛑", "⚠️", "🚨"].iter().any(|m| l.text.contains(m)) {
-                        style::ERROR
-                    } else if ["✅", "🎉"].iter().any(|m| l.text.contains(m)) {
-                        style::OK
-                    } else {
-                        style::INK
-                    };
-                    ui.label(RichText::new(format!("[{}] {}", l.time, l.text)).small().color(color));
-                }
             });
         });
     }
@@ -698,6 +701,20 @@ mod tests {
         assert!(matches!(term.input(), TermInput::Off));
         term.toggle(TermMode::Whole);
         assert!(matches!(term.input(), TermInput::Whole(5_000_000)));
+    }
+
+    #[test]
+    fn problems_stay_on_screen_until_the_next_action() {
+        let ctx = egui::Context::default();
+        let mut tab = CpcTab::blank();
+        tab.start(&ctx);
+        assert!(tab.notice.as_ref().is_some_and(|n| !n.good && n.text.contains("선택")));
+        tab.choose_file("a.txt".into());
+        assert!(tab.file.is_none() && tab.notice.as_ref().is_some_and(|n| !n.good));
+        tab.choose_file("a.xlsx".into());
+        assert!(tab.notice.is_none());
+        tab.start(&ctx);
+        assert!(tab.job.is_none() && tab.notice.as_ref().is_some_and(|n| n.text.contains("금액")));
     }
 
     #[test]

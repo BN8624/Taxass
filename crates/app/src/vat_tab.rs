@@ -14,6 +14,7 @@ use vat::{CompanySettings, INDUSTRIES, ProcessingResult, SettingsStore, Transact
 use crate::ime::hangul_edit;
 use crate::payroll_link::Wehago;
 use crate::style;
+use crate::widgets::{self, Notice};
 
 mod fetch;
 
@@ -40,6 +41,8 @@ struct CompanyForm {
     /// 저장한 뒤 바로 다시 처리할지(구분요망에서 계정 예외를 추가할 때)
     reprocess: bool,
     note: String,
+    /// 저장하지 못한 까닭. 이 창이 화면을 덮으므로 창 안에 보인다.
+    error: String,
     name: String,
     industry: &'static str,
     fixed: String,
@@ -56,6 +59,7 @@ impl Default for CompanyForm {
             editing: None,
             reprocess: false,
             note: String::new(),
+            error: String::new(),
             name: String::new(),
             industry: "기본",
             fixed: String::new(),
@@ -378,6 +382,8 @@ pub struct VatTab {
     direct_source: Option<(PathBuf, String)>,
     processed: Option<Processed>,
     status: String,
+    /// 제목 아래 결과 줄(받음·저장·문제)
+    notice: Option<Notice>,
     form: Option<CompanyForm>,
     review: crate::vat_review::Dialog,
     wehago: Option<Wehago>,
@@ -396,6 +402,7 @@ impl Default for VatTab {
             direct_source: None,
             processed: None,
             status: "업체와 엑셀 파일을 선택하세요.".into(),
+            notice: None,
             form: None,
             review: Default::default(),
             wehago: None,
@@ -410,10 +417,6 @@ impl Default for VatTab {
         }
         tab
     }
-}
-
-fn alert(title: &str, text: &str, level: rfd::MessageLevel) {
-    rfd::MessageDialog::new().set_title(title).set_description(text).set_level(level).show();
 }
 
 fn confirm(title: &str, text: &str) -> bool {
@@ -470,7 +473,7 @@ impl VatTab {
 
     fn refresh_companies(&mut self) {
         if let Err(e) = self.reload_companies() {
-            alert("업체 설정", &e, rfd::MessageLevel::Error);
+            self.notice = Notice::bad(e);
         }
     }
 
@@ -508,7 +511,7 @@ impl VatTab {
 
     fn require_current(&mut self, action: &str) -> bool {
         if let Err(error) = self.check_current(action) {
-            alert("처리 결과 확인", &error, rfd::MessageLevel::Warning);
+            self.notice = Notice::bad(error);
             return false;
         }
         true
@@ -520,20 +523,21 @@ impl VatTab {
             .and_then(|e| e.to_str())
             .is_some_and(|e| EXCEL_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)));
         if !ok {
-            alert("파일 선택", ".xlsx 또는 .xlsm 매입매출장을 선택하세요.", rfd::MessageLevel::Warning);
+            self.notice = Notice::bad(".xlsx 또는 .xlsm 매입매출장을 선택하세요.");
             return;
         }
+        self.notice = None;
         self.processed = None;
         self.file = Some(path);
     }
 
     fn process(&mut self) {
         if self.company.is_empty() {
-            alert("업체 선택", "업체 설정을 먼저 추가하고 선택하세요.", rfd::MessageLevel::Warning);
+            self.notice = Notice::bad("업체 설정을 먼저 추가하고 선택하세요.");
             return;
         }
         let Some(file) = self.file.clone() else {
-            alert("파일 선택", "매입매출장 엑셀을 선택하세요.", rfd::MessageLevel::Warning);
+            self.notice = Notice::bad("매입매출장 엑셀을 선택하세요.");
             return;
         };
         let settings = self.settings_for_file(&file);
@@ -554,7 +558,12 @@ impl VatTab {
 
     fn process_file(&mut self, file: PathBuf, settings: Result<CompanySettings, String>, input_kind: InputKind) {
         self.processed = None;
-        match settings.and_then(|s| Processed::load(file, s, input_kind)) {
+        self.notice = None;
+        let loaded = settings.and_then(|s| {
+            Processed::load(file, s, input_kind)
+                .map_err(|e| format!("{e}\n위하고에서 다시 받거나 다른 엑셀을 골라 주세요."))
+        });
+        match loaded {
             Ok(p) => {
                 // 화면의 '재처리 필요' 판단이 방금 읽은 설정과 같은 값을 보게 한다.
                 self.companies.insert(p.company.clone(), p.settings.clone());
@@ -563,8 +572,8 @@ impl VatTab {
                 self.warn_review();
             }
             Err(e) => {
-                self.status = "처리 실패. 이전 결과는 지웠습니다. 오류를 확인한 뒤 다시 처리하세요.".into();
-                alert("처리 실패", &e, rfd::MessageLevel::Error);
+                self.status = "처리하지 못했습니다. 이전 결과는 지웠습니다.".into();
+                self.notice = Notice::bad(e);
             }
         }
     }
@@ -577,10 +586,11 @@ impl VatTab {
         let Some(period) = p.result.periods.iter().find(|x| x.label() == label).copied() else { return };
         match p.select_period(period) {
             Ok(()) => {
+                self.notice.take_if(|n| !n.good);
                 self.update_status();
                 self.warn_review();
             }
-            Err(e) => alert("과세기간 변경 실패", &e, rfd::MessageLevel::Error),
+            Err(e) => self.notice = Notice::bad(e),
         }
     }
 
@@ -640,9 +650,10 @@ impl VatTab {
         if name.is_empty() || !confirm("업체 설정 삭제", &format!("{name} 업체 설정을 삭제할까요?")) {
             return;
         }
+        self.notice = None;
         match self.store.delete(&name) {
             Ok(()) => self.refresh_companies(),
-            Err(e) => alert("업체 설정 오류", &e, rfd::MessageLevel::Error),
+            Err(e) => self.notice = Notice::bad(e),
         }
     }
 
@@ -657,21 +668,21 @@ impl VatTab {
         };
         match self.store.import(&path) {
             Ok((added, skipped)) => {
-                self.refresh_companies();
                 let mut text = format!("업체 설정 {}개를 가져왔습니다.", added.len());
                 if !added.is_empty() {
                     text.push_str(&format!("\n{}", added.join(", ")));
                 }
                 if !skipped.is_empty() {
                     text.push_str(&format!(
-                        "\n\n이미 있는 업체 {}개는 그대로 두었습니다.\n{}",
+                        "\n이미 있는 업체 {}개는 그대로 두었습니다.\n{}",
                         skipped.len(),
                         skipped.join(", ")
                     ));
                 }
-                alert("설정 가져오기", &text, rfd::MessageLevel::Info);
+                self.notice = Notice::ok(text);
+                self.refresh_companies();
             }
-            Err(e) => alert("설정 가져오기", &e, rfd::MessageLevel::Error),
+            Err(e) => self.notice = Notice::bad(e),
         }
     }
 
@@ -689,7 +700,7 @@ impl VatTab {
             Ok(true) => {}
             Ok(false) => return,
             Err(message) => {
-                alert("저장할 수 없음", &message, rfd::MessageLevel::Warning);
+                self.notice = Notice::bad(message);
                 return;
             }
         }
@@ -719,10 +730,8 @@ impl VatTab {
         }
         let Some(p) = self.processed.as_mut() else { return };
         match p.export_to(&path) {
-            Ok(()) => {
-                alert("저장 완료", &format!("결과 엑셀을 저장했습니다.\n{}", path.display()), rfd::MessageLevel::Info)
-            }
-            Err(e) => alert("저장 실패", &e, rfd::MessageLevel::Error),
+            Ok(()) => self.notice = Notice::ok(format!("결과 엑셀을 저장했습니다.  {}", path.display())),
+            Err(e) => self.notice = Notice::bad(format!("결과 엑셀을 저장하지 못했습니다. {e}")),
         }
     }
 
@@ -745,6 +754,9 @@ impl VatTab {
         self.poll_fetch(&ctx);
 
         ui.add_space(6.0);
+        if self.notice.as_ref().is_some_and(|n| n.ui(ui)) {
+            self.start_fetch();
+        }
         match self.view {
             View::Work => self.input_ui(ui),
             View::Result => self.period_ui(ui),
@@ -779,7 +791,10 @@ impl VatTab {
                             }
                         });
                 });
-                self.company = picked;
+                if picked != self.company {
+                    self.notice = None;
+                    self.company = picked;
+                }
                 ui.add_enabled_ui(can_choose, |ui| {
                     ui.horizontal(|ui| {
                         if ui.button("새 업체").clicked() {
@@ -789,7 +804,7 @@ impl VatTab {
                         if ui.add_enabled(has, egui::Button::new("설정 수정")).clicked() {
                             match self.store.get(&self.company) {
                                 Ok(s) => self.form = Some(CompanyForm::edit(&s)),
-                                Err(e) => alert("업체 설정 오류", &e, rfd::MessageLevel::Error),
+                                Err(e) => self.notice = Notice::bad(e),
                             }
                         }
                         if ui.add_enabled(has, egui::Button::new("삭제")).clicked() {
@@ -833,7 +848,7 @@ impl VatTab {
             let name = "위하고에서 받기";
             let receive = if ready { egui::Button::new(name) } else { crate::widgets::main_button(name) };
             if self.fetch.since.is_some() {
-                if ui.button("받기 멈춤").clicked() {
+                if ui.button("멈추기").clicked() {
                     self.stop_fetch();
                 }
             } else if ui
@@ -854,8 +869,8 @@ impl VatTab {
             {
                 self.choose_file(p);
             }
-            if !ready {
-                ui.add_enabled(false, egui::Button::new("처리 시작"));
+            if !ready && self.fetch.since.is_none() {
+                ui.label(RichText::new("파일이 들어오면 ‘처리 시작’이 나옵니다").small().color(style::MUTED));
             }
         });
     }
@@ -899,8 +914,8 @@ impl VatTab {
             ui.label(RichText::new(banner).strong().color(color));
             ui.label(RichText::new(&self.status).color(style::MUTED));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let save =
-                    egui::Button::new(RichText::new("엑셀 저장").strong().color(Color32::WHITE)).fill(style::ACCENT);
+                let save = egui::Button::new(RichText::new("결과 엑셀 저장").strong().color(Color32::WHITE))
+                    .fill(style::ACCENT);
                 if ui.add_enabled(self.processed.is_some(), save).clicked() {
                     self.save();
                 }
@@ -1080,6 +1095,9 @@ impl VatTab {
             ui.set_width(560.0);
             let title = if form.editing.is_some() { "업체 설정 수정" } else { "새 업체 설정" };
             ui.label(RichText::new(title).size(17.0).strong());
+            if !form.error.is_empty() {
+                widgets::strip(ui, Some(false), &form.error, None);
+            }
             if !form.note.is_empty() {
                 ui.label(RichText::new(&form.note).color(style::ACCENT));
             }
@@ -1150,9 +1168,10 @@ impl VatTab {
                         None => self.store.save(&settings),
                     };
                     if let Err(e) = saved {
-                        alert("업체 설정 오류", &e, rfd::MessageLevel::Error);
+                        form.error = e;
                         return;
                     }
+                    self.notice = None;
                     let reprocess = form.reprocess;
                     self.form = None;
                     self.refresh_companies();
@@ -1161,7 +1180,7 @@ impl VatTab {
                         self.process();
                     }
                 }
-                Err(e) => alert("업체 설정 오류", &e, rfd::MessageLevel::Error),
+                Err(e) => form.error = e,
             },
             Some(false) => self.form = None,
             None => {}

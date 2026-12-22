@@ -340,8 +340,14 @@ impl PayrollTab {
                 self.fetch.since = Some(Instant::now());
                 self.fetch.status = "위하고의 업체·연도 확인 중".into();
             }
-            Err(e) => self.fetch.log.push((e, true)),
+            Err(e) => self.fail(e),
         }
+    }
+
+    fn fail(&mut self, text: String) {
+        self.fetch.since = None;
+        self.fetch.log.push((text.clone(), true));
+        self.error = text;
     }
 
     // fresh=true: 장부가 아직 없다. 만들지는 site()가 사용자 확인 후 정한다.
@@ -593,9 +599,7 @@ impl PayrollTab {
                 }
             };
             if let Err(e) = r {
-                self.fetch.since = None;
-                self.error = e.clone();
-                self.fetch.log.push((e, true));
+                self.fail(e);
             }
         }
         if let Some(at) = self.fetch.since
@@ -603,8 +607,7 @@ impl PayrollTab {
             && at.elapsed() > Duration::from_secs(30)
         {
             self.wehago().link.cancel();
-            self.fetch.since = None;
-            self.fetch.log.push(("위하고 탭이 답하지 않습니다. 탭을 새로 고친 뒤 다시 눌러 주세요.".into(), true));
+            self.fail("위하고 탭이 답하지 않습니다. 탭을 새로 고친 뒤 다시 눌러 주세요.".into());
         }
     }
 }

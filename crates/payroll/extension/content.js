@@ -951,7 +951,7 @@
   // 건수·금액과 맞춰 본다. 누계 줄은 월계와 겹치므로 보지 않는다. 모양을 모르면 맞다고 하지 않는다. [VAT-D02]
   function ledgerTotals(rows) {
     const FIELDS = ["mn_mnam", "mn_vat", "mn_sum"];
-    const unknown = (why) => ({ ok: false, text: `위하고 월계와 대조하지 못했습니다(${why}). 위하고 매입매출장의 합계와 직접 비교하세요.` });
+    const unknown = (why) => ({ ok: false, state: "unchecked", months: 0, text: `위하고 월계와 대조하지 못했습니다(${why}). 위하고 매입매출장의 합계와 직접 비교하세요.` });
     const keyOf = (r) => {
       const month = words(r.da_date).slice(0, 6);
       return ["1", "2"].includes(words(r.ty_mth)) && /^\d{6}$/.test(month) ? words(r.ty_mth) + month : null;
@@ -966,7 +966,7 @@
       received.set(key, sum);
     }
     const months = rows.filter((r) => r.ty_col != null && flat(words(r.nm_trade)) === "[월계]");
-    if (!months.length) return received.size ? unknown("월계 줄이 없습니다") : { ok: true, text: "거래와 월계가 모두 없습니다." };
+    if (!months.length) return received.size ? unknown("월계 줄이 없습니다") : { ok: true, state: "match", months: 0, text: "거래와 월계가 모두 없습니다." };
     const expected = new Map();
     for (const r of months) {
       const key = keyOf(r);
@@ -981,9 +981,9 @@
       .filter((k) => (received.get(k) ?? none).some((v, i) => v !== (expected.get(k) ?? none)[i]))
       .map((k) => `${k.slice(1, 5)}-${k.slice(5)} ${k[0] === "1" ? "매출" : "매입"}`);
     if (bad.length) {
-      return { ok: false, text: `위하고 월계와 받은 거래의 건수나 금액이 다릅니다: ${bad.join(", ")}. 빠진 거래가 없는지 위하고에서 확인하고 다시 받으세요.` };
+      return { ok: false, state: "differs", months: expected.size, text: `위하고 월계와 받은 거래의 건수나 금액이 다릅니다: ${bad.join(", ")}. 빠진 거래가 없는지 위하고에서 확인하고 다시 받으세요.` };
     }
-    return { ok: true, text: `위하고 월계와 받은 거래의 건수·금액이 모두 같습니다(매출·매입 월별 ${expected.size}개).` };
+    return { ok: true, state: "match", months: expected.size, text: `위하고 월계와 받은 거래의 건수·금액이 모두 같습니다(매출·매입 월별 ${expected.size}개).` };
   }
 
   // 글자는 inlineStr, 금액은 숫자 칸으로 쓴 최소 xlsx(압축 없이 저장). 같은 표면 늘 같은 바이트가 나온다.
@@ -1601,7 +1601,7 @@
       ui.log(`거래 ${count}건을 받았습니다.`);
       ui.log(totals.text, !totals.ok);
       if (split) ui.log(split.text, !split.ok);
-      return { todo: [] };
+      return { todo: [], trial: { state: totals.state, accounts: totals.months } };
     } finally {
       running = false;
       ui.status("끝");

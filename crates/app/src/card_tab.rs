@@ -277,6 +277,10 @@ impl CardTab {
         self.poll();
         let ctx = ui.ctx().clone();
         self.run_scheduled_check(&ctx);
+        if let Some(Err(e)) = &self.last {
+            crate::widgets::strip(ui, Some(false), e, None);
+            ui.add_space(6.0);
+        }
         ui.label(
             RichText::new("미리 로그인해 둔 브라우저에서 여신금융협회 카드매출(cardsales.or.kr) 매입내역을 받아 '신용카드 매출' 양식 엑셀로 저장합니다.")
                 .color(style::MUTED),
@@ -526,7 +530,7 @@ impl CardTab {
         ui.add(egui::Label::new(RichText::new(dir.display().to_string()).monospace().small()).wrap())
             .on_hover_text(dir.display().to_string());
         ui.horizontal(|ui| {
-            if ui.add_enabled(self.busy != Some(Busy::Fetching), egui::Button::new("바꾸기…")).clicked()
+            if ui.add_enabled(self.busy != Some(Busy::Fetching), egui::Button::new("폴더 바꾸기")).clicked()
                 && let Some(d) = rfd::FileDialog::new().set_directory(&dir).pick_folder()
                 && let Some(ready) = self.ready.as_mut()
             {
@@ -572,10 +576,6 @@ impl CardTab {
             self.start(&ctx);
         }
 
-        if let Some(Err(e)) = &self.last {
-            ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(format!("✖ {e}")).color(style::ERROR)).wrap());
-        }
         if self.history.is_empty() {
             return;
         }
@@ -605,19 +605,17 @@ impl CardTab {
     }
 
     fn log_ui(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new(format!("자세한 기록 ({}줄)", self.log.len()))
-            .id_salt("card_log")
-            .default_open(false)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().stick_to_bottom(true).max_height(260.0).auto_shrink([false, true]).show(
-                    ui,
-                    |ui| {
-                        for line in &self.log {
-                            ui.add(egui::Label::new(RichText::new(line).monospace().small()).wrap());
-                        }
-                    },
-                );
-            });
+        let failed = matches!(self.last, Some(Err(_)));
+        crate::widgets::record(ui, "card_log", self.log.len(), failed, |ui| {
+            egui::ScrollArea::vertical().stick_to_bottom(true).max_height(260.0).auto_shrink([false, true]).show(
+                ui,
+                |ui| {
+                    for line in &self.log {
+                        ui.add(egui::Label::new(RichText::new(line).monospace().small()).wrap());
+                    }
+                },
+            );
+        });
     }
 }
 

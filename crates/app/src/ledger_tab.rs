@@ -321,16 +321,14 @@ impl LedgerTab {
         self.notice = Some((text.into(), ctx.input(|i| i.time) + 5.7));
     }
 
-    fn report_error(&mut self, ctx: &egui::Context, message: String) {
+    fn report_error(&mut self, message: String) {
         if self.review.as_ref().is_some_and(|r| r.report.sources_changed()) {
             self.review = None;
-            self.error = message;
-        } else {
-            self.say(ctx, message);
         }
+        self.error = message;
     }
 
-    fn print(&mut self, ctx: &egui::Context, keys: Vec<String>) {
+    fn print(&mut self, keys: Vec<String>) {
         let Some(review) = &self.review else { return };
         if keys.is_empty() {
             return;
@@ -342,8 +340,9 @@ impl LedgerTab {
             })
             .map_err(|e| format!("{e:#}"))
             .and_then(|html| open_print_page(&html));
+        self.error.clear();
         if let Err(message) = result {
-            self.report_error(ctx, message);
+            self.report_error(message);
         }
     }
 
@@ -366,10 +365,11 @@ impl LedgerTab {
         keys: Vec<String>,
         choose: impl FnOnce(&str, Option<&Path>) -> Option<PathBuf>,
     ) {
+        self.error.clear();
         let Some(review) = &self.review else { return };
         let (bytes, name) = match ledger::ledger_xlsx(&review.report, &keys) {
             Ok(out) => out,
-            Err(e) => return self.report_error(ctx, format!("{e:#}")),
+            Err(e) => return self.report_error(format!("{e:#}")),
         };
         let Some(mut path) = choose(&name, self.files.first().and_then(|p| crate::paths::save_dir(p)).as_deref())
         else {
@@ -379,14 +379,15 @@ impl LedgerTab {
             path.set_extension("xlsx");
         }
         if self.files.iter().any(|source| crate::paths::same_file(&path, source)) {
-            return self.say(ctx, "넣은 원장 파일과 다른 이름으로 저장하세요.");
+            self.error = "넣은 원장 파일과 다른 이름으로 저장하세요.".into();
+            return;
         }
         if let Err(e) = review.report.check_output() {
-            return self.report_error(ctx, format!("{e:#}"));
+            return self.report_error(format!("{e:#}"));
         }
         match std::fs::write(&path, bytes) {
             Ok(()) => self.say(ctx, "엑셀 파일을 저장했습니다."),
-            Err(e) => self.say(ctx, format!("엑셀 파일을 저장할 수 없습니다: {e}")),
+            Err(e) => self.error = format!("엑셀 파일을 저장할 수 없습니다: {e}"),
         }
     }
 
@@ -400,6 +401,11 @@ impl LedgerTab {
         }
 
         let mut action = None;
+        // 거래처 원장 창이 열려 있으면 화면을 덮으므로 그 창 안에 보인다.
+        if !self.error.is_empty() && self.review.as_ref().is_none_or(|r| r.vendor.is_none()) {
+            crate::widgets::strip(ui, Some(false), &self.error, None);
+            ui.add_space(6.0);
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new("위하고에서 받거나 엑셀 두 개를 넣어 거래처별 마감 잔액을 대조합니다.")
@@ -411,7 +417,7 @@ impl LedgerTab {
                         action = Some(Action::ChangeFiles);
                     }
                     let any = !review.report.rows.is_empty() && !review.report.needs_company_confirmation();
-                    if ui.add_enabled(any, egui::Button::new("전체 원장 엑셀")).clicked() {
+                    if ui.add_enabled(any, egui::Button::new("전체 원장 엑셀 저장")).clicked() {
                         action = Some(Action::Save(review.every_key()));
                     }
                     if ui.add_enabled(any, egui::Button::new("전체 원장 인쇄")).clicked() {
@@ -460,11 +466,11 @@ impl LedgerTab {
                 if let Some(review) = &mut self.review
                     && let Err(e) = review.report.confirm_company()
                 {
-                    self.report_error(&ctx, format!("{e:#}"));
+                    self.report_error(format!("{e:#}"));
                 }
             }
             Some(Action::ChangeFiles) => self.change_files(),
-            Some(Action::Print(keys)) => self.print(&ctx, keys),
+            Some(Action::Print(keys)) => self.print(keys),
             Some(Action::Save(keys)) => self.save(&ctx, keys),
             None => {}
         }
@@ -498,7 +504,7 @@ impl LedgerTab {
                             );
                             ui.label(RichText::new("거래처별 초기이월 · 계정별 원장").color(style::MUTED));
                             ui.add_space(4.0);
-                            if ui.add_enabled(!busy, egui::Button::new("파일 선택")).clicked()
+                            if ui.add_enabled(!busy, egui::Button::new("엑셀 선택")).clicked()
                                 && let Some(picked) =
                                     rfd::FileDialog::new().add_filter("엑셀", &EXCEL_EXTENSIONS).pick_files()
                             {
@@ -523,15 +529,16 @@ impl LedgerTab {
                 }
                 ui.add_space(4.0);
                 let label = if self.job.is_some() { "대조 중…" } else { "엑셀로 대조" };
-                if ui.add_enabled(!busy && self.files.len() == 2, primary(label)).clicked() {
-                    self.start(ctx);
-                }
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!busy && self.files.len() == 2, primary(label)).clicked() {
+                        self.start(ctx);
+                    }
+                    if !busy && self.files.len() == 1 {
+                        ui.label(RichText::new("← 엑셀을 하나 더 넣으면 켜집니다").small().color(style::MUTED));
+                    }
+                });
                 if self.job.is_some() {
                     ui.spinner();
-                }
-                if !self.error.is_empty() {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(&self.error).color(style::ERROR));
                 }
             });
     }
@@ -684,7 +691,7 @@ impl LedgerTab {
                             if ui.add_enabled(any, primary("일괄 인쇄")).clicked() {
                                 action = Some(Action::Print(review.chosen_keys()));
                             }
-                            if ui.add_enabled(any, egui::Button::new("거래처원장만 엑셀로")).clicked() {
+                            if ui.add_enabled(any, egui::Button::new("거래처원장만 엑셀 저장")).clicked() {
                                 action = Some(Action::Save(review.chosen_keys()));
                             }
                         });
@@ -718,8 +725,12 @@ impl LedgerTab {
         let mut action = None;
         let mut close = false;
         let report = &review.report;
+        let error = &self.error;
         let modal = egui::Modal::new(egui::Id::unique("ledger-vendor")).show(ctx, |ui| {
             ui.set_width(780.0);
+            if !error.is_empty() {
+                crate::widgets::strip(ui, Some(false), error, None);
+            }
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&window.name).font(style::bold(20.0)).color(style::INK));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

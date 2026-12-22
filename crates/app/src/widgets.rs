@@ -106,6 +106,76 @@ pub fn strip(ui: &mut egui::Ui, good: Option<bool>, text: &str, button: Option<&
         .inner
 }
 
+/// 제목 아래에 남겨 두는 결과 한 줄. 다음 동작을 시작하면 지운다. [APP-D04]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    pub good: bool,
+    pub text: String,
+    /// 문제일 때 줄 오른쪽에 `다시 받기`를 둔다.
+    pub again: bool,
+}
+
+impl Notice {
+    pub fn ok(text: impl Into<String>) -> Option<Self> {
+        Some(Self { good: true, text: format!("✓ {}", text.into()), again: false })
+    }
+
+    pub fn bad(text: impl Into<String>) -> Option<Self> {
+        Some(Self { good: false, text: text.into(), again: false })
+    }
+
+    /// `다시 받기`를 눌렀는지 돌려준다.
+    pub fn ui(&self, ui: &mut egui::Ui) -> bool {
+        let clicked = strip(ui, Some(self.good), &self.text, self.again.then_some("다시 받기"));
+        ui.add_space(6.0);
+        clicked
+    }
+}
+
+/// 접어 두는 `자세한 기록`. open이 바뀔 때만 저절로 펴고 접으며, 그 사이에는 사용자가 누른 대로 둔다. [APP-D04]
+pub fn record(ui: &mut egui::Ui, id: &str, count: usize, open: bool, add: impl FnOnce(&mut egui::Ui)) {
+    let memory = egui::Id::unique((id, "auto-open"));
+    let turned = ui.data(|d| d.get_temp::<bool>(memory)) != Some(open);
+    ui.data_mut(|d| d.insert_temp(memory, open));
+    egui::CollapsingHeader::new(format!("자세한 기록 ({count}줄)"))
+        .id_salt(id)
+        .open(turned.then_some(open))
+        .show(ui, add);
+}
+
+/// `record`에 문제 줄만 빨갛게 적는다. 받는 중이거나 문제 줄이 있으면 펴 둔다.
+pub fn record_lines(ui: &mut egui::Ui, id: &str, lines: &[(String, bool)], busy: bool) {
+    if lines.is_empty() {
+        return;
+    }
+    record(ui, id, lines.len(), busy || lines.iter().any(|(_, bad)| *bad), |ui| {
+        egui::Frame::new()
+            .fill(egui::Color32::WHITE)
+            .stroke(egui::Stroke::new(1.0, crate::style::LINE))
+            .corner_radius(6.0)
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::ScrollArea::vertical()
+                    .id_salt((id, "lines"))
+                    .max_height(200.0)
+                    .auto_shrink([false, true])
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for (line, bad) in lines {
+                            let text = egui::RichText::new(line).small();
+                            let text = if *bad {
+                                text.color(crate::style::ERROR).strong()
+                            } else {
+                                text.color(crate::style::INK)
+                            };
+                            ui.add(egui::Label::new(text).wrap());
+                        }
+                    });
+            });
+    });
+}
+
 /// 도우미가 붙어 있지 않을 때의 상태 줄. 켠 직후에는 missing 대신 연결하는 중으로 보인다.
 pub fn helper_missing(ui: &mut egui::Ui, since: std::time::Instant, missing: &str) {
     let (text, color) = if crate::payroll_link::connecting(since) {
@@ -136,6 +206,53 @@ mod tests {
         assert_eq!(format_amount("0012"), "12");
         assert_eq!(amount_value("12,000,000"), 12_000_000);
         assert_eq!(amount_value(""), 0);
+    }
+
+    /// [APP-D04] 기록은 문제가 생길 때 한 번 펴고, 그 뒤 사용자가 접으면 그대로 둔다.
+    #[test]
+    fn record_opens_itself_only_when_trouble_appears() {
+        let ctx = egui::Context::default();
+        let shown = |lines: &[(String, bool)], events: Vec<egui::Event>| {
+            let mut header = egui::Pos2::ZERO;
+            let mut body = false;
+            for i in 0..30 {
+                let input = egui::RawInput {
+                    events: if i == 0 { events.clone() } else { vec![] },
+                    time: Some(ctx.input(|i| i.time) + 0.1),
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| record_lines(ui, "시험", lines, false));
+                out.textures_delta.clear();
+                body = false;
+                for s in &out.shapes {
+                    if let egui::Shape::Text(t) = &s.shape {
+                        if t.galley.job.text.starts_with("자세한 기록") {
+                            header = t.pos + egui::vec2(5.0, 5.0);
+                        }
+                        body |= t.galley.job.text == "첫 줄";
+                    }
+                }
+            }
+            (body, header)
+        };
+        let click = |pos| {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            vec![egui::Event::PointerMoved(pos), press(true), press(false)]
+        };
+        let mut lines = vec![("첫 줄".to_string(), false)];
+        assert!(!shown(&lines, vec![]).0, "잘 끝난 기록은 접는다");
+        lines.push(("문제".into(), true));
+        let (open, header) = shown(&lines, vec![]);
+        assert!(open, "문제가 생기면 편다");
+        assert!(!shown(&lines, click(header)).0, "사용자가 접으면 접힌다");
+        lines.push(("또 다른 줄".into(), true));
+        assert!(!shown(&lines, vec![]).0, "접은 것을 다시 펴지 않는다");
     }
 
     #[test]

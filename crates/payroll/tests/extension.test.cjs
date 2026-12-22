@@ -1139,6 +1139,7 @@ test("부가세: 받은 거래의 건수·금액을 위하고 월계와 구분·
     change(2, { ty_mth: null }), [...LEDGER_ROWS, LEDGER_ROWS[2]], change(0, { ty_mth: 3 })]) {
     const r = totals(rows);
     assert.equal(r.ok, false);
+    assert.equal(r.state, "unchecked");
     assert.match(r.text, /대조하지 못했습니다/);
   }
   assert.equal(totals([]).ok, true);
@@ -1157,6 +1158,8 @@ test("부가세: 월계와 다르면 파일은 넘기되 빨간 기록으로 알
     assert.ok(line, "월계 대조 결과가 앱 기록에 없다");
     assert.equal(!!line.bad, bad);
     assert.match(line.text, text);
+    assert.equal(done.trial.state, bad ? "differs" : "match");
+    assert.ok(done.trial.accounts > 0);
   }
 });
 

@@ -161,12 +161,12 @@ pub enum Event {
     Failed(String),
 }
 
-/// 거래처원장 받기에서 위하고 합계잔액시산표와 맞춰 본 결과. 문구(notes)로 판단하지 않는다.
+/// 위하고 합계(원장은 합계잔액시산표, 매입매출장은 월계)와 맞춰 본 결과. 문구로 판단하지 않는다. [EXT-D10]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Trial {
-    /// 이 수만큼의 계정이 모두 같다.
+    /// 이 수만큼의 계정(매입매출장은 월계 줄)이 모두 같다.
     Match(usize),
-    /// 다르거나 대조하지 못했고, 까닭이 notes에 있다.
+    /// 다르거나 대조하지 못했고, 까닭이 notes나 기록에 있다.
     Noted,
     /// 도우미가 알리지 않았거나 모르는 값. 같다고 보지 않는다.
     #[default]

@@ -153,7 +153,7 @@ impl LedgerTab {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(status);
-                stop = ui.button("받기 멈춤").clicked();
+                stop = ui.button("멈추기").clicked();
             });
             if stop {
                 if let Some(w) = &self.wehago {
