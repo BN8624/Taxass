@@ -1,5 +1,6 @@
 //! 비교용: tools/vat-parity의 사례(cases.json)를 Rust로 처리해 결과를 쓴다.
 //! 사용법: cargo run -p vat --example run_cases -- <자료 폴더> <출력 폴더>
+//! 원본과 셀 단위로 비교하려고 예전 모양(`Form::Classic`)으로 쓴다. 새 모양과의 금액 일치는 tests/layout.rs가 본다.
 //! 사례마다 <출력>/<키>.xlsx(결과)와 <키>.json({passed, period, periods} 또는 {error})을 쓴다.
 
 use std::path::Path;
@@ -21,7 +22,7 @@ fn main() {
             );
             let run = || -> Result<vat::ProcessingResult, String> {
                 let source = vat::parse_workbook(&data.join(case["ledger"].as_str().unwrap()))?;
-                let mut result = vat::process_transactions(&source, &settings, None)?;
+                let mut result = vat::process_classic(&source, &settings, None)?;
                 if let Some(l) = label {
                     let p = result
                         .periods
@@ -29,7 +30,7 @@ fn main() {
                         .find(|p| p.label() == l)
                         .copied()
                         .ok_or_else(|| format!("과세기간 선택지에 없음: {l}"))?;
-                    result = vat::process_transactions(&source, &settings, Some(p))?;
+                    result = vat::process_classic(&source, &settings, Some(p))?;
                 }
                 Ok(result)
             };

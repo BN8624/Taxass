@@ -6,7 +6,11 @@
 
 import json
 import os
+import re
 import sys
+
+from openpyxl.utils import column_index_from_string, get_column_letter
+from openpyxl.utils.cell import coordinate_from_string
 
 from normalize import workbook_model
 
@@ -34,6 +38,36 @@ def resolve_styles(sheet):
     return {k: [v[0], v[1], styles[v[2]]] for k, v in sheet["cells"].items()}
 
 
+def without_credit_limit(sheet, key, found):
+    """원본에 없는 카드공제 연 한도(맨 아래 두 행과 카드공제 수식)를 확인하고 걷어 내 나머지를 원본과 비교하게 한다."""
+    cells = sheet["cells"]
+    at = [k for k, v in cells.items() if v[0] == "올해 이미 받은 카드공제"]
+    credit = [k for k, v in cells.items() if v[0] == "카드공제"]
+    if not credit and not at:
+        return
+    if len(credit) != 1 or len(at) != 1:
+        found.append(f"{key}: 카드공제 행 {credit} / 한도 행 {at}")
+        return
+    column, row = coordinate_from_string(at[0])
+    first = column_index_from_string(column)
+    tax = get_column_letter(first + 2)
+    line = f"{tax}{coordinate_from_string(credit[0])[1]}"
+    match = re.fullmatch(
+        rf"=MAX\(0,MIN\(MIN\((ROUNDDOWN\(.+\*13/1000,0\)),({tax}\d+)\),10000000-{tax}{row}\)\)", str(cells[line][0])
+    )
+    if not match:
+        found.append(f"{key}: 카드공제 수식 {cells[line][0]!r}")
+        return
+    cells[line][0] = f"=MAX(0,MIN({match[1]},{match[2]}))"
+    for r in (row - 1, row):
+        for c in range(first, first + 3):
+            cells.pop(f"{get_column_letter(c)}{r}", None)
+    # 요약이 가장 긴 블록이면 인쇄 범위도 두 행 늘어난다.
+    area, end = re.fullmatch(r"(.*?)(\d+)", sheet["print_area"]).groups()
+    if int(end) == row:
+        sheet["print_area"] = f"{area}{max(coordinate_from_string(k)[1] for k in cells)}"
+
+
 for name in sorted(os.listdir(expected_dir)):
     key = name[:-5]
     want = json.load(open(os.path.join(expected_dir, name), encoding="utf-8"))
@@ -55,6 +89,8 @@ for name in sorted(os.listdir(expected_dir)):
             w, g = want["workbook"]["model"][sheet], model["model"].get(sheet, {})
             if not g:
                 continue
+            if sheet == "집계표":
+                without_credit_limit(g, key, found)
             diff(f"{sheet}.cells", resolve_styles(w), resolve_styles(g), found)
             for part in ("merges", "widths", "heights", "freeze", "gridlines", "print_area", "page", "autofilter"):
                 diff(f"{sheet}.{part}", w[part], g[part], found)

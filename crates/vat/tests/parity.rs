@@ -24,12 +24,12 @@ fn every_case_matches_original_outcome() {
             )
             .unwrap();
             let got = vat::parse_workbook(&data.join(case["ledger"].as_str().unwrap())).and_then(|source| {
-                let r = vat::process_transactions(&source, &settings, None)?;
+                let r = vat::process_classic(&source, &settings, None)?;
                 match label {
                     None => Ok(r),
                     Some(l) => {
                         let p = r.periods.iter().find(|p| p.label() == l).copied().ok_or("기간 없음")?;
-                        vat::process_transactions(&source, &settings, Some(p))
+                        vat::process_classic(&source, &settings, Some(p))
                     }
                 }
             });

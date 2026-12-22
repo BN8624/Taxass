@@ -63,3 +63,21 @@ fn ledger_built_from_wehago_server_reads_as_the_screen_export() {
         ]
     );
 }
+
+/// 도우미가 분개장에서 찾아 적은 복수거래 계정이 매수 1건과 계정별 금액으로 들어간다. [VAT-D04]
+#[test]
+fn compound_purchase_written_by_the_helper_is_divided_by_account() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../payroll/tests/direct/가상상사-매입매출장-복수거래.xlsx");
+    let bytes = std::fs::read(path).unwrap();
+    let rows = vat::parse::parse_workbook_bytes(&bytes).unwrap();
+    assert_eq!(rows.iter().filter(|t| !t.splits.is_empty()).count(), 1);
+    let settings = vat::CompanySettings::basic("가상상사", "기본").unwrap();
+    let r = vat::process_transactions(&rows, &settings, None).unwrap();
+    let cell = |column: &str, field: &str| vat::core::cell_total(&r.cells, vat::core::PURCHASE, &[column], field);
+    let values = |column: &str| ["count", "supply", "tax"].map(|f| cell(column, f));
+    assert_eq!(values("원재료"), [1, 800, 80].map(Decimal::from));
+    // 같은 달의 가상식당 0원 매입 한 건이 기타에 함께 있다.
+    assert_eq!(values("기타"), [1, 200, 20].map(Decimal::from));
+    assert!(r.unclassified.is_empty() && r.validation_passed);
+}

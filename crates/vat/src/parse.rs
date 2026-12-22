@@ -36,7 +36,10 @@ pub const REQUIRED_COLUMNS: [&str; 12] = [
     "카드번호",
 ];
 
-const HEADER_ALIASES: [(&str, &[&str]); 12] = [
+/// 도우미가 복수거래 매입에 분개장에서 찾은 계정을 적는 열. 손으로 받은 파일에는 없다. [VAT-D04]
+pub const SPLIT_COLUMN: &str = "복수거래 계정";
+
+const HEADER_ALIASES: [(&str, &[&str]); 13] = [
     ("구분", &["구분"]),
     ("전표일자", &["전표일자"]),
     ("거래처", &["거래처"]),
@@ -49,6 +52,7 @@ const HEADER_ALIASES: [(&str, &[&str]); 12] = [
     ("카드사명", &["카드사명"]),
     ("카드번호", &["카드번호"]),
     ("전자세금", &["전자세금"]),
+    (SPLIT_COLUMN, &["복수거래계정"]),
 ];
 
 const AGGREGATE_CAPTION_ENDINGS: [&str; 5] = ["월계", "누계", "합계", "총계", "소계"];
@@ -74,6 +78,17 @@ pub struct Transaction {
     pub card_number: String,
     /// `전자`, `종이`, 또는 전자세금 열이 없으면 빈 문자열
     pub electronic: String,
+    /// 복수거래의 계정별 공급가액. 비어 있으면 한 계정 거래이거나 분개장에서 찾지 못한 것이다.
+    pub splits: Vec<Split>,
+    /// 복수거래 열에 적힌 글(찾지 못한 까닭과 후보 포함)
+    pub split_note: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Split {
+    pub code: String,
+    pub name: String,
+    pub supply: Decimal,
 }
 
 /// 파이썬 `str(float)`과 같은 표기(정수 값은 정수로 읽은 셀처럼 소수점 없이)
@@ -315,6 +330,28 @@ fn electronic_flag(row: &[Value], columns: &ColumnMap) -> String {
             if status.starts_with("전자") || status == "국세청성공" { "전자" } else { "종이" }.into()
         }
     }
+}
+
+/// `원재료(153) 800000` 줄들. `확인 필요`로 시작하면 도우미가 나누지 못한 것이다.
+fn parse_splits(text: &str, supply: Decimal) -> Result<Vec<Split>, String> {
+    static LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.+)\((\d{3}|\d{5})\) (-?\d+)$").unwrap());
+    if text.is_empty() || text.starts_with("확인 필요") {
+        return Ok(vec![]);
+    }
+    let splits = text
+        .lines()
+        .map(|line| {
+            let c =
+                LINE.captures(line.trim()).ok_or_else(|| format!("{SPLIT_COLUMN} 형식 오류: {}", py_str_repr(line)))?;
+            let supply = c[3].parse().map_err(|_| format!("{SPLIT_COLUMN} 금액 오류: {}", py_str_repr(line)))?;
+            Ok(Split { name: c[1].trim().to_string(), code: c[2].to_string(), supply })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let total: Decimal = splits.iter().map(|s| s.supply).sum();
+    if total != supply {
+        return Err(format!("{SPLIT_COLUMN} 합계 {total}가 공급가액 {supply}와 다릅니다."));
+    }
+    Ok(splits)
 }
 
 pub struct SheetGrid {
@@ -570,6 +607,9 @@ fn parse_sheet(sheet: &SheetGrid, header_row: usize, columns: ColumnMap) -> Resu
                 sheet.name
             ));
         }
+        let split_note = col(&columns, SPLIT_COLUMN).map(|i| clean_text(cell(row, i))).unwrap_or_default();
+        let splits = parse_splits(&split_note, supply_amount)
+            .map_err(|e| format!("{e} 시트={}, 행={source_row}.", sheet.name))?;
         out.push(Transaction {
             row_id: format!("{}:{source_row}", sheet.name),
             sheet: sheet.name.clone(),
@@ -588,6 +628,8 @@ fn parse_sheet(sheet: &SheetGrid, header_row: usize, columns: ColumnMap) -> Resu
             card_company: clean_text(&at(row, "카드사명")),
             card_number: clean_text(&at(row, "카드번호")),
             electronic: electronic_flag(row, &columns),
+            splits,
+            split_note,
         });
     }
     Ok(out)
@@ -610,6 +652,18 @@ mod tests {
         assert_eq!(py_repr(&Value::Empty), "None");
         let d = NaiveDate::from_ymd_opt(2026, 1, 3).unwrap().and_hms_opt(0, 0, 0).unwrap();
         assert_eq!(py_repr(&Value::DateTime(d)), "datetime.datetime(2026, 1, 3, 0, 0)");
+    }
+
+    #[test]
+    fn compound_accounts_must_add_up_to_the_supply_amount() {
+        let supply = Decimal::from(1000);
+        let read = |text: &str| parse_splits(text, supply);
+        let two = read("원재료(도급)(156) 1200\n운반비(82400) -200").unwrap();
+        assert_eq!((two[0].name.as_str(), two[0].code.as_str()), ("원재료(도급)", "156"));
+        assert_eq!(two[1].supply, Decimal::from(-200));
+        assert!(read("").unwrap().is_empty() && read("확인 필요: 분개장에서 찾지 못했습니다.").unwrap().is_empty());
+        assert!(read("원재료(153) 999").unwrap_err().contains("합계"));
+        assert!(read("원재료 1000").unwrap_err().contains("형식"));
     }
 
     #[test]

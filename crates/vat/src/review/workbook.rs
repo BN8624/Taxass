@@ -1,6 +1,6 @@
 use super::eval;
 use crate::core::{self, Period};
-use crate::{CompanySettings, process_transactions};
+use crate::{CompanySettings, process_classic, process_transactions};
 use calamine::{Data, Range, Reader, Xlsx};
 use chrono::NaiveDate;
 use regex::Regex;
@@ -152,14 +152,33 @@ pub(super) fn read(bytes: &[u8]) -> Result<Summary, String> {
     let [col] = cols.as_slice() else { return Err("요약 머리글이 없거나 중복됩니다.".into()) };
     let col = *col;
     settings.card_deduction_eligible = !(3..=rmax).any(|r| string(&sheet, (r, col)) == "카드공제(비대상)");
+    // 연 한도 행이 없는 결과는 한도를 넣기 전에 저장한 것이라 그때의 수식으로 읽는다.
+    let limited = (3..=rmax).any(|r| string(&sheet, (r, col)) == crate::export::PRIOR_CARD_CREDIT);
     let detail = book.worksheet_range("거래상세").map_err(|_| "원본 양식의 거래상세 시트가 없습니다.")?;
-    for (i, (_, h)) in crate::export::DETAIL_HEADERS.iter().enumerate() {
+    // 카과·현과·카면·현면을 한 줄에 두던 결과는 그때의 틀과 의제 수식으로 읽는다. [VAT-D03]
+    let classic = (0..=rmax).any(|r| string(&sheet, (r, 0)) == core::block_title(core::CARD));
+    let form = if classic { core::Form::Classic } else { core::Form::Current };
+    for (i, (_, h)) in crate::export::detail_headers(form).iter().enumerate() {
         if string(&detail, (2, i as u32)) != *h {
             return Err("거래상세 머리글이 원본과 다릅니다.".into());
         }
     }
-    let mut reference = process_transactions(&[], &settings, Some(period))?;
-    let blocks = [core::PURCHASE, core::SALES, core::CARD, core::PAYMENT, core::EXEMPT];
+    let process = if classic { process_classic } else { process_transactions };
+    let mut reference = process(&[], &settings, Some(period))?;
+    let blocks: &[&'static str] = if classic {
+        &[core::PURCHASE, core::SALES, core::CARD, core::PAYMENT, core::EXEMPT]
+    } else {
+        &[
+            core::PURCHASE,
+            core::CARD_TAXABLE,
+            core::CASH_TAXABLE,
+            core::EXEMPT,
+            core::CARD_EXEMPT,
+            core::CASH_EXEMPT,
+            core::SALES,
+            core::PAYMENT,
+        ]
+    };
     let mut cols = Vec::new();
     for row in detail.rows().skip(3) {
         let get = |i| match row.get(i) {
@@ -180,8 +199,8 @@ pub(super) fn read(bytes: &[u8]) -> Result<Summary, String> {
             cols.push((*b, get(19), get(14)));
         }
     }
-    reference.layout = core::layout_from_columns(cols.into_iter(), &reference.profile).0;
-    let bytes = crate::export::review_template(&reference).map_err(|_| "집계표 서식 구성 실패")?;
+    reference.layout = core::layout_from_columns(cols.into_iter(), &reference.profile, form).0;
+    let bytes = crate::export::review_template(&reference, limited).map_err(|_| "집계표 서식 구성 실패")?;
     let mut baseline = Xlsx::new(Cursor::new(bytes)).map_err(|_| "집계표 기준을 읽을 수 없습니다.")?;
     let expected = baseline.worksheet_range("집계표").map_err(|_| "기준 표 없음")?;
     let rules = baseline.worksheet_formula("집계표").map_err(|_| "기준 수식 없음")?;
@@ -192,7 +211,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Summary, String> {
             return Err(format!("{}: 집계표 행·열 표지가 원본과 다릅니다.", address((r as u32, c as u32))));
         }
     }
-    let specs = crate::export::summary_rows(&reference);
+    let specs = crate::export::summary_rows(&reference, limited);
     let mut green = HashSet::new();
     for (i, (_, _, kind)) in specs.iter().enumerate() {
         for (j, editable) in crate::export::green_columns(kind).into_iter().enumerate() {
@@ -249,6 +268,81 @@ pub(super) fn read(bytes: &[u8]) -> Result<Summary, String> {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    /// 카드 결제 11억(공급 10억)인 2기 결과. 공제 전 13/1000은 14,300,000원, 납부세액은 100,000,000원이다.
+    fn large_card_sales() -> crate::ProcessingResult {
+        let sale = crate::Transaction {
+            row_id: "S:1".into(),
+            sheet: "S".into(),
+            source_row: 1,
+            division: "매출".into(),
+            date: NaiveDate::from_ymd_opt(2026, 7, 1).unwrap(),
+            month: "2026-07".into(),
+            vendor: "가상거래처".into(),
+            item: "품목".into(),
+            supply_amount: 1_000_000_000.into(),
+            tax_amount: 100_000_000.into(),
+            total_amount: 1_100_000_000.into(),
+            original_type: "카과".into(),
+            account_code: "401".into(),
+            account_name: "상품매출".into(),
+            card_company: String::new(),
+            card_number: String::new(),
+            electronic: String::new(),
+            splits: vec![],
+            split_note: String::new(),
+        };
+        process_transactions(&[sale], &CompanySettings::basic("가상상사", "기본").unwrap(), None).unwrap()
+    }
+
+    /// 저장한 파일의 녹색 칸에 사용자가 숫자를 넣은 것처럼 만든다.
+    fn with_prior_credit(bytes: &[u8], amount: i64) -> Vec<u8> {
+        let mut book = Xlsx::new(Cursor::new(bytes)).unwrap();
+        let sheet = book.worksheet_range("집계표").unwrap();
+        let (r, c, _) = sheet
+            .used_cells()
+            .find(|(_, _, v)| matches!(v, Data::String(s) if s == crate::export::PRIOR_CARD_CREDIT))
+            .unwrap();
+        let start = sheet.start().unwrap();
+        let at = address((start.0 + r as u32, start.1 + c as u32 + 2));
+        let cell = Regex::new(&format!(r#"<c r="{at}"( s="\d+")?/>"#)).unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..archive.len() {
+            let mut file = archive.by_index(i).unwrap();
+            let name = file.name().unwrap().to_string();
+            let mut data = Vec::new();
+            file.read_to_end(&mut data).unwrap();
+            if name == "xl/worksheets/sheet1.xml" {
+                let text = String::from_utf8(data).unwrap();
+                assert_eq!(cell.find_iter(&text).count(), 1, "{at}");
+                data = cell.replace(&text, format!(r#"<c r="{at}"$1><v>{amount}</v></c>"#)).into_owned().into_bytes();
+            }
+            out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut out, &data).unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn card_credit_stops_at_the_annual_limit_minus_what_was_already_taken() {
+        let result = large_card_sales();
+        assert_eq!(result.summary_value("card_deduction", true), Decimal::from(10_000_000));
+        let bytes = crate::workbook_bytes(&result).unwrap();
+        for (prior, credit) in [(None, 10_000_000), (Some(3_000_000), 7_000_000), (Some(12_000_000), 0)] {
+            let saved = prior.map_or_else(|| bytes.clone(), |n| with_prior_credit(&bytes, n));
+            let review = read(&saved).unwrap();
+            assert_eq!(review.amounts["카드공제"][1], Ok(Decimal::from(credit)), "{prior:?}");
+            assert_eq!(review.amounts["차감 납부할 세액"][1], Ok(Decimal::from(100_000_000 - credit)), "{prior:?}");
+        }
+    }
+
+    #[test]
+    fn workbook_saved_before_the_limit_is_read_with_its_own_formula() {
+        let old = crate::export::workbook_without_limit(&large_card_sales()).unwrap();
+        assert_eq!(read(&old).unwrap().amounts["카드공제"][1], Ok(Decimal::from(14_300_000)));
+    }
+
     #[test]
     fn unchanged_taxass_exports_reopen_without_excel_for_every_industry() {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -262,11 +356,18 @@ mod tests {
             }
             let ts = crate::parse_workbook(&fixtures.join(case["ledger"].as_str().unwrap())).unwrap();
             let actual = process_transactions(&ts, &c, None).unwrap();
-            let review = read(&crate::workbook_bytes(&actual).unwrap()).unwrap();
-            assert_eq!(review.name, c.name);
-            for (label, key) in [("일반", "general"), ("세금계산서", "sales_invoice")] {
-                for (col, value) in review.amounts[label].iter().enumerate() {
-                    assert_eq!(value, &Ok(actual.summary_value(key, col == 1)), "{} / {label}", c.industry);
+            let old = process_classic(&ts, &c, None).unwrap();
+            for result in [&actual, &old] {
+                let review = read(&crate::workbook_bytes(result).unwrap()).unwrap();
+                assert_eq!(review.name, c.name);
+                for (label, key) in
+                    [("일반", "general"), ("카드", "card"), ("의제", "deemed"), ("세금계산서", "sales_invoice")]
+                {
+                    let Some(values) = review.amounts.get(label) else { continue };
+                    for (col, value) in values.iter().enumerate() {
+                        let want = result.summary_value(key, col == 1);
+                        assert_eq!(value, &Ok(want), "{} {:?} / {label}", c.industry, result.form);
+                    }
                 }
             }
             checked.insert(c.industry);

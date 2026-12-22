@@ -19,7 +19,14 @@ pub const CANDIDATE_TYPES: [&str; 3] = ["과세", "카과", "현과"];
 pub const PURCHASE: &str = "purchase";
 pub const EXEMPT: &str = "exempt";
 pub const NONDEDUCTIBLE: &str = "nondeductible";
+/// 예전 결과(`Form::Classic`)에서 카과·카면·현과·현면을 한 줄에 두던 블록
 pub const CARD: &str = "card";
+pub const CARD_TAXABLE: &str = "card_taxable";
+pub const CASH_TAXABLE: &str = "cash_taxable";
+pub const CARD_EXEMPT: &str = "card_exempt";
+pub const CASH_EXEMPT: &str = "cash_exempt";
+/// 카과 계와 현과 계를 더한 칸. 거래를 배치하지 않는 표시용 블록이라 `layout`에는 없다.
+pub const DEDUCTIBLE: &str = "deductible";
 pub const SALES: &str = "sales";
 pub const PAYMENT: &str = "payment";
 
@@ -29,6 +36,10 @@ pub fn block_title(block: &str) -> &'static str {
         EXEMPT => "면세매입",
         NONDEDUCTIBLE => "불공",
         CARD => "카드외 매입",
+        CARD_TAXABLE => "카과 매입",
+        CASH_TAXABLE => "현과 매입",
+        CARD_EXEMPT => "카면 매입",
+        CASH_EXEMPT => "현면 매입",
         SALES => "매출 세금계산서",
         PAYMENT => "결제 채널 매출",
         _ => "",
@@ -36,6 +47,13 @@ pub fn block_title(block: &str) -> &'static str {
 }
 
 const DEFAULT_PAYMENT_ORDER: [&str; 7] = ["카드", "현영", "제로페이", "현금", "카드면세", "현영면세", "면세현금"];
+
+/// 집계표 모양. `Classic`은 2026-12-22 전에 저장한 결과를 다시 읽을 때와 원본 tally 비교에만 쓴다. [VAT-D03]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    Current,
+    Classic,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Period {
@@ -220,7 +238,10 @@ fn information_row(check: &str, value: CheckValue, detail: &str) -> CheckRow {
 /// 상세 거래와 파생 값(기간 포함 여부, 블록·열, 후보 근거)
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
+    /// 복수거래를 나눈 줄은 계정·금액이 그 계정 몫이다.
     pub t: Transaction,
+    /// 매수. 복수거래는 금액이 가장 큰 계정 줄만 1이고 나머지는 0이다. [VAT-D04]
+    pub count: i64,
     pub in_period: bool,
     pub block: &'static str,
     pub column: String,
@@ -252,6 +273,7 @@ pub type Cells = BTreeMap<(String, String, String), Agg>;
 
 #[derive(Debug, Clone)]
 pub struct ProcessingResult {
+    pub form: Form,
     pub rows: Vec<Row>,
     pub settings: CompanySettings,
     pub profile: Profile,
@@ -371,7 +393,16 @@ fn sales_column(t: &Transaction) -> String {
     if name.replace(' ', "") == "회사설정계정과목" { "수입금액".into() } else { name.into() }
 }
 
-fn place(t: &Transaction, settings: &CompanySettings, profile: &Profile) -> (&'static str, String, String) {
+fn card_block(kind: &str) -> &'static str {
+    match kind {
+        "카과" => CARD_TAXABLE,
+        "현과" => CASH_TAXABLE,
+        "카면" | "카영" => CARD_EXEMPT,
+        _ => CASH_EXEMPT,
+    }
+}
+
+fn place(t: &Transaction, settings: &CompanySettings, profile: &Profile, form: Form) -> (&'static str, String, String) {
     let kind = t.original_type.as_str();
     let code = t.account_code.as_str();
     if t.division == "매입" {
@@ -387,7 +418,20 @@ fn place(t: &Transaction, settings: &CompanySettings, profile: &Profile) -> (&'s
             return (EXEMPT, "영세".into(), String::new());
         }
         if PURCHASE_CARD_TYPES.contains(&kind) {
-            return (CARD, profile.card_column(kind, code), String::new());
+            if form == Form::Classic {
+                return (CARD, profile.card_column(kind, code), String::new());
+            }
+            let block = card_block(kind);
+            return match kind {
+                "카과" | "현과" => {
+                    let (column, note) =
+                        profile.purchase_column(code, &settings.fixed_asset_codes, &settings.account_overrides);
+                    (block, column, note)
+                }
+                // 영세율은 면세가 아니라 의제매입 대상 금액에 섞이지 않게 따로 둔다.
+                "카영" | "현영" => (block, "영세".into(), String::new()),
+                _ => (block, profile.exempt_column(code, &settings.account_overrides), String::new()),
+            };
         }
     } else if t.division == "매출" {
         if ["과세", "영세", "면세"].contains(&kind) {
@@ -404,20 +448,50 @@ fn ordered_extras(present: &BTreeSet<String>, fixed: &[&str]) -> Vec<String> {
     present.iter().filter(|l| !l.is_empty() && !fixed.contains(&l.as_str())).cloned().collect()
 }
 
-fn build_layout(rows: &[Row], placed: &[usize], profile: &Profile) -> (Vec<(&'static str, Vec<Column>)>, Vec<String>) {
+fn build_layout(
+    rows: &[Row],
+    placed: &[usize],
+    profile: &Profile,
+    form: Form,
+) -> (Vec<(&'static str, Vec<Column>)>, Vec<String>) {
     layout_from_columns(
         placed.iter().map(|&i| {
             let row = &rows[i];
             (row.block, row.column.as_str(), row.t.account_code.as_str())
         }),
         profile,
+        form,
     )
+}
+
+fn taxable_purchase_columns(present: &BTreeSet<String>, profile: &Profile) -> Vec<Column> {
+    let extras = ordered_extras(present, &profile.purchase_columns);
+    let labels: Vec<String> =
+        profile.purchase_columns.iter().map(|s| s.to_string()).chain(extras.iter().cloned()).collect();
+    let mut cols: Vec<Column> = labels.iter().map(|l| Column::new(l, "tax", extras.contains(l))).collect();
+    cols.push(Column::sum("계", "tax", labels));
+    cols
+}
+
+fn exempt_purchase_columns(present: &BTreeSet<String>, profile: &Profile, sum_label: &str) -> Vec<Column> {
+    let mut without_zero = present.clone();
+    without_zero.remove("영세");
+    let fixed = profile.exempt_columns();
+    let extras = ordered_extras(&without_zero, &fixed);
+    let labels: Vec<String> = fixed.iter().map(|s| s.to_string()).chain(extras.iter().cloned()).collect();
+    let mut cols: Vec<Column> = labels.iter().map(|l| Column::new(l, "exempt", extras.contains(l))).collect();
+    cols.push(Column::sum(sum_label, "exempt", labels));
+    if present.contains("영세") {
+        cols.push(Column::new("영세", "exempt", true));
+    }
+    cols
 }
 
 // Both writing and reviewing a saved template must agree on the data-dependent column order.
 pub(crate) fn layout_from_columns<'a>(
     placements: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
     profile: &Profile,
+    form: Form,
 ) -> (Vec<(&'static str, Vec<Column>)>, Vec<String>) {
     let mut present: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     let mut first_code: BTreeMap<&str, &str> = BTreeMap::new();
@@ -433,44 +507,32 @@ pub(crate) fn layout_from_columns<'a>(
     let mut layout: Vec<(&'static str, Vec<Column>)> = Vec::new();
     let mut added: Vec<String> = Vec::new();
 
-    let purchase_extras = ordered_extras(get(PURCHASE), &profile.purchase_columns);
-    let purchase_labels: Vec<String> =
-        profile.purchase_columns.iter().map(|s| s.to_string()).chain(purchase_extras.iter().cloned()).collect();
-    let mut cols: Vec<Column> =
-        purchase_labels.iter().map(|l| Column::new(l, "tax", purchase_extras.contains(l))).collect();
-    cols.push(Column::sum("계", "tax", purchase_labels.clone()));
-    layout.push((PURCHASE, cols));
-
-    let exempt_present = get(EXEMPT);
-    let mut without_zero = exempt_present.clone();
-    without_zero.remove("영세");
-    let exempt_fixed = profile.exempt_columns();
-    let exempt_extras = ordered_extras(&without_zero, &exempt_fixed);
-    let exempt_labels: Vec<String> =
-        exempt_fixed.iter().map(|s| s.to_string()).chain(exempt_extras.iter().cloned()).collect();
-    let mut cols: Vec<Column> =
-        exempt_labels.iter().map(|l| Column::new(l, "exempt", exempt_extras.contains(l))).collect();
-    cols.push(Column::sum("면세 계", "exempt", exempt_labels.clone()));
-    if exempt_present.contains("영세") {
-        cols.push(Column::new("영세", "exempt", true));
+    layout.push((PURCHASE, taxable_purchase_columns(get(PURCHASE), profile)));
+    if form == Form::Current {
+        layout.push((CARD_TAXABLE, taxable_purchase_columns(get(CARD_TAXABLE), profile)));
+        layout.push((CASH_TAXABLE, taxable_purchase_columns(get(CASH_TAXABLE), profile)));
     }
-    layout.push((EXEMPT, cols));
+    layout.push((EXEMPT, exempt_purchase_columns(get(EXEMPT), profile, "면세 계")));
     layout.push((NONDEDUCTIBLE, vec![Column::new("불공", "tax", false)]));
-
-    let card_extras = ordered_extras(get(CARD), &profile.card_columns);
-    let card_labels: Vec<String> =
-        profile.card_columns.iter().map(|s| s.to_string()).chain(card_extras.iter().cloned()).collect();
-    let taxable_cards: Vec<String> =
-        card_labels.iter().filter(|l| !EXEMPT_CARD_COLUMNS.contains(&l.as_str())).cloned().collect();
-    let mut cols: Vec<Column> = card_labels
-        .iter()
-        .map(|l| {
-            let kind = if EXEMPT_CARD_COLUMNS.contains(&l.as_str()) { "exempt" } else { "tax" };
-            Column::new(l, kind, card_extras.contains(l))
-        })
-        .collect();
-    cols.push(Column::sum("공제 계", "tax", taxable_cards));
-    layout.push((CARD, cols));
+    if form == Form::Current {
+        layout.push((CARD_EXEMPT, exempt_purchase_columns(get(CARD_EXEMPT), profile, "계")));
+        layout.push((CASH_EXEMPT, exempt_purchase_columns(get(CASH_EXEMPT), profile, "계")));
+    } else {
+        let card_extras = ordered_extras(get(CARD), &profile.card_columns);
+        let card_labels: Vec<String> =
+            profile.card_columns.iter().map(|s| s.to_string()).chain(card_extras.iter().cloned()).collect();
+        let taxable_cards: Vec<String> =
+            card_labels.iter().filter(|l| !EXEMPT_CARD_COLUMNS.contains(&l.as_str())).cloned().collect();
+        let mut cols: Vec<Column> = card_labels
+            .iter()
+            .map(|l| {
+                let kind = if EXEMPT_CARD_COLUMNS.contains(&l.as_str()) { "exempt" } else { "tax" };
+                Column::new(l, kind, card_extras.contains(l))
+            })
+            .collect();
+        cols.push(Column::sum("공제 계", "tax", taxable_cards));
+        layout.push((CARD, cols));
+    }
 
     let sales_present = get(SALES);
     let mut accounts: Vec<String> =
@@ -538,11 +600,17 @@ pub fn cell_total<S: AsRef<str>>(cells: &Cells, block: &str, labels: &[S], field
         .normalize()
 }
 
+pub(crate) const DEEMED_BLOCKS: [&str; 3] = [EXEMPT, CARD_EXEMPT, CASH_EXEMPT];
+
+/// 부가가치세법 제46조: 신용카드매출전표 등 발행세액공제의 연간(1기+2기) 한도. 2026-12-31까지의 공제율 13/1000에 딸린 값이다.
+pub const CARD_CREDIT_LIMIT: i64 = 10_000_000;
+
 fn summary(
     cells: &Cells,
     layout: &[(&'static str, Vec<Column>)],
     settings: &CompanySettings,
     profile: &Profile,
+    form: Form,
 ) -> Vec<SummaryRow> {
     let sum_labels = |block: &str, label: &str| -> Vec<String> {
         layout
@@ -559,13 +627,23 @@ fn summary(
     let invoice_tax = d0(invoice_supply * tenth);
     let fixed_supply = cell_total(cells, PURCHASE, &["고정"], "supply");
     let fixed_tax = cell_total(cells, PURCHASE, &["고정"], "tax");
-    let card_labels = sum_labels(CARD, "공제 계");
-    let card_supply = cell_total(cells, CARD, &card_labels, "supply");
-    let card_tax = cell_total(cells, CARD, &card_labels, "tax");
+    let card_total = |field: &str| -> Decimal {
+        let blocks: &[(&str, &str)] = match form {
+            Form::Current => &[(CARD_TAXABLE, "계"), (CASH_TAXABLE, "계")],
+            Form::Classic => &[(CARD, "공제 계")],
+        };
+        blocks.iter().map(|(b, l)| cell_total(cells, b, &sum_labels(b, l), field)).sum()
+    };
+    let (card_supply, card_tax) = (card_total("supply"), card_total("tax"));
     let nd_supply = cell_total(cells, NONDEDUCTIBLE, &["불공"], "supply");
     let nd_tax = cell_total(cells, NONDEDUCTIBLE, &["불공"], "tax");
     let deemed = profile.has_input(INPUT_DEEMED);
-    let deemed_supply = if deemed { cell_total(cells, EXEMPT, &[profile.exempt_label], "supply") } else { z };
+    // 의제에는 면세 계산서와 함께 카드·현금영수증으로 산 면세 원재료도 넣는다(예전 결과에는 없다). [VAT-D03]
+    let deemed_supply = if deemed {
+        DEEMED_BLOCKS.iter().map(|b| cell_total(cells, b, &[profile.exempt_label], "supply")).sum()
+    } else {
+        z
+    };
     let purchase_supply = invoice_supply + card_supply + deemed_supply - nd_supply;
     let purchase_tax = invoice_tax + card_tax - nd_tax;
 
@@ -586,7 +664,11 @@ fn summary(
     let exempt_total = exempt_invoice + exempt_payment;
     let payable = taxable_tax - purchase_tax;
     let card_deduction = if settings.card_deduction_eligible {
-        z.max(d0(payment_taxable * Decimal::from(13) / Decimal::from(1000)).min(payable))
+        z.max(
+            d0(payment_taxable * Decimal::from(13) / Decimal::from(1000))
+                .min(payable)
+                .min(Decimal::from(CARD_CREDIT_LIMIT)),
+        )
     } else {
         z
     };
@@ -631,6 +713,42 @@ fn summary(
     rows
 }
 
+/// 복수거래를 계정별 줄로 나눈다. 세액은 원장에 계정별로 없어 공급가액 비율로 나누고 끝수는 가장 큰 계정에 둔다.
+/// 매수는 금액이 가장 큰 계정에만 1을 준다(사용자 결정). [VAT-D04]
+fn split_by_account(t: &Transaction) -> Vec<(Transaction, i64)> {
+    if t.splits.is_empty() {
+        return vec![(t.clone(), 1)];
+    }
+    let mut largest = 0;
+    for (i, s) in t.splits.iter().enumerate() {
+        if s.supply.abs() > t.splits[largest].supply.abs() {
+            largest = i;
+        }
+    }
+    let mut parts: Vec<(Transaction, i64)> = t
+        .splits
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let tax =
+                if t.supply_amount.is_zero() { Decimal::ZERO } else { d0(t.tax_amount * s.supply / t.supply_amount) };
+            let part = Transaction {
+                supply_amount: s.supply,
+                tax_amount: tax,
+                total_amount: s.supply + tax,
+                account_code: s.code.clone(),
+                account_name: s.name.clone(),
+                ..t.clone()
+            };
+            (part, i64::from(i == largest))
+        })
+        .collect();
+    let rest = t.tax_amount - parts.iter().map(|(p, _)| p.tax_amount).sum::<Decimal>();
+    parts[largest].0.tax_amount += rest;
+    parts[largest].0.total_amount += rest;
+    parts
+}
+
 fn decimal_sum<'a>(rows: impl Iterator<Item = &'a Row>, field: &str) -> Decimal {
     rows.map(|r| match field {
         "supply" => r.t.supply_amount,
@@ -646,6 +764,24 @@ pub fn process_transactions(
     settings: &CompanySettings,
     period: Option<Period>,
 ) -> Result<ProcessingResult, String> {
+    process(transactions, settings, period, Form::Current)
+}
+
+/// 원본 tally와 같은 예전 모양. 원본 비교와 예전 결과 파일 읽기에만 쓴다.
+pub fn process_classic(
+    transactions: &[Transaction],
+    settings: &CompanySettings,
+    period: Option<Period>,
+) -> Result<ProcessingResult, String> {
+    process(transactions, settings, period, Form::Classic)
+}
+
+fn process(
+    transactions: &[Transaction],
+    settings: &CompanySettings,
+    period: Option<Period>,
+    form: Form,
+) -> Result<ProcessingResult, String> {
     let mut seen = BTreeSet::new();
     if transactions.iter().any(|t| !seen.insert(t.row_id.clone())) {
         return Err("입력 상세 거래의 row_id가 중복되었습니다.".into());
@@ -659,34 +795,35 @@ pub fn process_transactions(
 
     let mut rows: Vec<Row> = transactions
         .iter()
-        .map(|t| {
+        .flat_map(split_by_account)
+        .map(|(t, count)| {
             let in_period = period_months.contains(&t.month);
             let (block, column, override_note) =
-                if in_period { place(t, settings, &profile) } else { ("", String::new(), String::new()) };
-            let candidate_reason = if in_period { find_nondeductible_candidate(t, settings) } else { String::new() };
-            Row { t: t.clone(), in_period, block, column, override_note, candidate_reason }
+                if in_period { place(&t, settings, &profile, form) } else { ("", String::new(), String::new()) };
+            let candidate_reason = if in_period { find_nondeductible_candidate(&t, settings) } else { String::new() };
+            Row { t, count, in_period, block, column, override_note, candidate_reason }
         })
         .collect();
 
     let placed: Vec<usize> = (0..rows.len()).filter(|&i| !rows[i].block.is_empty()).collect();
-    let (layout, added) = build_layout(&rows, &placed, &profile);
+    let (layout, added) = build_layout(&rows, &placed, &profile, form);
     let mut cells: Cells = BTreeMap::new();
-    let mut add = |block: &str, column: &str, t: &Transaction| {
+    let mut add = |block: &str, column: &str, t: &Transaction, count: i64| {
         let a = cells.entry((block.to_string(), column.to_string(), t.month.clone())).or_default();
-        a.count += 1;
+        a.count += count;
         a.supply += t.supply_amount;
         a.tax += t.tax_amount;
         a.total += t.total_amount;
     };
     for &i in &placed {
-        add(rows[i].block, &rows[i].column, &rows[i].t);
+        add(rows[i].block, &rows[i].column, &rows[i].t, rows[i].count);
     }
     for &i in &placed {
         if rows[i].block == PURCHASE && rows[i].t.original_type == "불공" {
-            add(NONDEDUCTIBLE, "불공", &rows[i].t);
+            add(NONDEDUCTIBLE, "불공", &rows[i].t, rows[i].count);
         }
     }
-    let summary = summary(&cells, &layout, settings, &profile);
+    let summary = summary(&cells, &layout, settings, &profile, form);
 
     let in_period: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].in_period).collect();
     let unsupported: Vec<usize> = in_period.iter().copied().filter(|&i| rows[i].block.is_empty()).collect();
@@ -714,6 +851,7 @@ pub fn process_transactions(
         .collect();
 
     let int = |n: usize| CheckValue::Int(n as i64);
+    let sheets = |rows: &mut dyn Iterator<Item = &Row>| CheckValue::Int(rows.map(|r| r.count).sum());
     let unsupported_detail = if unsupported.is_empty() {
         "기간 안 모든 유형이 집계 대상입니다.".to_string()
     } else {
@@ -734,7 +872,7 @@ pub fn process_transactions(
         let source = || in_period.iter().map(|&i| &rows[i]).filter(|r| r.t.division == division);
         let kept = || placed.iter().map(|&i| &rows[i]).filter(|r| r.t.division == division);
         checks.extend([
-            validation_row(&format!("{division} 집계 보존 건수"), int(source().count()), int(kept().count()), ""),
+            validation_row(&format!("{division} 집계 보존 건수"), sheets(&mut source()), sheets(&mut kept()), ""),
             validation_row(
                 &format!("{division} 집계 보존 공급가액"),
                 CheckValue::Dec(decimal_sum(source(), "supply")),
@@ -775,7 +913,7 @@ pub fn process_transactions(
             CheckValue::Text(period.map(|p| p.label()).unwrap_or_else(|| "없음".into())),
             &period.map(|p| p.months().join(", ")).unwrap_or_default(),
         ),
-        information_row("기간 안 상세 거래 건수", int(in_period.len()), ""),
+        information_row("기간 안 상세 거래 건수", sheets(&mut in_rows()), ""),
         information_row(
             "기간 밖 제외 건수",
             int(excluded.len()),
@@ -799,6 +937,7 @@ pub fn process_transactions(
     // 행 순서를 바꾸지 않았으므로 rows를 그대로 넘긴다.
     rows.shrink_to_fit();
     Ok(ProcessingResult {
+        form,
         rows,
         settings: settings.clone(),
         profile,

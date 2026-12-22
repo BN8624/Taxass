@@ -20,6 +20,8 @@ fn entry(id: &str, side: &str, typ: &str, code: &str, supply: i64, tax: i64) -> 
         card_company: String::new(),
         card_number: String::new(),
         electronic: String::new(),
+        splits: vec![],
+        split_note: String::new(),
     }
 }
 fn main() {

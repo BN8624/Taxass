@@ -13,7 +13,8 @@ use rust_xlsxwriter::{
 };
 
 use crate::core::{
-    CARD, CheckValue, Column, EXEMPT, NONDEDUCTIBLE, PAYMENT, PURCHASE, ProcessingResult, Row, SALES, block_title,
+    CARD, CARD_CREDIT_LIMIT, CARD_EXEMPT, CARD_TAXABLE, CASH_EXEMPT, CASH_TAXABLE, CheckValue, Column, DEDUCTIBLE,
+    DEEMED_BLOCKS, EXEMPT, Form, NONDEDUCTIBLE, PAYMENT, PURCHASE, ProcessingResult, Row, SALES, block_title,
 };
 use crate::profiles::{EXEMPT_PAYMENT, INPUT_CARD_EXEMPT, INPUT_COMMON, INPUT_DEEMED, ZERO_PAYMENT};
 
@@ -26,10 +27,10 @@ const SECTION_FILL: u32 = 0xDDEBF7;
 const FONT: &str = "맑은 고딕";
 const TABLE_MONEY_FORMAT: &str = "#,##0;[Red]-#,##0";
 const TABLE_DATE_FORMAT: &str = "yyyy-mm-dd";
-const TABLE_WRAP_FIELDS: [&str; 3] = ["item", "candidate_reason", "detail"];
+const TABLE_WRAP_FIELDS: [&str; 4] = ["item", "candidate_reason", "detail", "split_note"];
 const TABLE_MONEY_FIELDS: [&str; 6] =
     ["supply_amount", "tax_amount", "total_amount", "expected", "actual", "difference"];
-const TABLE_WIDE_FIELDS: [&str; 4] = ["vendor", "item", "candidate_reason", "detail"];
+const TABLE_WIDE_FIELDS: [&str; 5] = ["vendor", "item", "candidate_reason", "detail", "split_note"];
 const TABLE_ALERT_FILL: u32 = 0xF4CCCC;
 
 fn fields(kind: &str) -> &'static [&'static str] {
@@ -190,6 +191,24 @@ fn month_label(month: &str) -> String {
     format!("{}월", month[5..].parse::<u32>().unwrap_or(0))
 }
 
+/// 집계표에 보이는 열 제목. 계산과 거래상세는 열 이름(`Column::label`)을 그대로 쓴다. [VAT-D03]
+fn heading<'a>(form: Form, block: &str, label: &'a str) -> &'a str {
+    if form == Form::Classic {
+        return label;
+    }
+    match (block, label) {
+        (PURCHASE, "계") => "매입 과세 계",
+        (CARD_TAXABLE, "계") => "매입 카과 계",
+        (CASH_TAXABLE, "계") => "현과 계",
+        (EXEMPT, "면세 계") => "매입 면세 계",
+        (CARD_EXEMPT, "계") => "매입 카면 계",
+        (CASH_EXEMPT, "계") => "현면 계",
+        (SALES, "계") => "매출 과세 계",
+        (SALES, "면세") => "매출 면세 계",
+        _ => label,
+    }
+}
+
 /// (열, 값 종류) → 계 셀 주소
 type Refs = HashMap<(String, String), String>;
 
@@ -201,6 +220,7 @@ fn render_block(
     left: usize,
     title: Option<&str>,
     columns: &[Column],
+    heading_of: &dyn Fn(&str) -> String,
     value_of: &dyn Fn(&str, &str, &str) -> V,
     months: &[String],
 ) -> Result<(Refs, usize), XlsxError> {
@@ -219,12 +239,12 @@ fn render_block(
         let start = positions[spec.label.as_str()];
         let width = fields(spec.kind).len();
         if width > 1 {
-            out.merge(top, start, start + width - 1, &spec.label, header)?;
+            out.merge(top, start, start + width - 1, &heading_of(&spec.label), header)?;
             // 원본은 머리글 칸을 모두 쓴 뒤 병합한다(인쇄 범위 계산에 들어간다).
             out.last_row = out.last_row.max(top);
             out.last_column = out.last_column.max(start + width - 1);
         } else {
-            out.text(top, start, &spec.label, true, Some(HEADER_FILL))?;
+            out.text(top, start, &heading_of(&spec.label), true, Some(HEADER_FILL))?;
         }
     }
     let (first, last) = (top + 1, top + months.len());
@@ -286,8 +306,13 @@ fn cell_lookup<'a>(
     }
 }
 
-/// 요약 블록의 행: (키, 표시, 종류)
-pub(crate) fn summary_rows(result: &ProcessingResult) -> Vec<(&'static str, String, &'static str)> {
+const DEDUCTIBLE_HEADING: &str = "그 밖의 공제매입 계(카과+현과)";
+
+pub(crate) const PRIOR_CARD_CREDIT: &str = "올해 이미 받은 카드공제";
+
+/// 요약 블록의 행: (키, 표시, 종류). `limited`가 거짓이면 카드공제 연 한도가 없던 예전 결과의 틀이다.
+/// 한도 행은 맨 아래에 붙인다: 위 행 번호가 그대로라 예전 결과 읽기와 원본 셀 비교가 이어진다.
+pub(crate) fn summary_rows(result: &ProcessingResult, limited: bool) -> Vec<(&'static str, String, &'static str)> {
     let p = &result.profile;
     let mut rows: Vec<(&'static str, String, &'static str)> = vec![("section", "매입".into(), "")];
     rows.extend([
@@ -352,6 +377,12 @@ pub(crate) fn summary_rows(result: &ProcessingResult) -> Vec<(&'static str, Stri
             ("taxi_welfare", "운수종사자 복지(4%)".into(), "formula"),
         ]);
     }
+    if limited && result.settings.card_deduction_eligible {
+        rows.extend([
+            ("section", "카드공제 연 1,000만원 한도".into(), ""),
+            ("prior_card_credit", PRIOR_CARD_CREDIT.into(), "input_tax"),
+        ]);
+    }
     rows
 }
 
@@ -368,13 +399,14 @@ fn render_summary(
     left: usize,
     result: &ProcessingResult,
     refs: &HashMap<&str, Refs>,
+    limited: bool,
 ) -> Result<(), XlsxError> {
     let (label_column, supply_column, tax_column) = (left, left + 1, left + 2);
     let (sl, tl) = (letter(supply_column), letter(tax_column));
     out.text(top, label_column, "요약", true, Some(HEADER_FILL))?;
     out.text(top, supply_column, "공급가액", true, Some(HEADER_FILL))?;
     out.text(top, tax_column, "세액", true, Some(HEADER_FILL))?;
-    let specs = summary_rows(result);
+    let specs = summary_rows(result, limited);
     let mut row_of: HashMap<&str, usize> = HashMap::new();
     for (offset, (key, _, _)) in specs.iter().enumerate() {
         if *key != "section" {
@@ -409,8 +441,21 @@ fn render_summary(
             "invoice" => {
                 (f(format!("={}", r(PURCHASE, "계", "supply"))), f(format!("=ROUNDDOWN({}*0.1,0)", s("invoice"))))
             }
-            "card" => (f(format!("={}", r(CARD, "공제 계", "supply"))), f(format!("={}", r(CARD, "공제 계", "tax")))),
-            "deemed" => (f(format!("={}", r(EXEMPT, result.profile.exempt_label, "supply"))), None),
+            "card" => {
+                let (block, label) = match result.form {
+                    Form::Current => (DEDUCTIBLE, DEDUCTIBLE_HEADING),
+                    Form::Classic => (CARD, "공제 계"),
+                };
+                (f(format!("={}", r(block, label, "supply"))), f(format!("={}", r(block, label, "tax"))))
+            }
+            "deemed" => {
+                let parts: Vec<String> = DEEMED_BLOCKS
+                    .iter()
+                    .filter(|b| refs.contains_key(**b))
+                    .map(|b| r(b, result.profile.exempt_label, "supply"))
+                    .collect();
+                (f(format!("={}", parts.join("+"))), None)
+            }
             "nondeductible" => (
                 f(format!("={}", r(NONDEDUCTIBLE, "불공", "supply"))),
                 f(format!("={}", r(NONDEDUCTIBLE, "불공", "tax"))),
@@ -463,7 +508,13 @@ fn render_summary(
             "payable" => (None, f(format!("={}-{}", t("taxable"), t("purchase")))),
             "card_deduction" => (
                 None,
-                if result.settings.card_deduction_eligible {
+                if row_of.contains_key("prior_card_credit") {
+                    f(format!(
+                        "=MAX(0,MIN(MIN(ROUNDDOWN({card_base}*13/1000,0),{}),{CARD_CREDIT_LIMIT}-{}))",
+                        t("payable"),
+                        t("prior_card_credit")
+                    ))
+                } else if result.settings.card_deduction_eligible {
                     f(format!("=MAX(0,MIN(ROUNDDOWN({card_base}*13/1000,0),{}))", t("payable")))
                 } else {
                     Some(V::Num(0.0))
@@ -512,7 +563,7 @@ fn render_summary(
     Ok(())
 }
 
-fn summary_sheet(ws: &mut Worksheet, result: &ProcessingResult) -> Result<(), XlsxError> {
+fn summary_sheet(ws: &mut Worksheet, result: &ProcessingResult, limited: bool) -> Result<(), XlsxError> {
     ws.set_name("집계표")?;
     let months = result.period.map(|p| p.months()).unwrap_or_default();
     let mut out = Out::new(ws);
@@ -532,23 +583,59 @@ fn summary_sheet(ws: &mut Worksheet, result: &ProcessingResult) -> Result<(), Xl
     let mut refs: HashMap<&str, Refs> = HashMap::new();
     let mut row = 3;
     let mut right_edge = 13;
-    for block in [PURCHASE, EXEMPT, CARD, SALES, PAYMENT] {
+    let blocks: &[&str] = match result.form {
+        Form::Current => &[PURCHASE, CARD_TAXABLE, CASH_TAXABLE, EXEMPT, CARD_EXEMPT, CASH_EXEMPT, SALES, PAYMENT],
+        Form::Classic => &[PURCHASE, EXEMPT, CARD, SALES, PAYMENT],
+    };
+    let mut taxable_right = 0;
+    for &block in blocks {
         let Some(columns) = result.layout_of(block) else { continue };
         let lookup = cell_lookup(&result.cells, block);
-        let (r, mut right) = render_block(&mut out, row, 2, Some(block_title(block)), columns, &lookup, &months)?;
+        let heading_of = |label: &str| heading(result.form, block, label).to_string();
+        let (r, mut right) =
+            render_block(&mut out, row, 2, Some(block_title(block)), columns, &heading_of, &lookup, &months)?;
         refs.insert(block, r);
+        if [PURCHASE, CARD_TAXABLE, CASH_TAXABLE].contains(&block) {
+            taxable_right = taxable_right.max(right);
+        }
         if block == EXEMPT {
+            // 새 모양은 불공과 공제매입 계(여섯 칸)를 과세 매입 표의 오른쪽 끝에 맞춘다.
+            let left = match result.form {
+                Form::Current => (right + 2).max((taxable_right + 1).saturating_sub(6)),
+                Form::Classic => right + 2,
+            };
             let nd_lookup = cell_lookup(&result.cells, NONDEDUCTIBLE);
             let nd_cols = result.layout_of(NONDEDUCTIBLE).expect("불공 블록");
-            let (r, right2) = render_block(&mut out, row, right + 2, None, nd_cols, &nd_lookup, &months)?;
+            let same = |label: &str| label.to_string();
+            let (r, right2) = render_block(&mut out, row, left, None, nd_cols, &same, &nd_lookup, &months)?;
             refs.insert(NONDEDUCTIBLE, r);
             right = right2;
+            if result.form == Form::Current {
+                // 월 줄은 카과·현과 계의 같은 달 칸을 더한다. 계 칸 주소(refs)에서 달 수만큼 올라간 줄이다.
+                let monthly = |_: &str, month: &str, field: &str| -> V {
+                    let up = months.len() - months.iter().position(|m| m == month).expect("기간의 달");
+                    let parts: Vec<String> = [CARD_TAXABLE, CASH_TAXABLE]
+                        .iter()
+                        .map(|b| {
+                            let total = &refs[b][&("계".to_string(), field.to_string())];
+                            let digits = total.find(|c: char| c.is_ascii_digit()).expect("셀 주소");
+                            let line: usize = total[digits..].parse().expect("셀 행");
+                            format!("{}{}", &total[..digits], line - up)
+                        })
+                        .collect();
+                    V::Formula(format!("={}", parts.join("+")))
+                };
+                let column = [Column { label: DEDUCTIBLE_HEADING.into(), kind: "tax", sum_of: vec![], extra: false }];
+                let (r, right3) = render_block(&mut out, row, right + 1, None, &column, &same, &monthly, &months)?;
+                refs.insert(DEDUCTIBLE, r);
+                right = right3;
+            }
         }
         right_edge = right_edge.max(right);
         row += months.len() + 3;
     }
     let summary_left = right_edge + 2;
-    render_summary(&mut out, 3, summary_left, result, &refs)?;
+    render_summary(&mut out, 3, summary_left, result, &refs, limited)?;
     out.set_widths(Some(summary_left))?;
     let (last_row, last_column) = (out.last_row, out.last_column);
     ws.set_screen_gridlines(false);
@@ -579,7 +666,7 @@ fn electronic_sheet(ws: &mut Worksheet, result: &ProcessingResult) -> Result<(),
             let a = cells
                 .entry((r.block.to_string(), format!("{} {}", r.column, r.t.electronic), r.t.month.clone()))
                 .or_default();
-            a.count += 1;
+            a.count += r.count;
             a.supply += r.t.supply_amount;
             a.tax += r.t.tax_amount;
             a.total += r.t.total_amount;
@@ -605,7 +692,7 @@ fn electronic_sheet(ws: &mut Worksheet, result: &ProcessingResult) -> Result<(),
             }
         }
         let lookup = cell_lookup(&cells, block);
-        render_block(&mut out, row, 2, Some(title), &columns, &lookup, &months)?;
+        render_block(&mut out, row, 2, Some(title), &columns, &|label| label.to_string(), &lookup, &months)?;
         row += months.len() + 3;
     }
     out.set_widths(None)?;
@@ -642,6 +729,7 @@ fn row_value(r: &Row, field: &str) -> V {
         "block_title" => text(block_title(r.block)),
         "column" => text(&r.column),
         "candidate_reason" => text(&r.candidate_reason),
+        "split_note" => text(&t.split_note),
         _ => V::Blank,
     }
 }
@@ -715,7 +803,8 @@ fn table_sheet(
     Ok(())
 }
 
-pub const DETAIL_HEADERS: [(&str, &str); 21] = [
+/// 마지막 열(복수거래 계정)은 새 모양에만 있다.
+const DETAIL_HEADERS: [(&str, &str); 22] = [
     ("row_id", "원본 행 ID"),
     ("sheet", "원본 시트"),
     ("source_row", "원본 행"),
@@ -737,7 +826,15 @@ pub const DETAIL_HEADERS: [(&str, &str); 21] = [
     ("block_title", "집계 블록"),
     ("column", "집계 열"),
     ("candidate_reason", "불공 후보 근거"),
+    ("split_note", crate::parse::SPLIT_COLUMN),
 ];
+
+pub fn detail_headers(form: Form) -> &'static [(&'static str, &'static str)] {
+    match form {
+        Form::Current => &DETAIL_HEADERS,
+        Form::Classic => &DETAIL_HEADERS[..DETAIL_HEADERS.len() - 1],
+    }
+}
 
 const CANDIDATE_HEADERS: [(&str, &str); 10] = [
     ("row_id", "원본 행 ID"),
@@ -769,8 +866,19 @@ fn row_records(result: &ProcessingResult, indexes: &[usize], headers: &[(&str, &
 }
 
 pub fn workbook(result: &ProcessingResult) -> Result<Workbook, XlsxError> {
+    build_workbook(result, true)
+}
+
+/// 카드공제 연 한도를 넣기 전에 저장한 결과와 같은 파일(예전 파일 읽기 시험용).
+#[cfg(test)]
+pub(crate) fn workbook_without_limit(result: &ProcessingResult) -> Result<Vec<u8>, XlsxError> {
+    build_workbook(result, false)?.save_to_buffer()
+}
+
+fn build_workbook(result: &ProcessingResult, limited: bool) -> Result<Workbook, XlsxError> {
+    let detail = detail_headers(result.form);
     let mut wb = Workbook::new();
-    summary_sheet(wb.add_worksheet(), result)?;
+    summary_sheet(wb.add_worksheet(), result, limited)?;
     electronic_sheet(wb.add_worksheet(), result)?;
     table_sheet(
         wb.add_worksheet(),
@@ -785,16 +893,16 @@ pub fn workbook(result: &ProcessingResult) -> Result<Workbook, XlsxError> {
         wb.add_worksheet(),
         "거래상세",
         "원본 상세 거래 및 집계 위치",
-        &DETAIL_HEADERS,
-        &row_records(result, &all, &DETAIL_HEADERS),
+        detail,
+        &row_records(result, &all, detail),
         None,
     )?;
     table_sheet(
         wb.add_worksheet(),
         "미분류",
         "계정 미분류 거래",
-        &DETAIL_HEADERS,
-        &row_records(result, &result.unclassified, &DETAIL_HEADERS),
+        detail,
+        &row_records(result, &result.unclassified, detail),
         None,
     )?;
     if result.profile.reviews_accounts() {
@@ -806,8 +914,8 @@ pub fn workbook(result: &ProcessingResult) -> Result<Workbook, XlsxError> {
             wb.add_worksheet(),
             "구분요망",
             &title,
-            &DETAIL_HEADERS,
-            &row_records(result, &result.review, &DETAIL_HEADERS),
+            detail,
+            &row_records(result, &result.review, detail),
             None,
         )?;
     }
@@ -858,8 +966,8 @@ pub fn save_workbook_bytes(bytes: &[u8], path: &Path) -> Result<(), String> {
 }
 
 /// Render only the canonical summary schema for checking a saved workbook. No user files are written.
-pub(crate) fn review_template(r: &ProcessingResult) -> Result<Vec<u8>, XlsxError> {
+pub(crate) fn review_template(r: &ProcessingResult, limited: bool) -> Result<Vec<u8>, XlsxError> {
     let mut book = Workbook::new();
-    summary_sheet(book.add_worksheet(), r)?;
+    summary_sheet(book.add_worksheet(), r, limited)?;
     book.save_to_buffer()
 }

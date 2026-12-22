@@ -24,6 +24,8 @@ fn t(n: u32, division: &str, kind: &str, supply: i64, tax: i64, code: &str, name
         card_company: String::new(),
         card_number: String::new(),
         electronic: String::new(),
+        splits: vec![],
+        split_note: String::new(),
     }
 }
 

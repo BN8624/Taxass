@@ -10,7 +10,7 @@ pub mod profiles;
 pub mod review;
 pub mod settings;
 
-pub use core::{Period, ProcessingResult, process_transactions};
+pub use core::{Period, ProcessingResult, process_classic, process_transactions};
 pub use export::{export_workbook, workbook_bytes};
 pub use parse::{Transaction, parse_workbook};
 pub use profiles::INDUSTRIES;
