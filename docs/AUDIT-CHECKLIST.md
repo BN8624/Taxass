@@ -112,7 +112,7 @@
 | 부가세-C9-01 | 처리 뒤 같은 경로 파일 교체 | 저장·기간 변경 막힘 | 같음 | 창 | `same_path_replaced_workbook_cannot_export_or_change_period` |
 | 부가세-C9-02 | 결과 뒤 업체 설정 파일 손상 | 막힘 | 같음 | 창 | `unreadable_settings_do_not_allow_export_of_cached_result` |
 | 부가세-C9-03 | 최종 신고서 대조 창에 엑셀·PDF를 끌어다 놓음(함께, 하나씩, 다른 형식) | 두 파일이 모이면 바로 읽고, 다른 형식은 빨간 안내 | 같음 | 창 | `files_dropped_on_the_open_dialog_are_compared` |
-| 부가세-C10-01 | 위하고 월계와 다르거나 맞춰 보지 못한 매입매출장으로 처리한 뒤 과세기간을 바꾸거나 저장 | 기록의 빨간 줄만 남고 화면 위 빨간 줄은 사라짐. 결과 엑셀에는 아무 표시가 없음 | 결과 엑셀 검산 시트에 남고, 화면 경고도 다시 받을 때까지 남음(C10) | 파일·창 | 시험 없음(2026-12-23 재현) |
+| 부가세-C10-01 | 위하고 월계와 다르거나 맞춰 보지 못한 매입매출장으로 처리한 뒤 과세기간을 바꾸거나 저장하거나 다시 처리 | 화면 경고가 다시 받거나 다른 파일을 고를 때까지 남고, 결과 엑셀 검산 시트 첫 줄에 `확인 필요`로 남음 | 같음 | 파일·창 | `unmatched_totals_stay_on_screen_and_in_the_saved_workbook` |
 | 부가세-신고-01 | 신고서: 다른 업체 | 막힘 | 같음 | 창 | `wrong_company_blocks_even_when_all_amounts_match`, `shipped_worker_accepts_real_files_and_rejects_wrong_company` |
 | 부가세-신고-02 | 신고서: 다른 기간, 예정·확정 체크 없음, 회전 | 막힘 | 같음 | 창 | `wrong_period_unchecked_kind_and_rotation_are_blocked` |
 | 부가세-신고-03 | 신고서: 본지 중복, 글자 없음 | 막힘 | 같음 | 창 | `duplicate_body_and_missing_text_are_blocked` |
@@ -240,8 +240,8 @@
 | 앱-진단-02 | 브라우저 여럿 중 하나만 준비됨 | 문제없음. 모두 안 되면 가장 가까운 것을 설명 | 같음 | 창 | `one_ready_browser_is_enough_and_otherwise_the_closest_one_is_explained` |
 | 앱-진단-03 | 카드매출 통로 끊김, 재워 둔 탭, 읽을 수 없는 탭 | 통로와 읽을 수 없는 탭은 문제, 재워 둔 카드 탭은 문제 아님 | 같음 | 창 | `card_needs_its_own_pipe_and_ignores_wehago`, `a_tab_that_cannot_be_read_is_a_problem_and_a_sleeping_card_tab_is_not` |
 | 앱-진단-04 | 진단 결과를 복사해 전달 | 업체명과 Windows 사용자 이름 없음 | 같음 | 창 | ext `연결 진단은 받는 중에도`, `copied_text_names_the_problem_without_the_windows_user` |
-| 앱-알림-01 | 받기·처리·저장 실패, 기록에 문제 줄이 생김 | 창 대신 화면 위 빨간 줄이 다음 동작까지 남고 기록이 저절로 펴짐(`[APP-D04]`). 제로페이만 `다시 시작`이 필요한 오류가 아니면 초록 줄로 나옴 | 제로페이도 빨간 줄 | 창 | `record_opens_itself_only_when_trouble_appears`, `problems_stay_on_screen_until_the_next_action`(건별산출). 시험 없음: 카드매출(2026-12-23 재현), 제로페이(코드로만) |
-| 앱-알림-02 | 결과 엑셀을 저장한 뒤 과세기간(부가세)이나 금액·기간(건별산출)을 바꿈 | 앞 결과의 `저장했습니다` 초록 줄이 그대로 남음 | 조건을 바꾸면 사라짐 | 창 | 시험 없음(2026-12-23 재현) |
+| 앱-알림-01 | 받기·처리·저장 실패, 기록에 문제 줄이 생김 | 창 대신 화면 위 빨간 줄이 다음 동작까지 남고 기록이 저절로 펴짐(`[APP-D04]`) | 같음 | 창 | `record_opens_itself_only_when_trouble_appears`, `problems_stay_on_screen_until_the_next_action`(건별산출), `a_problem_from_the_worker_is_red_and_guidance_is_not`(제로페이 화면). 시험 없음: 카드매출(2026-12-23 재현), 제로페이 작업 쪽이 붙이는 문제 표시(2026-12-23 배포용 빌드로 확인) |
+| 앱-알림-02 | 결과 엑셀을 저장한 뒤 과세기간(부가세)이나 업체·금액·기간·품명 등(건별산출)을 바꿈 | 앞 결과의 저장 완료 줄이 사라짐 | 같음 | 창 | `unmatched_totals_stay_on_screen_and_in_the_saved_workbook`(부가세), `the_saved_line_goes_away_when_the_inputs_change`(건별산출) |
 
 ## 직접 써 볼 것
 
@@ -249,7 +249,7 @@
 
 | 할 일 | 맞는 결과 | 관련 행 | 확인 |
 |---|---|---|---|
-| 이전 버전이 있는 PC에서 `업데이트` | 새 버전으로 다시 켜지고 설정이 그대로 | 앱-업데이트-03 | 2026-12-23 v0.1.6 → v0.1.7 (업체 설정과 급여 장부가 그대로임. 켜지지 않을 때 되돌리기는 안 해 봄) |
+| 이전 버전이 있는 PC에서 `업데이트` | 새 버전으로 다시 켜지고 설정이 그대로 | 앱-업데이트-03 | 2026-12-23 v0.1.7 → v0.1.8 (업체 설정과 급여 장부가 그대로임. 켜지지 않을 때 되돌리기는 안 해 봄) |
 | 자료를 받는 중 업데이트 띠 보기 | 버튼이 꺼져 있음 | 앱-업데이트-04 | 기록 없음 |
 | Taxass를 켜 둔 채 또 실행 | 두 번째는 끝나고 창은 하나 | 앱-실행-01 | 2026-12-23 v0.1.3 |
 | 위하고에서 부가세와 거래처 원장 받기 | 받아지고 다운로드 폴더에 새 파일이 없음 | 확장-10 | 2026-12-23 `728cab7` 빌드(확장 0.11.19, 인사·회계 메인화면을 함께 열고 급여까지) |
@@ -260,5 +260,4 @@
 
 ## 고칠 것 (현재 ≠ 목표)
 
-- 부가세-C10-01, 앱-알림-01(제로페이), 앱-알림-02
 - 목표 미정: 부가세-C6-04, 원장-C5-03, 카드-C7-03, 제로-C10-02
