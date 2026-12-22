@@ -96,6 +96,8 @@ pub struct CpcTab {
     /// 업체 설정 파일을 읽지 못한 오류(읽으면 지운다)
     companies_error: Option<String>,
     notice: Option<Notice>,
+    /// 마지막으로 저장한 결과의 업체·조건. 화면 값이 이와 달라지면 저장 완료 줄을 지운다.
+    saved: Option<(String, Request)>,
 }
 
 impl Default for CpcTab {
@@ -133,6 +135,7 @@ impl CpcTab {
             preset_note: String::new(),
             companies_error: None,
             notice: None,
+            saved: None,
         }
     }
 }
@@ -297,6 +300,10 @@ impl CpcTab {
         }
     }
 
+    fn inputs(&self) -> Option<(String, Request)> {
+        Some((self.company.clone(), self.request(self.file.as_deref()?)))
+    }
+
     fn start(&mut self, ctx: &egui::Context) {
         let Some(source) = self.file.clone() else {
             self.notice = Notice::bad("원본 엑셀 파일을 선택해 주세요.");
@@ -308,6 +315,7 @@ impl CpcTab {
             return;
         }
         self.notice = None;
+        self.saved = None;
         self.logs.clear();
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
@@ -382,6 +390,7 @@ impl CpcTab {
             Ok(true) => {
                 self.log("🎉 작업 성공!");
                 self.remember_preset();
+                self.saved = self.inputs();
                 self.notice = Notice::ok(format!(
                     "결과 엑셀을 저장했습니다.  합계 {}원 · {}건",
                     cpc::js::group(out.sum),
@@ -422,6 +431,9 @@ impl CpcTab {
         }
         let hovering = !busy && ctx.input(|i| !i.raw.hovered_files.is_empty());
 
+        if self.notice.as_ref().is_some_and(|n| n.good) && self.inputs() != self.saved {
+            self.notice = None;
+        }
         // 실행 단추가 아래쪽에 있어, 알림은 스크롤되지 않는 자리에 둔다.
         if let Some(notice) = &self.notice {
             notice.ui(ui);
@@ -624,7 +636,7 @@ impl CpcTab {
         ui.add_space(4.0);
         // 저장 창을 띄우기 전에 기간별 결과를 볼 수 있게, 저장을 마칠 때까지는 펴 둔다.
         let trouble = self.logs.iter().any(|l| TROUBLE.iter().any(|m| l.text.contains(m)));
-        let open = trouble || self.is_busy() || !self.notice.as_ref().is_some_and(|n| n.good);
+        let open = trouble || self.is_busy() || self.saved.is_none();
         section(ui, |ui| {
             widgets::record(ui, "cpc-log", self.logs.len(), open, |ui| {
                 if ui.small_button("기록 저장").clicked() {
@@ -715,6 +727,37 @@ mod tests {
         assert!(tab.notice.is_none());
         tab.start(&ctx);
         assert!(tab.job.is_none() && tab.notice.as_ref().is_some_and(|n| n.text.contains("금액")));
+    }
+
+    #[test]
+    fn the_saved_line_goes_away_when_the_inputs_change() {
+        type Change = fn(&mut CpcTab);
+        let changes: [(&str, Change); 5] = [
+            ("그대로", |_| {}),
+            ("금액", |t| t.term1.whole = "20000".into()),
+            ("월별", |t| t.tab = Tab::Month),
+            ("업체", |t| t.company = "가상 B".into()),
+            ("품명", |t| t.item = "다른 품명".into()),
+        ];
+        for (name, change) in changes {
+            let ctx = egui::Context::default();
+            style::install(&ctx);
+            let mut tab = CpcTab::blank();
+            tab.file = Some("a.xlsx".into());
+            tab.term1.mode = TermMode::Whole;
+            tab.term1.whole = "10000".into();
+            tab.saved = tab.inputs();
+            tab.notice = Notice::ok("결과 엑셀을 저장했습니다.");
+            let draw = |tab: &mut CpcTab| {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| tab.ui(ui));
+                out.textures_delta.clear();
+            };
+            draw(&mut tab);
+            assert!(tab.notice.is_some());
+            change(&mut tab);
+            draw(&mut tab);
+            assert_eq!(tab.notice.is_some(), name == "그대로", "{name}");
+        }
     }
 
     #[test]

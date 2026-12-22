@@ -57,7 +57,7 @@ pub fn month_periods(amounts: &[i64; 12]) -> Vec<Period> {
         .collect()
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Request {
     /// 원본 파일 이름(확장자 포함). 난수 시드와 결과 파일 이름에 쓴다.
     pub file_name: String,
