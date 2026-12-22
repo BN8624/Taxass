@@ -92,7 +92,7 @@ async function browser(manual = false, start = scoped) {
       menu = goMain = async () => {};
       makePanel = () => ({ status() {}, log() {}, done() {} });
     };
-    window.vat = { ledger: (rows, env) => ledgerGrid(rows, env), quiet: () => { makePanel = () => ({ log() {}, status() {}, done() {} }); } };
+    window.vat = { ledger: (rows, env) => ledgerGrid(rows, env), totals: (rows) => ledgerTotals(rows), splits: (rows, ledger) => compoundSplits(rows, ledger), quiet: () => { makePanel = () => ({ log() {}, status() {}, done() {} }); } };
     window.direct = {
       monthly: (ctx) => monthly(ctx),
       xlsx: (head, rows) => xlsx(payrollGrid(head, rows)),
@@ -870,6 +870,8 @@ const LEDGER_ROWS = [
   { ty_mth: 2, da_date: "20260110", no_acct: 50002, nm_trade: "가상주유소", no_bisocial: "9001011234567", nm_good: "주유", mn_mnam: 50000, mn_vat: 5000, mn_sum: 55000, cd_elckind: null, nm_mth2: "57.카과", ty_bungae: 4, cd_acctit: "82200", nm_acctit: "차량유지비", cd_dept: "001001", nm_dept: "관리부", cd_ctrade: "0000099600", nm_ctrade: "가상카드", id_sa: "123456789", ty_col: null },
   { ty_mth: 2, da_date: "20260150", nm_trade: "[ 월 계 ]", nm_good: "2건", mn_mnam: 50000, mn_vat: 5000, mn_sum: 55000, ty_col: 1 },
   { ty_mth: 2, da_date: "20260111", no_acct: 50003, nm_trade: "가상식당", no_bisocial: "          ", nm_good: "식대", mn_mnam: 0, mn_vat: 0, mn_sum: 0, cd_elckind: "2", jeonjasend15_yn: "1", nm_mth2: "51.과세", ty_bungae: 1, cd_acctit: "81100", nm_acctit: "복리후생비", ty_col: null },
+  { ty_mth: 1, da_date: "20260150", nm_trade: "[ 월 계 ]", nm_good: "1건", mn_mnam: 100000, mn_vat: 10000, mn_sum: 110000, ty_col: 1 },
+  { ty_mth: 1, da_date: "20260160", nm_trade: "[ 누 계 ]", nm_good: "9건", mn_mnam: 1, mn_vat: 1, mn_sum: 2, ty_col: 2 },
 ];
 const LEDGER_ENV = [{ choice: "0", cd_env: 1 }, { choice: "4", cd_env: 1003 }, { choice: "6", cd_env: 1006 }, { choice: "1", cd_env: 7 }];
 function vatServer(b, answer = ({ u }) => (u.pathname === "/smarta/sabc0101/environ/common/" ? LEDGER_ENV : u.pathname === "/smarta/sabk0116/tab_search/" ? { result: LEDGER_ROWS, jijum: [], cd_nm_list: {} } : 404)) {
@@ -960,6 +962,105 @@ test("부가세 매입매출장 엑셀은 위하고 엑셀변환과 같은 열·
   assert.equal(five[1][14], "40100", "세목을 쓰는 회사는 계정코드 다섯 자리");
   const kept = b.env.window.vat.ledger([{ ...LEDGER_ROWS[1], cd_ctrade: "0000099600" }], [{ choice: "자동", cd_env: 1006 }]);
   assert.equal(kept[1][24], "099600", "자릿수 설정이 숫자가 아니면 위하고 기본 여섯 자리");
+});
+
+test("부가세: 받은 거래의 건수·금액을 위하고 월계와 구분·월별로 맞춰 본다", async () => {
+  const b = await vatBrowser();
+  const totals = (rows) => b.env.window.vat.totals(rows);
+  const change = (i, patch) => LEDGER_ROWS.map((r, n) => (n === i ? { ...r, ...patch } : r));
+  const same = totals(LEDGER_ROWS);
+  assert.equal(same.ok, true, same.text);
+  assert.match(same.text, /모두 같습니다/);
+  const lost = totals(LEDGER_ROWS.filter((_, n) => n !== 3));
+  assert.equal(lost.ok, false, "금액이 0인 거래가 빠져도 건수로 안다");
+  assert.match(lost.text, /2026-01 매입/);
+  assert.doesNotMatch(lost.text, /매출/);
+  const sale = totals(change(0, { mn_mnam: 90000, mn_sum: 100000 }));
+  assert.equal(sale.ok, false);
+  assert.match(sale.text, /2026-01 매출/);
+  const month = totals([...LEDGER_ROWS, { ...LEDGER_ROWS[2], da_date: "20260250" }]);
+  assert.match(month.text, /2026-02 매입/, "거래가 통째로 빠진 달");
+  for (const rows of [LEDGER_ROWS.filter((r) => r.ty_col == null), change(2, { nm_good: "" }), change(2, { mn_vat: null }),
+    change(2, { ty_mth: null }), [...LEDGER_ROWS, LEDGER_ROWS[2]], change(0, { ty_mth: 3 })]) {
+    const r = totals(rows);
+    assert.equal(r.ok, false);
+    assert.match(r.text, /대조하지 못했습니다/);
+  }
+  assert.equal(totals([]).ok, true);
+});
+
+test("부가세: 월계와 다르면 파일은 넘기되 빨간 기록으로 알린다", async () => {
+  for (const [rows, bad, text] of [[LEDGER_ROWS, false, /모두 같습니다/], [LEDGER_ROWS.filter((_, n) => n !== 3), true, /2026-01 매입/]]) {
+    const b = await vatBrowser();
+    vatServer(b, ({ u }) => (u.pathname.includes("/environ/") ? LEDGER_ENV : { result: rows }));
+    await b.send({ type: "probeVat", id: 1 });
+    assert.equal((await b.send(VAT_RUN)).type, "started");
+    const done = await settled(b);
+    assert.equal(done.files.length, 1);
+    assert.deepEqual(Array.from(done.todo), []);
+    const line = b.sent.find((m) => m.type === "log" && /월계/.test(m.text));
+    assert.ok(line, "월계 대조 결과가 앱 기록에 없다");
+    assert.equal(!!line.bad, bad);
+    assert.match(line.text, text);
+  }
+});
+
+const COMPOUND = { ty_mth: 2, da_date: "20260112", no_acct: 50004, cd_trade: "00102", nm_trade: "가상자재", nm_good: "자재", mn_mnam: 1000, mn_vat: 100, mn_sum: 1100, nm_mth2: "51.과세", ty_bungae: 3, cd_acctit: "", nm_acctit: "복수거래분개", ty_col: null };
+const entry = (cd_acctit, nm_acctit, debit, more = {}) => ({ cd_acctit, nm_acctit, da_date: "20260112", no_acct: "50004", cd_trade: "000102", nm_trade: "가상자재", nm_remark: "자재", mn_bungae1: debit, mn_bungae2: 0, no_exter2: 88, ...more });
+const MATERIAL = entry("15300", "원재료", 800), FREIGHT = entry("82400", "운반비", 200);
+const PAYABLE = entry("25100", "외상매입금", 0, { mn_bungae2: 1100 }), VAT_PAID = entry("13500", "부가세대급금", 100);
+
+test("부가세 복수거래: 같은 번호의 분개에서 합이 공급가액과 정확히 같을 때만 계정별로 나눈다", async () => {
+  const b = await vatBrowser();
+  const run = (rows, journal) => { const r = b.env.window.vat.splits(rows, journal); return [r.solved, ...r.splits.values()]; };
+  const divided = "원재료(153) 800\n운반비(824) 200";
+  const byHand = (code, name, debit) => entry(code, name, debit, { no_exter2: 0, nm_remark: "양배추" });
+  assert.deepEqual(run([COMPOUND], [VAT_PAID, MATERIAL, FREIGHT, PAYABLE]), [1, divided], "상대 계정과 부가세는 뺀다");
+  assert.deepEqual(run([COMPOUND], [MATERIAL, FREIGHT, byHand("15600", "원재료(도급)", 497)]), [1, divided], "매입매출장에 없는 손입력 줄은 뺀다");
+  assert.deepEqual(run([COMPOUND], [MATERIAL, byHand("82400", "운반비", 200)]), [1, divided], "손입력 줄까지 더해야 맞으면 더한다");
+  assert.deepEqual(run([COMPOUND], [MATERIAL, byHand("82400", "운반비", 200), byHand("51100", "복리후생비", 497)]), [1, divided], "맞는 묶음이 하나뿐이면 쓴다");
+  assert.equal(run([COMPOUND], [MATERIAL, byHand("82400", "운반비", 200), byHand("51100", "복리후생비", 200)])[0], 0, "맞는 묶음이 둘이면 고르지 않는다");
+  assert.deepEqual(run([COMPOUND], [{ ...MATERIAL, nm_remark: "의제매입세액 원재료차감(부가)", mn_bungae1: 1000 }]), [1, "원재료(153) 1000"], "적요가 달라도 번호로 찾는다");
+  const back = { ...COMPOUND, mn_mnam: -1000, mn_vat: -100, mn_sum: -1100 };
+  assert.deepEqual(run([back], [entry("15300", "원재료", 0, { mn_bungae2: 800 }), entry("82400", "운반비", -200), entry("10800", "외상매출금", 1100)]), [1, "원재료(153) -800\n운반비(824) -200"]);
+  assert.match(run([COMPOUND], [MATERIAL])[1], /^확인 필요: .*후보 원재료\(153\) 800$/);
+  const twin = { no_acct: "50005" };
+  assert.deepEqual(run([COMPOUND, { ...COMPOUND, no_acct: 50005 }], [MATERIAL, FREIGHT, { ...MATERIAL, ...twin }, { ...FREIGHT, ...twin }]), [2, divided, divided], "똑같은 전표 둘도 번호로 가른다");
+  for (const other of [{ da_date: "20260113" }, twin]) {
+    assert.deepEqual(run([COMPOUND], [MATERIAL, FREIGHT].map((l) => ({ ...l, ...other }))), [0, "확인 필요: 분개장에서 전표를 찾지 못했습니다."]);
+  }
+});
+
+test("부가세 복수거래: 있는 날짜만 분개장을 한 번씩 받고, 막혀도 매입매출장은 넘긴다", async () => {
+  const later = { ...COMPOUND, da_date: "20260113", no_acct: 50001 };
+  for (const [compound, answer, dates, text, bad] of [
+    [[], 403, [], null, false],
+    [[COMPOUND], { data: [MATERIAL, FREIGHT, PAYABLE], tot: 1 }, ["20260112"], /원재료\(153\) 800\s+운반비\(824\) 200/, false],
+    [[COMPOUND, { ...COMPOUND, no_acct: 50009 }, later], { data: [MATERIAL, FREIGHT], tot: 1 }, ["20260112", "20260113"], /확인 필요: 분개장에서 전표를 찾지 못했습니다/, true],
+    [[COMPOUND], 403, ["20260112"], /확인 필요: 분개장을 받지 못했습니다/, true],
+    [[COMPOUND], {}, ["20260112"], /확인 필요: 분개장을 받지 못했습니다/, true],
+  ]) {
+    const b = await vatBrowser();
+    const s = vatServer(b, ({ u }) => ({
+      "/smarta/sabc0101/environ/common/": LEDGER_ENV,
+      "/smarta/sabk0116/tab_search/": { result: [...LEDGER_ROWS, ...compound] },
+      "/smarta/sabk0113/": answer,
+    })[u.pathname] ?? 404);
+    await b.send({ type: "probeVat", id: 1 });
+    assert.equal((await b.send(VAT_RUN)).type, "started");
+    const done = await settled(b);
+    assert.equal(done.files.length, 1);
+    assert.deepEqual(Array.from(done.todo), []);
+    const asked = s.calls.filter((c) => c.u.pathname === "/smarta/sabk0113/").map((c) => [c.form.get("start_date"), c.form.get("end_date")]);
+    assert.deepEqual(asked, dates.map((d) => [d, d]));
+    const line = b.sent.find((m) => m.type === "log" && /복수거래/.test(m.text));
+    assert.equal(!!line, compound.length > 0);
+    if (!line) continue;
+    const file = Buffer.from(await s.bytes["가상상사-매입매출장-2026.xlsx"].arrayBuffer());
+    assert.match(sheetXml(file), text);
+    assert.equal(!!line.bad, bad);
+    if (!bad) assert.ok(file.equals(readFileSync(join(__dirname, "direct", "가상상사-매입매출장-복수거래.xlsx"))));
+  }
 });
 
 test("부가세 받기는 부가세 확인 뒤에만, 급여 받기는 급여 확인 뒤에만 시작한다", async () => {

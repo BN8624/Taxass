@@ -870,13 +870,14 @@
   }
 
   // 회계 매입매출장(SABK0116) '전체' 탭을 우클릭 엑셀변환한 파일과 같은 열.
-  // 월계·분기·반기 누계·합계 줄(ty_col이 있는 줄)은 부가세 집계가 어차피 건너뛰므로 쓰지 않는다.
+  // 월계·분기·반기 누계·합계 줄(ty_col이 있는 줄)은 부가세 집계가 어차피 건너뛰므로 쓰지 않고, 월계만 ledgerTotals가 대조에 쓴다.
   // 코드 열은 화면처럼 회사 환경설정 자릿수로 줄인다: 계정과목은 세목 사용(1번)이 0이면 앞 3자리·1이면 앞 5자리,
   // 부서(1003)·프로젝트(1004)·현장(1005)·거래처(1006)는 뒤 n자리. 설정값이 숫자가 아니면 위하고 기본 자릿수를 쓴다.
   const LEDGER_HEAD = ["구분", "전표일자", "번호", "거래처", "사업자(주민)번호", "품명", "공급가액", "부가세", "합계", "신고월", "전자세금", "11일\n이내", "매입/매출\n유형", "분개유형", "Code", "계정과목", "Code", "부서명", "Code", "사원명", "Code", "현장명", "Code", "프로젝트명", "Code", "카드사명", "카드번호"];
   const ELECTRONIC = { 0: " ", 1: "전자입력", 2: "역발행", 3: "전자발행", 4: "발행수정", 5: "전자수취", 6: "수취수정", 9: "전송실패", 11: "국세청성공" };
   const JOURNAL = { 0: "분개없음", 1: "현금", 2: "외상", 3: "혼합", 4: "카드", 5: "외상1", 6: "외상2", 7: "외상3" };
-  function ledgerGrid(rows, env) {
+  // splits(거래 줄 → 글)가 있으면 맨 뒤에 '복수거래 계정' 열을 붙인다. Taxass vat::parse가 읽는다. [VAT-D04]
+  function ledgerGrid(rows, env, splits = new Map()) {
     const choice = (code) => words((Array.isArray(env) ? env : []).find((e) => words(e.cd_env) === code)?.choice);
     const korean = /[ㄱ-ㅎ|ㅏ-ㅣ|가-힝]/;
     const tail = (code, fallback, v) => {
@@ -938,7 +939,48 @@
       words(r.nm_ctrade),
       words(r.id_sa),
     ]);
-    return [LEDGER_HEAD, ...body];
+    if (!splits.size) return [LEDGER_HEAD, ...body];
+    const details = rows.filter((r) => r.ty_col == null);
+    return [[...LEDGER_HEAD, "복수거래 계정"], ...body.map((cells, i) => [...cells, splits.get(details[i]) ?? ""])];
+  }
+
+  // 매입매출장 답의 월계 줄(ty_col 1, nm_trade "[ 월 계 ]", nm_good "N건", da_date 앞 6자리=월)을 받은 거래의 구분·월별
+  // 건수·금액과 맞춰 본다. 누계 줄은 월계와 겹치므로 보지 않는다. 모양을 모르면 맞다고 하지 않는다. [VAT-D02]
+  function ledgerTotals(rows) {
+    const FIELDS = ["mn_mnam", "mn_vat", "mn_sum"];
+    const unknown = (why) => ({ ok: false, text: `위하고 월계와 대조하지 못했습니다(${why}). 위하고 매입매출장의 합계와 직접 비교하세요.` });
+    const keyOf = (r) => {
+      const month = words(r.da_date).slice(0, 6);
+      return ["1", "2"].includes(words(r.ty_mth)) && /^\d{6}$/.test(month) ? words(r.ty_mth) + month : null;
+    };
+    const received = new Map();
+    for (const r of rows.filter((r) => r.ty_col == null)) {
+      const key = keyOf(r);
+      if (!key) return unknown("구분이나 날짜를 읽지 못한 거래가 있습니다");
+      const sum = received.get(key) ?? [0, 0, 0, 0];
+      sum[0]++;
+      FIELDS.forEach((f, i) => (sum[i + 1] += Number(r[f])));
+      received.set(key, sum);
+    }
+    const months = rows.filter((r) => r.ty_col != null && flat(words(r.nm_trade)) === "[월계]");
+    if (!months.length) return received.size ? unknown("월계 줄이 없습니다") : { ok: true, text: "거래와 월계가 모두 없습니다." };
+    const expected = new Map();
+    for (const r of months) {
+      const key = keyOf(r);
+      const count = /^([\d,]+)건$/.exec(flat(words(r.nm_good)));
+      const money = FIELDS.map((f) => (/^-?\d+$/.test(words(r[f]).trim()) ? Number(r[f]) : NaN));
+      if (!key || !count || !money.every(Number.isSafeInteger)) return unknown("월계 줄의 모양이 예전과 다릅니다");
+      if (expected.has(key)) return unknown("같은 달의 월계 줄이 여러 개입니다");
+      expected.set(key, [Number(count[1].replace(/,/g, "")), ...money]);
+    }
+    const none = [0, 0, 0, 0];
+    const bad = [...new Set([...received.keys(), ...expected.keys()])].sort()
+      .filter((k) => (received.get(k) ?? none).some((v, i) => v !== (expected.get(k) ?? none)[i]))
+      .map((k) => `${k.slice(1, 5)}-${k.slice(5)} ${k[0] === "1" ? "매출" : "매입"}`);
+    if (bad.length) {
+      return { ok: false, text: `위하고 월계와 받은 거래의 건수나 금액이 다릅니다: ${bad.join(", ")}. 빠진 거래가 없는지 위하고에서 확인하고 다시 받으세요.` };
+    }
+    return { ok: true, text: `위하고 월계와 받은 거래의 건수·금액이 모두 같습니다(매출·매입 월별 ${expected.size}개).` };
   }
 
   // 글자는 inlineStr, 금액은 숫자 칸으로 쓴 최소 xlsx(압축 없이 저장). 같은 표면 늘 같은 바이트가 나온다.
@@ -1408,6 +1450,73 @@
     return range && { ...range, from: range.year + "0101" };
   }
 
+  // 매입의 비용·자산이 될 수 있는 계정: 재고자산 146~169, 투자·유형·무형자산 176~250, 원가·비용 451 이상.
+  // 외상매입금·미지급금·부가세대급금 같은 상대 계정은 뺀다.
+  const purchaseAccount = (code) => {
+    const n = Number(code.slice(0, 3));
+    return /^\d{5}$/.test(code) && ((n >= 146 && n <= 169) || (n >= 176 && n <= 250) || n >= 451);
+  };
+  const isCompound = (r) =>
+    r.ty_col == null && words(r.ty_mth) === "2" && !words(r.cd_acctit).trim() && flat(words(r.nm_acctit)).startsWith("복수거래");
+
+  // 복수거래 매입의 계정별 금액을 분개장에서 찾는다. 매입매출장의 전표일자·번호가 분개장의 da_date·no_acct와 같다(2026-12-22 실제 확인).
+  // 한 전표에 매입매출장과 상관없는 줄을 손으로 더해 둔 일이 많다. 자동으로 만들어진 줄은 no_exter2가 0이 아니다.
+  // 적요는 "의제매입세액 원재료차감"처럼 바뀌어 짝을 찾는 데 쓸 수 없다. 합이 공급가액과 정확히 같을 때만 쓴다. [VAT-D04]
+  const voucher = (date, no) => `${words(date)}|${Number(no)}`;
+  function compoundSplits(rows, journal) {
+    const label = (l) => `${l.name}(${l.code.endsWith("00") ? l.code.slice(0, 3) : l.code}) ${l.amount}`;
+    const byAccount = (picked) => {
+      const accounts = new Map();
+      for (const l of picked) accounts.set(l.code, { ...l, amount: (accounts.get(l.code)?.amount ?? 0) + l.amount });
+      return [...accounts.values()].filter((l) => l.amount !== 0);
+    };
+    const sum = (picked) => picked.reduce((s, l) => s + l.amount, 0);
+    let lines = [];
+    for (const r of journal) {
+      const code = accountCode(r);
+      if (!purchaseAccount(code)) continue;
+      const amount = ledgerWon(r.mn_bungae1 || 0) - ledgerWon(r.mn_bungae2 || 0);
+      if (amount) lines.push({ code, key: voucher(r.da_date, r.no_acct), name: words(r.nm_acctit).trim(), made: Number(r.no_exter2 || 0) !== 0, amount });
+    }
+    // 합이 맞는 묶음이 계정별로 한 가지뿐일 때만 돌려준다.
+    const onlyPart = (all, supply) => {
+      if (all.length > 12) return [];
+      const hits = new Map();
+      for (let bits = 1; bits < 1 << all.length; bits++) {
+        const picked = all.filter((_, n) => bits & (1 << n));
+        if (sum(picked) === supply) hits.set(byAccount(picked).map(label).join("\n"), picked);
+      }
+      return hits.size === 1 ? [...hits.values()][0] : [];
+    };
+    const splits = new Map();
+    let solved = 0;
+    for (const r of rows.filter(isCompound)) {
+      const all = lines.filter((l) => l.key === voucher(r.da_date, r.no_acct));
+      const supply = Number(r.mn_mnam);
+      const made = all.filter((l) => l.made);
+      const picked = [made, all].find((p) => p.length && sum(p) === supply) ?? onlyPart(all, supply);
+      const parts = byAccount(picked);
+      if (parts.length && parts.every((l) => l.name)) {
+        splits.set(r, parts.map(label).join("\n"));
+        lines = lines.filter((l) => !picked.includes(l));
+        solved++;
+      } else {
+        const near = byAccount(all).map(label);
+        splits.set(r, near.length ? `확인 필요: 분개장 금액이 공급가액과 맞지 않습니다. 후보 ${near.join(", ")}` : "확인 필요: 분개장에서 전표를 찾지 못했습니다.");
+      }
+    }
+    return { splits, solved };
+  }
+
+  async function compoundJournal(keys, compound) {
+    const journal = [];
+    for (const date of [...new Set(compound.map((r) => words(r.da_date)))]) {
+      const r = await wehago(keys, "/smarta/sabk0113/", { start_date: date, end_date: date }, true);
+      journal.push(...list(r?.data, "분개장"));
+    }
+    return journal;
+  }
+
   async function ledgerDirect(ctx) {
     const keys = companyKeys(null);
     ctx.status("회사 환경설정");
@@ -1419,10 +1528,29 @@
       yn_sum_qt: "1", yn_sum_half: "1", yn_sum_total: "1", ty_ye_sa: "0", ty_jeonjasend: "-1", ty_paper: "-1",
       orderby: "1", tab: "0",
     }, true);
-    const grid = ledgerGrid(list(r?.result, "매입매출장"), env);
+    const rows = list(r?.result, "매입매출장");
+    const totals = ledgerTotals(rows);
+    const compound = rows.filter(isCompound);
+    let splits = new Map(), split = null;
+    if (compound.length) {
+      ledgerGrid(rows, env); // 금액이 잘못된 자료면 분개장을 받기 전에 멈춘다.
+      ctx.status("복수거래 계정 찾는 중");
+      try {
+        const result = compoundSplits(rows, await compoundJournal(keys, compound));
+        splits = result.splits;
+        const left = compound.length - result.solved;
+        split = { ok: !left, text: `복수거래 매입 ${compound.length}건 중 ${result.solved}건을 분개장에서 찾아 계정별로 나눴습니다.` +
+          (left ? ` ${left}건은 미분류로 두었습니다. 저장한 엑셀의 미분류 시트를 확인하세요.` : "") };
+      } catch (e) {
+        if (stopped || e.message === CHANGED) throw e;
+        splits = new Map(compound.map((r) => [r, "확인 필요: 분개장을 받지 못했습니다."]));
+        split = { ok: false, text: `복수거래 매입 ${compound.length}건을 분개장에서 찾지 못해 미분류로 두었습니다. (${e.message})` };
+      }
+    }
+    const grid = ledgerGrid(rows, env, splits);
     const name = `${ctx.company}-매입매출장-${ctx.year}.xlsx`;
     await saveFile(`${ctx.folder}/${name}`, xlsx(grid), name, "");
-    return grid.length - 1;
+    return { count: grid.length - 1, totals, split };
   }
 
   async function runVat(ui) {
@@ -1432,18 +1560,21 @@
     running = true;
     stopped = false;
     stopReason = DISCONNECTED;
-    const ctx = { year: range.year, from: range.from, to: range.to, company: safe(m[2]), status: ui.status, log: ui.log };
+    const ctx = { year: range.year, from: range.from, to: range.to, company: safe(m[2]), owner: m[2], status: ui.status, log: ui.log };
     ctx.folder = `Taxass 부가세자료/${ctx.company} ${ctx.year}`;
     try {
       ui.log(`${m[2].trim()} 매입매출장(${yearMonthDay(range.from)} ~ ${yearMonthDay(range.to)})을 위하고 서버에서 받습니다.`);
-      let count;
+      let received;
       try {
-        count = await ledgerDirect(ctx);
+        received = await ledgerDirect(ctx);
       } catch (e) {
         if (stopped) throw new Error(stopReason);
         throw e;
       }
+      const { count, totals, split } = received;
       ui.log(`거래 ${count}건을 받았습니다. 저장 폴더: 다운로드\\${ctx.folder.replace("/", "\\")}`);
+      ui.log(totals.text, !totals.ok);
+      if (split) ui.log(split.text, !split.ok);
       return { todo: [] };
     } finally {
       running = false;
