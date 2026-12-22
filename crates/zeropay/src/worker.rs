@@ -29,7 +29,7 @@ pub enum Event {
     Credentials(Uuid, Login),
     Downloaded(Uuid, Option<PathBuf>, bool),
     Checked(Uuid, PathBuf, Result<[u8; 32]>),
-    Merged(Uuid, Result<PathBuf>),
+    Merged(Uuid, Result<report::Merged>),
     Exit,
 }
 
@@ -260,11 +260,16 @@ impl App {
                     segment.source_digest = None;
                     self.save(state)?;
                 }
-                let path = result?;
+                let merged = result?;
                 let mut state = self.state.clone();
-                state.job.as_mut().unwrap().output = Some(path);
+                state.job.as_mut().unwrap().output = Some(merged.path);
                 self.save(state)?;
-                self.say("결제내역을 엑셀 한 파일로 저장했습니다.");
+                match merged.unknown {
+                    None => self.say("결제내역을 엑셀 한 파일로 저장했습니다."),
+                    Some(rows) => self.warn(format!(
+                        "결제내역을 엑셀 한 파일로 저장했지만, 결제완료나 환불이 아닌 거래 {rows}이 그대로 들어 있습니다.\n엑셀의 ‘조회 범위’ 시트에서 업체와 기간을 찾아 결제금액을 확인하세요."
+                    )),
+                }
                 self.render();
                 Ok(())
             }
