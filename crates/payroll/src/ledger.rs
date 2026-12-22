@@ -266,6 +266,11 @@ fn parse_pay_date(v: &str, date1904: bool) -> Option<NaiveDate> {
 fn parse_year_month(v: &str, date1904: bool) -> Option<(i32, u32)> {
     if let Some(c) = RE_YEAR_MONTH.captures(v) {
         let (y, m): (i32, u32) = (c[1].parse().ok()?, c[2].parse().ok()?);
+        // 다섯 자리 숫자는 `20243` 같은 연월이 아니면 날짜 칸의 일련번호(45352)다.
+        let serial = v.len() == 5 && v.bytes().all(|b| b.is_ascii_digit()) && !(1900..2100).contains(&y);
+        if serial {
+            return parse_pay_date(v, date1904).map(|d| (d.year(), d.month()));
+        }
         return (1..=12).contains(&m).then_some((y, m));
     }
     parse_pay_date(v, date1904).map(|d| (d.year(), d.month()))
@@ -1082,6 +1087,16 @@ mod tests {
         assert_eq!(d("45296.5").as_deref(), Some("2024-01-05"));
         assert_eq!(parse_pay_date("43834", true).map(|d| d.to_string()).as_deref(), Some("2024-01-05"));
         assert_eq!(d("2024-02-30"), None);
+    }
+
+    #[test]
+    fn year_months_from_date_cells() {
+        let ym = |s: &str| parse_year_month(s, false);
+        for text in ["2024-03", "2024.03", "2024/3", "202403", "20243", "45352", "45352.5", "45380", "2024-03-01"] {
+            assert_eq!(ym(text), Some((2024, 3)), "{text}");
+        }
+        assert_eq!(parse_year_month("43890", true), Some((2024, 3)));
+        assert_eq!((ym("202413"), ym("3월분")), (None, None));
     }
 
     #[test]

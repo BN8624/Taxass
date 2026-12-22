@@ -19,6 +19,12 @@ const STEP_LABELS: [(&str, &str); 6] = [
     ("퇴직소득", "retirement"),
 ];
 
+/// 이번 달과 그 뒤 달은 위하고에 자료가 없어도 급여가 없다는 근거가 되지 않는다.
+fn unfinished(year: i32, month: u32, today: chrono::NaiveDate) -> bool {
+    use chrono::Datelike;
+    (year, month) >= (today.year(), today.month())
+}
+
 #[derive(Default)]
 pub(super) struct Queued {
     pub(super) sheets: Vec<Sheet>,
@@ -391,7 +397,7 @@ impl PayrollTab {
     }
 
     // 받은 것은 반영하고 못 받은 것은 retry로 남긴다. 중도퇴사자·퇴직소득은 서로 연결돼 있어 함께 반영하거나 함께 미룬다.
-    fn finish(
+    pub(super) fn finish(
         &mut self,
         paths: &[PathBuf],
         todo: &[String],
@@ -444,6 +450,8 @@ impl PayrollTab {
             }
         }
         let missing: Vec<u32> = want.iter().copied().filter(|m| !pay.contains(m)).collect();
+        let (year, now) = (b.ledger().year, today());
+        let (waiting, empty): (Vec<u32>, Vec<u32>) = empty.iter().partition(|m| unfinished(year, **m, now));
         let keep = |k: &str| k == "monthly" || !failed.contains(&k);
         let files: Vec<Sheet> = list.into_iter().filter(|s| kind_of(s).is_some_and(keep)).collect();
         types.retain(|i| keep(KEYS[*i]));
@@ -458,8 +466,20 @@ impl PayrollTab {
                 .collect(),
             months: missing,
         });
+        if !waiting.is_empty() {
+            self.fetch.log.push((
+                format!(
+                    "{}월은 아직 끝나지 않았고 급여대장이 없어 반영하지 않았습니다. 이미 넣은 값은 그대로 두고 빈 달은 미입력으로 남깁니다. 급여가 없는 달이면 ‘빠진 달은 급여 없음으로 확인’을 누르세요.",
+                    month_list(&waiting)
+                ),
+                false,
+            ));
+        }
         if files.is_empty() && empty.is_empty() && types.is_empty() {
             self.retry = retry;
+            if self.retry.is_none() && !waiting.is_empty() {
+                return Ok(());
+            }
             return Err(match &self.retry {
                 Some(r) => format!("받은 자료가 없습니다: {}. ‘다시 받기’를 누르세요.", r.describe()),
                 None => "반영할 자료가 없습니다.".into(),
@@ -467,7 +487,7 @@ impl PayrollTab {
         }
         self.change(Change::Import(
             self.period,
-            Batch { files: &files, empty_pay: empty, empty_types: &types, mapped: true },
+            Batch { files: &files, empty_pay: &empty, empty_types: &types, mapped: true },
         ))?;
         self.fetch.log.push((format!("원천 {}개와 확인된 자료 없음을 반영했습니다.", files.len()), false));
         if let Some(r) = &retry {

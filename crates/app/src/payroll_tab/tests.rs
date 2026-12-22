@@ -474,3 +474,40 @@ fn audit_other_window_changed_the_book_so_output_is_not_current() {
     assert!(first.print_copy(&out).is_err());
     assert!(!out.exists());
 }
+
+#[test]
+fn months_that_have_not_ended_stay_unfilled_and_do_not_make_everyone_a_leaver() {
+    TODAY.with(|t| t.set(chrono::NaiveDate::from_ymd_opt(2024, 8, 15)));
+    for (todo, absent) in [(vec!["중도퇴사자"], vec![]), (vec![], vec!["exits"])] {
+        let mut t = tab();
+        let failed = !todo.is_empty();
+        receive(&mut t, &["monthly", "exits"], (1..=6).map(sal).collect(), &todo, &[7, 8, 9, 10, 11, 12], &absent);
+        let b = t.selected().unwrap();
+        assert_eq!(b.status()[0][7], Status::Empty, "끝난 달의 빈 응답은 급여 없음");
+        assert_eq!(b.status()[0][8..], [Status::Missing; 5]);
+        assert_eq!(b.ledger().v[8][3], None);
+        assert_eq!(t.retry.is_some(), failed, "아직 오지 않은 달만으로는 다시 받기를 권하지 않는다");
+        assert!(t.fetch.log.iter().any(|(l, _)| l.contains("미입력")), "{:?}", t.fetch.log);
+    }
+    TODAY.with(|t| t.set(chrono::NaiveDate::from_ymd_opt(2024, 7, 1)));
+    let mut t = tab();
+    receive(&mut t, &["monthly", "exits"], (1..=6).map(sal).collect(), &["중도퇴사자"], &[7, 8, 9, 10, 11, 12], &[]);
+    let stays = t.selected().unwrap().ledger().employees.iter().filter(|e| e.inferred_exit == Some(6)).count();
+    assert_eq!(stays, 0, "오지 않은 달을 근거로 6월 퇴사를 추정하지 않는다");
+    let before = t.selected().unwrap().version();
+    t.fetch = Fetch {
+        since: Some(Instant::now()),
+        kinds: vec!["monthly"],
+        target: Some((before.clone(), t.period)),
+        months: vec![7, 8, 9, 10, 11, 12],
+        ..Fetch::default()
+    };
+    t.error.clear();
+    t.finish(&[], &[], &[7, 8, 9, 10, 11, 12], &[]).unwrap();
+    assert!(t.retry.is_none() && t.error.is_empty());
+    assert_eq!(before, t.selected().unwrap().version());
+    // 사람이 체크하면 끝나지 않은 달도 급여 없음으로 둔다.
+    t.change(Change::Import(Period::All, Batch { empty_pay: &[12], ..Default::default() })).unwrap();
+    assert_eq!(t.selected().unwrap().status()[0][12], Status::Empty);
+    TODAY.with(|t| t.set(None));
+}

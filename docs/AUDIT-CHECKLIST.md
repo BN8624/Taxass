@@ -67,8 +67,8 @@
 | 급여-C4-02 | 빠진 달 | 0으로 안 봄. `빠진 달은 급여 없음` 체크만 0 | 같음 | 파일 | `partial_preview_never_counts_missing_as_zero_and_keeps_prior_separate`, `only_rows_with_unfilled_open_months_offer_the_no_data_check`, `missing_pay_needs_confirmation_and_manual_replacement_affects_one_month` |
 | 급여-C4-03 | 중간 한 달만 서버 실패 | 받은 달 재조회 안 함 | 같음 | 로그 | ext `2월의 명시적 빈 응답 뒤` |
 | 급여-C4-04 | 마감된 기간 | 받기에서 빠짐, 덮어쓰지 않음 | 같음 | 창 | `a_closed_period_is_excluded_from_import_and_double_checked_on_receipt`, `annual_import_does_not_zero_unselected_or_overwrite_closed_rows` |
-| 급여-C4-05 | 올해처럼 아직 오지 않은 달이 든 기간을 받음(서버는 빈 배열) | 7~12월이 급여 0으로 저장되고 빠진 달로 안 보임. 안내 문구만 남음 | 아직 끝나지 않은 달의 빈 응답은 미입력으로 둠(제안, 사용자 확인 전) | 파일 | 시험 없음(2026-12-22 재현) |
-| 급여-C4-06 | C4-05와 같고 중도퇴사자만 받기 실패 | 마지막 급여 달의 재직자 모두 퇴사 추정, 누적급여가 퇴사 칸에 들어감. `다시 받기` 안내는 뜨지만 저장됨 | 아직 끝나지 않은 달은 퇴사 추정 근거로 쓰지 않음(제안, 사용자 확인 전) | 파일 | 시험 없음(2026-12-22 재현) |
+| 급여-C4-05 | 올해처럼 아직 끝나지 않은 달이 든 기간을 받음(서버는 빈 배열) | 이번 달과 그 뒤 달은 미입력, 끝난 달의 빈 응답만 급여 없음. 이미 저장된 값은 그대로 | 같음 | 파일·로그 | `months_that_have_not_ended_stay_unfilled_and_do_not_make_everyone_a_leaver` |
+| 급여-C4-06 | C4-05와 같고 중도퇴사자만 받기 실패 | 아직 끝나지 않은 달을 근거로 퇴사를 추정하지 않음 | 같음 | 파일 | `months_that_have_not_ended_stay_unfilled_and_do_not_make_everyone_a_leaver` |
 | 급여-C5-01 | 익월지급, 전년 12월 퇴사자 | 다음 해 마감까지 분류 유지(`[PAY-D02]`) | 같음 | 파일 | `audit_rollover_preserves_december_listed_leaver_through_next_close` |
 | 급여-C5-02 | 익월지급인데 전년 12월 대장 없음 | 막힘 | 같음 | 창 | `deferred_pay_needs_prior_december_and_semiannual_filing` |
 | 급여-C5-03 | 전년 장부 없음·삭제 | 재조회 안내(전년 원천 다시 넣기), 마감된 이월은 유지 | 같음 | 창 | `audit_missing_previous_book_requires_verification_before_using_carry`, `removing_source_book_does_not_change_closed_carry` |
@@ -76,7 +76,7 @@
 | 급여-C6-02 | 연말정산 세목 상세와 합계 다름 | 막힘 | 같음 | 창 | `audit_mismatched_annual_settlement_total_rejects_source` |
 | 급여-C6-03 | 사업·기타소득 파일에 연간소득계 줄이 없음 | 집계하되 결과 안내에 확인 사항(건수·합계). 일용직은 원래 합계 줄이 없어 안내 없음 | 같음 | 파일 | `income_file_without_its_total_line_asks_for_a_check` |
 | 급여-C7-01 | 지급일이 일련번호·날짜 글자 | 같은 날짜 | 같음 | 파일 | `pay_dates` |
-| 급여-C7-02 | 귀속년월이 날짜형 칸 | 같은 연월 | 같음 | 파일 | 시험 없음(`pay_dates`는 지급일만) |
+| 급여-C7-02 | 귀속년월이 날짜형 칸(일련번호, 1904 기준 포함) | 같은 연월 | 같음 | 파일 | `year_months_from_date_cells`(함수만). 시험 없음: 급여대장 파일 |
 | 급여-C8-01 | 지원 원천 시트가 둘인 파일 | 막힘 | 같음 | 창 | 시험 없음 |
 | 급여-C9-01 | 대기 파일을 넣기 전에 교체 | 막힘, 장부 안 바뀜 | 같음 | 창 | `changed_queued_source_never_updates_the_book_after_confirmation` |
 | 급여-C9-02 | 다른 창이 장부 변경·재생성 | 막힘 | 같음 | 창 | `audit_other_window_changed_the_book_so_output_is_not_current`, `audit_recreated_book_does_not_accept_previous_review` |
@@ -194,7 +194,7 @@
 | ID | 입력 | 현재 | 목표 | 위치 | 시험 |
 |---|---|---|---|---|---|
 | 건별-01 | 글자 날짜 중 한 줄 오타 | 그 줄만 제외, 나머지 날짜 순서 유지 | 같음 | 로그 | `impossible_day_is_not_evidence_for_reversing_the_entire_file`, `detect_date_order_boundaries`(날짜 파서만). 시험 없음: 최종 출력 |
-| 건별-02 | 날짜형 셀, 1904 기준, 일련번호, `YYYYMMDD` 숫자 | 같은 날짜 | 같음 | 파일 | `excel_date_respects_the_workbook_epoch`(셀 단위), `parse_date_from_serial`, `numeric_yyyymmdd_is_a_calendar_date`. 시험 없음: 1904 통합문서 파일 |
+| 건별-02 | 날짜형 셀, 1904 기준, 일련번호, `YYYYMMDD` 숫자 | 같은 날짜 | 같음 | 파일 | `excel_date_respects_the_workbook_epoch`, `parse_date_from_serial`, `numeric_yyyymmdd_is_a_calendar_date`, `plain_serial_dates_follow_the_workbook_epoch`(1904 xlsx), `xls_epoch_record_is_read_from_the_workbook_part_only`(xls 레코드만). 시험 없음: 1904 xls·xlsb 파일 |
 | 건별-03 | 금액 칸이 오류 셀 | 막힘, 결과 없음 | 같음 | 창 | `excel_error_is_not_a_confirmed_zero_amount`(`#VALUE!` 셀), `file_with_a_formula_error_in_the_original_amount_has_no_export`(`#DIV/0!` 파일) |
 | 건별-04 | 배분 목표 0, 배분할 자료 없음, 원본 금액이 0·빈칸·글자인 날 | 모두 없으면 '데이터 없음'으로 끝. 일부 날짜만 그러면 그 날짜를 빼고 일수를 로그에 | 같음 | 로그 | `empty_and_zero_return_early`, `dates_without_an_original_amount_receive_nothing` |
 | 건별-05 | 상한·하한 충돌 | 막힘 | 같음 | 창 | `conflicting_limits_are_rejected` |
@@ -246,5 +246,4 @@
 
 ## 고칠 것 (현재 ≠ 목표)
 
-- 급여-C4-05, 급여-C4-06
 - 목표 미정: 부가세-C6-04, 원장-C5-03, 카드-C7-03, 제로-C10-02

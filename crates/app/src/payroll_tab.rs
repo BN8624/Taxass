@@ -180,6 +180,17 @@ thread_local! {
 }
 
 #[cfg(test)]
+thread_local!(static TODAY: std::cell::Cell<Option<chrono::NaiveDate>> = const { std::cell::Cell::new(None) });
+
+fn today() -> chrono::NaiveDate {
+    #[cfg(test)]
+    if let Some(day) = TODAY.with(|t| t.get()) {
+        return day;
+    }
+    chrono::Local::now().date_naive()
+}
+
+#[cfg(test)]
 fn confirm(_: &str, _: impl Into<String>) -> bool {
     ANSWER.with(|a| a.get())
 }
