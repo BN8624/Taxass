@@ -398,6 +398,48 @@ fn chosen_kinds_follow_the_extension_steps() {
     }
 }
 #[test]
+fn one_button_checks_or_clears_every_kind() {
+    fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => out.push((t.galley.job.text.clone(), t.galley.rect.translate(t.pos.to_vec2()))),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+    let ctx = egui::Context::default();
+    crate::style::install(&ctx);
+    let frame = |t: &mut PayrollTab, events: Vec<egui::Event>| {
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100., 800.)));
+        let mut full = ctx.run_ui(egui::RawInput { events, screen_rect, ..Default::default() }, |ui| t.ui(ui));
+        full.textures_delta.clear();
+        let mut out = vec![];
+        full.shapes.iter().for_each(|s| collect(&s.shape, &mut out));
+        out
+    };
+    let at = |shown: &[(String, egui::Rect)], text: &str| shown.iter().find(|(s, _)| s == text).map(|(_, r)| *r);
+    let mut t = tab();
+    t.chosen = [true, false, false, false, false, false];
+    frame(&mut t, vec![]);
+    for (name, other, after) in [("전체 선택", "전체 해제", true), ("전체 해제", "전체 선택", false)] {
+        let shown = frame(&mut t, vec![]);
+        let button = at(&shown, name).unwrap_or_else(|| panic!("{name}: {shown:?}"));
+        assert!(at(&shown, other).is_none());
+        let first = at(&shown, "급여대장").unwrap();
+        assert!(button.right() < first.left() && button.y_range().contains(first.center().y), "급여대장 왼쪽 같은 줄");
+        let pos = button.center();
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(&mut t, vec![egui::Event::PointerMoved(pos), click(true)]);
+        frame(&mut t, vec![click(false)]);
+        assert_eq!(t.chosen, [after; 6], "{name}");
+    }
+    assert!(at(&frame(&mut t, vec![]), "전체 선택").is_some());
+}
+#[test]
 fn picking_a_company_offers_its_saved_years_and_a_new_year_needs_confirmation() {
     let mut t = tab();
     t.open_book(employee("001"), 2022).unwrap();

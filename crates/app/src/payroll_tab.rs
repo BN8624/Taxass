@@ -865,6 +865,10 @@ impl PayrollTab {
         }
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
+            let all = !self.chosen.contains(&false);
+            if ui.button(if all { "전체 해제" } else { "전체 선택" }).clicked() {
+                self.chosen.fill(!all);
+            }
             for ((key, title), on) in FETCH_KINDS.iter().zip(&mut self.chosen) {
                 let check = ui.checkbox(on, *title);
                 if *key == "monthly" {
