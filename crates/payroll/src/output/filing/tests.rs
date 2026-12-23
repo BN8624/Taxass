@@ -1,5 +1,6 @@
 //! 원본과 대조한 가상 업체 파일로, 화면과 저장 xlsx 및 수식의 일치를 함께 검사한다.
 use super::*;
+use crate::ledger::Exit;
 
 fn sample() -> Ledger {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/full");

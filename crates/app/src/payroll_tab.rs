@@ -15,15 +15,16 @@ mod receive;
 
 /// 위하고에서 받을 수 있는 자료: (확장 프로그램의 키, 화면 이름). 업체마다 있는 자료가 달라 고르게 한다.
 /// 중도퇴사자는 급여가 있을 때만 필요하므로 급여대장을 고르면 함께 받는다(`fetch_kinds`).
-const FETCH_KINDS: [(&str, &str); 5] = [
+const FETCH_KINDS: [(&str, &str); 6] = [
     ("monthly", "급여대장"),
     ("daily", "일용직"),
     ("business", "사업소득"),
     ("other", "기타소득"),
     ("retirement", "퇴직소득"),
+    ("interest", "이자배당소득"),
 ];
 
-fn fetch_kinds(chosen: &[bool; 5]) -> Vec<&'static str> {
+fn fetch_kinds(chosen: &[bool; 6]) -> Vec<&'static str> {
     let mut kinds = Vec::new();
     for (on, (key, _)) in chosen.iter().zip(FETCH_KINDS) {
         if *on {
@@ -36,7 +37,8 @@ fn fetch_kinds(chosen: &[bool; 5]) -> Vec<&'static str> {
     kinds
 }
 
-const KEYS: [&str; 6] = ["monthly", "daily", "business", "other", "exits", "retirement"];
+/// `TYPES`와 같은 순서
+const KEYS: [&str; TYPES.len()] = ["monthly", "daily", "business", "other", "exits", "retirement", "interest"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum View {
@@ -138,7 +140,7 @@ pub struct PayrollTab {
     show_extension: bool,
     diagnose: crate::diagnose::Panel,
     wehago: Option<Wehago>,
-    chosen: [bool; 5],
+    chosen: [bool; 6],
     fetch: Fetch,
     retry: Option<Retry>,
     /// 다 받은 뒤 위에 보일 결과. 장부가 그 뒤 바뀌면 보이지 않는다.
@@ -174,7 +176,7 @@ impl Default for PayrollTab {
             show_extension: false,
             diagnose: Default::default(),
             wehago: None,
-            chosen: [true; 5],
+            chosen: [true; 6],
             fetch: Fetch::default(),
             retry: None,
             received: None,
@@ -946,7 +948,7 @@ impl PayrollTab {
                                     receive::Mark::Empty => ("없음", style::MUTED),
                                     receive::Mark::Check => ("확인", style::ERROR),
                                 },
-                                _ if i >= 4 && b.pending_exit_at(m) => ("보류", style::ERROR),
+                                _ if matches!(i, 4 | 5) && b.pending_exit_at(m) => ("보류", style::ERROR),
                                 Status::Missing => ("·", style::MUTED),
                                 Status::Empty => ("없음", style::MUTED),
                                 Status::Data => ("반영", style::OK),
@@ -1027,7 +1029,7 @@ impl PayrollTab {
             ui.set_width(ui.available_width());
             let using = [
                 "크롬에서 위하고 T에 로그인해 받을 업체·연도를 열고 메인화면에 둔 채 '위하고에서 받기'를 누릅니다.",
-                "고른 자료(허용한 월의 급여대장(구분 2)과 중도퇴사자, 일용직, 사업·기타·퇴직소득)를 차례로 받아 여기에 바로 넣습니다. 받은 엑셀은 다운로드 폴더에 남기지 않습니다. 2분쯤 걸립니다. 크롬 창은 다른 창 뒤에 있어도 되지만 최소화하지 않으며, 끝날 때까지 위하고 탭을 건드리지 않습니다.",
+                "고른 자료(허용한 월의 급여대장(구분 2)과 중도퇴사자, 일용직, 사업·기타·퇴직·이자배당소득)를 차례로 받아 여기에 바로 넣습니다. 받은 엑셀은 다운로드 폴더에 남기지 않습니다. 2분쯤 걸립니다. 크롬 창은 다른 창 뒤에 있어도 되지만 최소화하지 않으며, 끝날 때까지 위하고 탭을 건드리지 않습니다.",
                 "빨간 줄(확인 필요)이 있으면 그 자료만 위하고에서 손으로 받아 넣습니다.",
             ];
             for s in using {

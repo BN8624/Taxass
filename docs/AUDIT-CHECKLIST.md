@@ -82,6 +82,10 @@
 | 급여-C9-02 | 다른 창이 장부 변경·재생성 | 막힘 | 같음 | 창 | `audit_other_window_changed_the_book_so_output_is_not_current`, `audit_recreated_book_does_not_accept_previous_review` |
 | 급여-C4-07 | 받기 진행 중 끝났다는 말 없이 다음 달로 넘어감, 일부만 도착 | 그 달을 빨간 `확인`으로 보이고, 다 들어오기 전에는 저장 단추를 파랗게 하지 않음 | 같음 | 창 | `the_month_table_follows_the_receiving_steps`, `after_everything_arrived_the_result_comes_first_until_the_book_changes` |
 | 급여-C9-03 | 받은 자료를 반영하지 않음 | 기존 장부 유지 | 같음 | 창 | `download_checks_annual_type_employer_and_year_before_replacing`. 시험 없음: 원천 파일 보존 |
+| 급여-이자-01 | 이자배당소득 합계 줄이 상세와 다름, 귀속월이 지급일보다 늦음, 거주 구분이 빔 | 막힘 | 같음 | 창 | `a_file_whose_total_disagrees_is_refused` |
+| 급여-이자-02 | 모르는 소득구분 코드, 법인인지 모르는 소득자 | 짐작하지 않고 확인 사항으로 알림 | 같음 | 파일 | `an_unknown_income_code_is_reported_instead_of_guessed`, `the_corporate_tax_total_settles_unclear_recipients` |
+| 급여-이자-03 | 비거주만 있음, 비거주 조회만 막힘, 거주·비거주 파일을 따로 또는 겹쳐 넣음 | 비거주를 빠뜨리거나 두 번 더하지 않음 | 같음 | 파일·창 | ext `이자배당소득`, `files_received_from_the_screen_keep_residents_and_nonresidents_apart` |
+| 급여-이자-04 | 이자배당 유형이 없던 때의 장부 | 열리고 이자배당만 미입력 | 같음 | 창 | `books_saved_before_interest_was_added_still_open` |
 
 ## 부가세 — `crates/vat`, `vat_tab`, 확장 부가세 받기
 

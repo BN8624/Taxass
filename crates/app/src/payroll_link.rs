@@ -692,7 +692,7 @@ impl Link {
         }
         if kinds.is_empty()
             || kinds.iter().enumerate().any(|(i, k)| {
-                !matches!(*k, "monthly" | "exits" | "daily" | "business" | "other" | "retirement")
+                !matches!(*k, "monthly" | "exits" | "daily" | "business" | "other" | "retirement" | "interest")
                     || kinds[..i].contains(k)
             })
             || months.iter().enumerate().any(|(i, m)| !(1..=12).contains(m) || months[..i].contains(m))

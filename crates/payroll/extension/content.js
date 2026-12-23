@@ -1,4 +1,4 @@
-// 위하고 T 업체 메인화면에서 급여 화면들을 대신 조작해 Taxass 급여 집계에 쓸 엑셀 6가지를 받는 내용 스크립트.
+// 위하고 T 업체 메인화면에서 급여 화면들을 대신 조작해 Taxass 급여 집계에 쓸 엑셀 7가지를 받는 내용 스크립트.
 // Taxass 급여 화면의 '위하고에서 받기'가 배경 스크립트를 거쳐 시작시키고, 진행은 이 탭의 작은 창과 Taxass 화면에 함께 보인다.
 (() => {
   const EXT = typeof chrome !== "undefined" && !!(chrome.runtime && chrome.runtime.id);
@@ -700,7 +700,7 @@
     return [top, sub, ...body, total];
   }
 
-  // 원천 자료 열은 위하고 화면의 SWSA0113 Tab1_bottom_grid, SWYM0102 Grid0, SWBU0103 Grid1, SWET0107 Grid1, SWRE0103 Grid 정의를 따른다.
+  // 원천 자료 열은 위하고 화면의 SWSA0113 Tab1_bottom_grid, SWYM0102 Grid0, SWBU0103 Grid1, SWET0107 Grid1, SWRE0103 Grid, SWET0113 TestGrid 정의를 따른다.
   // 위하고 우클릭 엑셀의 합계 칸은 쉼표를 넣은 문자열이고 0은 빈칸이다.
   const amount = (v) => {
     const n = v == null || v === "" ? 0 : Number(v);
@@ -848,6 +848,40 @@
     const foot = INCOME_FOOT.map((label, k) => {
       const f = footer[k] || {};
       return ["", "", label, words(f.p_str_gubun), "", "", ...cols.map((c) => (c[2] ? footCell(footText(f[c[2]])) : "")), ""];
+    });
+    return [top, ...body, ...foot];
+  }
+
+  // 이자배당소득조회 첫 탭. 거주·비거주를 따로 조회한 답([거주구분, 답])을 한 표로 잇고, 위하고 표에 없는 세 열을 뒤에 붙인다.
+  // 거주구분·사업자등록번호·법인세(합계 줄만)로 앱이 비거주자와 법인을 가린다. 소득/법인세 합계는 p_sum_income + p_sum_corp다. [PAY-D18]
+  function interestGrid(parts) {
+    const cols = [
+      ["am_pay", "지급총액", (f) => amount(f.p_sum_pay)],
+      ["rt_tax", "세율(%)", null],
+      ["am_income", "소득/법인세", (f) => amount(f.p_sum_income) + amount(f.p_sum_corp)],
+      ["am_inhabit", "지방소득세", (f) => amount(f.p_sum_inhabit)],
+      ["am_farm", "농특세", (f) => amount(f.p_sum_farm)],
+      ["am_chain", "차인지급액", (f) => amount(f.p_sum_chain)],
+    ];
+    const top = ["소득자명", "주민(사업자)등록번호", "", "소득구분", "귀속년월", "지급년월일", "지급기간", ...cols.map((c) => c[1]), "거주구분", "사업자등록번호", "법인세"];
+    const body = parts.flatMap(([residence, data]) => data.map((r) => [
+      words(r.nm_krname),
+      nation(r.yn_for),
+      starred(r.no_social),
+      words(r.income_string),
+      yearMonth(r.ym_rvrs),
+      yearMonthDay(r.pay_string),
+      yearMonthDay(r.ym_jigup),
+      ...cols.map((c) => amount(r[c[0]])),
+      residence,
+      words(r.no_biz).trim(),
+      "",
+    ]));
+    const foot = INCOME_FOOT.map((label, k) => {
+      const footers = parts.filter(([, data]) => data.length).map(([, , footer]) => footer[k] || {});
+      const sum = (f) => footCell(footText(footers.reduce((s, x) => s + f(x), 0)));
+      const corp = footers.every((f) => f.p_sum_corp != null) ? footers.reduce((s, f) => s + amount(f.p_sum_corp), 0) : "";
+      return ["", "", label, footers.map((f) => words(f.p_str_gubun)).filter(Boolean).join(" / "), "", "", "", ...cols.map((c) => (c[2] ? sum(c[2]) : "")), "", "", k ? "" : corp];
     });
     return [top, ...body, ...foot];
   }
@@ -1158,6 +1192,7 @@
     return v;
   };
   const yearRange = (ctx) => ({ dt_from: ctx.year + "01", dt_to: ctx.year + "12" });
+  const INTEREST = "이자배당소득";
   const recentForm = (ctx, kind) => {
     if (Number(ctx.year) < 2021) throw new ApiError(`${ctx.year}년 ${kind} 표는 열 구성이 달라 화면으로 받습니다`);
   };
@@ -1213,6 +1248,21 @@
     return saveYearly(ctx, "기타소득", otherGrid(data, list(r.footer, "기타소득 합계")));
   }
 
+  async function interestDirect(ctx) {
+    const keys = companyKeys(ctx.year);
+    ctx.status(INTEREST);
+    const parts = [];
+    for (const [residence, code] of [["거주", "0"], ["비거주", "1"]]) {
+      const r = await wehago(keys, "/smarta/swet0113/inter/tab01", {
+        ty_gijun: "1", ...yearRange(ctx), yn_resident: code, cd_etemps: "all", jipgye01: "0", jipgye02: "0", jipgye03: "0", ty_order: "1",
+      }, true);
+      const data = list(r?.data, `${INTEREST} ${residence} 목록`);
+      parts.push([residence, data, data.length ? list(r.footer, `${INTEREST} ${residence} 합계`) : []]);
+    }
+    if (parts.every(([, data]) => !data.length)) return NONE;
+    return saveYearly(ctx, INTEREST, interestGrid(parts));
+  }
+
   async function retirementDirect(ctx) {
     const keys = companyKeys(ctx.year);
     ctx.status("퇴직소득");
@@ -1246,6 +1296,9 @@
   }
   function other(ctx) {
     return viaServer(ctx, "기타소득", otherDirect, (c) => incomeList(c, "기타소득조회", "기타소득"));
+  }
+  function interest(ctx) {
+    return viaServer(ctx, INTEREST, interestDirect, interestScreen);
   }
   function retirement(ctx) {
     return viaServer(ctx, "퇴직소득", retirementDirect, retirementScreen);
@@ -1358,6 +1411,31 @@
     return result("got", "받음");
   }
 
+  // 화면은 거주·비거주를 한 번에 보여 주지 않는다. 비거주 파일은 이름으로 가려 앱이 두 파일을 합친다.
+  async function interestScreen(ctx) {
+    await menu(G_BIZ, "이자배당소득조회");
+    await fullYear(1, true);
+    const got = [];
+    for (const [residence, code] of [["거주", "1."], ["비거주", "2."]]) {
+      const shown = () => (fields()[3] || "").startsWith(code);
+      if (!shown()) {
+        await choose(controls()[3], (t) => t.startsWith(code));
+        await dismiss();
+      }
+      if (!shown()) throw new Error(`구분을 '${code}${residence}'로 바꾸지 못했습니다.`);
+      await typeIn(controls()[4], "");
+      await dismiss();
+      await queryOrFail();
+      const g = await annualGrid(ctx, () => gridBelow(null), "/smarta/swet0113/inter/tab01", 1);
+      if (!shown()) throw new Error("조회하는 동안 거주 구분이 바뀌었습니다.");
+      if (!g) continue;
+      const kind = residence === "거주" ? INTEREST : `${INTEREST}(비거주)`;
+      await exportGrid(g, 40, `${ctx.folder}/${ctx.company}-${kind}-${ctx.year}.xlsx`);
+      got.push(residence);
+    }
+    return got.length ? result("got", `받음(${got.join("·")})`) : NONE;
+  }
+
   async function retirementScreen(ctx) {
     await menu(G_RETIRE, "퇴직금정산조회");
     await fullYear(0, true);
@@ -1376,6 +1454,7 @@
     ["사업소득", business, "business"],
     ["기타소득", other, "other"],
     ["퇴직소득", retirement, "retirement"],
+    [INTEREST, interest, "interest"],
   ];
   const chosenSteps = (kinds, months) =>
     STEPS.filter(([, , key]) => (!kinds || kinds.includes(key)) && (key !== "monthly" || months.length));

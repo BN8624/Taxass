@@ -20,7 +20,7 @@ const MAIN_TITLE = /^메인화면\((\d{4})\)\s*-\s*(.+)$/;
 // 이때 연도는 제목이 아니라 내용 스크립트가 주소의 기수 기간에서 읽어 알려 준다.
 const VAT_TITLE = /^메인화면\((?:\d{4}|\d+기)\)\s*-\s*(.+)$/;
 const REQUESTS = ["probe", "runScoped", "probeVat", "runVat", "probeLedger", "runLedger"];
-const KINDS = ["monthly", "exits", "daily", "business", "other", "retirement"];
+const KINDS = ["monthly", "exits", "daily", "business", "other", "retirement", "interest"];
 
 function browserName() {
   const ua = navigator.userAgent;

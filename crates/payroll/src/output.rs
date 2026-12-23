@@ -9,11 +9,13 @@ use std::ops::RangeInclusive;
 
 use regex::Regex;
 
-use crate::ledger::{Exit, Halves, Ledger};
-use crate::source::{Sheet, col_index, col_name, num};
+use crate::interest::PayoutKind;
+use crate::ledger::{Halves, Ledger};
+use crate::source::{INTEREST, Sheet, col_index, col_name, num};
 use crate::xml::{self, Element, Node};
 
 mod filing;
+mod people;
 pub use filing::{Preview, Sheets, preview};
 
 /// 작성 안내에서 실물과 대조할 사원 줄의 제목
@@ -61,12 +63,13 @@ const PRIOR_DECEMBER_ROW: usize = 4;
 
 // [PAY-D09] 2026-12-21 user layout: the exit list sits right of the other-income groups (template Y~AD),
 // title on row 4, header on row 5 next to the table header, people from row 6.
+// [PAY-D18] The interest, dividend and corporate lists follow below it (`people`), with a 7th column for the farm tax.
 const EXIT_FIRST_COL: usize = 25;
-const EXIT_LAST_COL: usize = EXIT_FIRST_COL + 5;
+const EXIT_LAST_COL: usize = EXIT_FIRST_COL + 6;
 const EXIT_TITLE_ROW: usize = 4;
 const EXIT_HEADER_ROW: usize = 5;
 
-/// 중도퇴사자 목록의 양식 열: 0 월, 1 성명, 2 인원수, 3 퇴직소득, 4 퇴직소득세, 5 퇴직지방세
+/// 사람 목록의 양식 열: 0 월, 1 성명, 2 인원수, 3 지급액, 4 소득세, 5 지방세, 6 농특세
 fn exit_col(offset: usize) -> String {
     col(EXIT_FIRST_COL + offset)
 }
@@ -266,8 +269,8 @@ fn final_col(c: usize, inserted: &[(usize, Rows)]) -> String {
 struct Writer {
     /// 이 시트에 넣은 값(열 너비 계산과 합계에 쓴다)
     numbers: HashMap<String, Option<i64>>,
-    /// 명단의 순서가 바뀌어도 월·사원코드(또는 월계/반기 계)로 대조한다.
-    exit_keys: std::collections::BTreeMap<usize, filing::ExitKey>,
+    /// 퇴직소득·이자·배당·법인원천 목록의 줄(정정 대조에 쓴다)
+    lists: people::Lists,
     /// 작성 중인 표에서 미입력 달을 0으로 합산하지 않는다.
     incomplete: bool,
 }
@@ -554,8 +557,9 @@ impl Writer {
                 self.put(&mut grid, &format!("{a}{r27}"), ready.then_some(sum_all), Some(&f));
             }
         }
-        let last_row = self.exit_rows(&mut grid, ledger, layout);
-        if !layout.salary && ledger.exits.is_empty() {
+        let last_row = self.people_rows(&mut grid, ledger, layout);
+        let listed = last_row > 0;
+        if !layout.salary && !listed {
             let hide = r(22)..=r(27);
             for row in grid.elements_mut().filter(|e| e.local() == "row" && hide.contains(&(row_no(e) as usize))) {
                 row.set_attr("hidden", "1");
@@ -563,7 +567,7 @@ impl Writer {
         }
         worksheet.children[grid_pos] = Node::Element(grid);
         if let Some(d) = worksheet.child_mut("dimension") {
-            let last_col = if ledger.exits.is_empty() { col(24) } else { exit_col(5) };
+            let last_col = if listed { col(self.lists.last_col()) } else { col(24) };
             d.set_attr("ref", format!("A1:{last_col}{}", last_row.max(r27)));
         }
 
@@ -571,7 +575,7 @@ impl Writer {
         let columns = worksheet.child_mut("cols").expect("cols");
         let original: Vec<Element> = columns.elements().cloned().collect();
         columns.remove_nodes();
-        let last_col = if ledger.exits.is_empty() { 24 } else { EXIT_LAST_COL };
+        let last_col = if listed { self.lists.last_col() } else { 24 };
         for c in 1..=last_col {
             let source = original.iter().find(|e| {
                 let min: usize = e.attr("min").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -589,12 +593,7 @@ impl Writer {
             if c >= EXIT_FIRST_COL {
                 let i = c - EXIT_FIRST_COL;
                 width = if i == 0 { 6.0 } else { 8.5 };
-                width = width.max(text_width(EXIT_LABELS[i]));
-                if i == 1 {
-                    for x in &ledger.exits {
-                        width = width.max(text_width(&x.name));
-                    }
-                }
+                width = width.max(self.lists.text_width(i));
                 col_el = Element::new("col");
             } else if (c >= GROUP_FIRST_COLS[0] && !group_visible(ledger, (c - GROUP_FIRST_COLS[0]) / 4))
                 || ((2..=SALARY_LAST_COL).contains(&c) && !layout.salary)
@@ -615,99 +614,6 @@ impl Writer {
             columns.push(col_el);
         }
     }
-
-    // [PAY-D09]
-    fn exit_rows(&mut self, grid: &mut Element, ledger: &Ledger, layout: Layout) -> usize {
-        if ledger.exits.is_empty() {
-            return 0;
-        }
-        // Template rows carry spans up to X; the list widens them to AD.
-        for row in grid.elements_mut().filter(|e| e.local() == "row") {
-            row.remove_attr("spans");
-        }
-        let amount_cols = [exit_col(3), exit_col(4), exit_col(5)];
-        let (month_col, name_col, count_col) = (exit_col(0), exit_col(1), exit_col(2));
-        // 금액 칸은 값이 없어도 표와 같은 회계 서식(양식의 4번 스타일: 쉼표, 0은 -)을 둔다.
-        let amounts = |w: &mut Writer, grid: &mut Element, row: usize, values: [Option<(i64, Option<String>)>; 3]| {
-            for (a, v) in amount_cols.iter().zip(values) {
-                let address = format!("{a}{row}");
-                match v {
-                    Some((val, formula)) => w.put(grid, &address, Some(val), formula.as_deref()),
-                    None => {
-                        cell(grid, &address);
-                    }
-                }
-                cell(grid, &address).set_attr("s", AMOUNT_STYLE);
-            }
-        };
-        let text = |grid: &mut Element, col: &str, row: usize, value: &str| {
-            *cell(grid, &format!("{col}{row}")) = text_cell(col, row, value);
-        };
-        let person = |w: &mut Writer, grid: &mut Element, row: usize, month: Option<u32>, x: &Exit| {
-            w.exit_keys.insert(row, filing::ExitKey::person(x));
-            match month {
-                Some(m) => w.put(grid, &format!("{month_col}{row}"), Some(i64::from(m)), None),
-                None => text(grid, &month_col, row, "?"),
-            }
-            text(grid, &name_col, row, &x.name);
-            amounts(w, grid, row, x.retirement.map_or([None, None, None], |v| v.map(|n| Some((n, None)))));
-        };
-        let subtotal = |w: &mut Writer, grid: &mut Element, row: usize, label: &str, people: &[usize]| {
-            text(grid, &name_col, row, label);
-            w.put(grid, &format!("{count_col}{row}"), Some(people.len() as i64), None);
-            // 인원도 금액처럼 회계 서식(0은 -)으로 둔다. 정정값(빨간 윗줄)도 이 서식을 따른다.
-            cell(grid, &format!("{count_col}{row}")).set_attr("s", AMOUNT_STYLE);
-            let sums = amount_cols.clone().map(|a| {
-                let refs: Vec<String> = people.iter().map(|r| format!("{a}{r}")).collect();
-                refs.iter().any(|x| w.get(x).is_some()).then(|| {
-                    let val = refs.iter().map(|x| w.get(x).unwrap_or(0)).sum();
-                    (val, Some(format!("SUM({})", refs.join(","))))
-                })
-            });
-            amounts(w, grid, row, sums);
-        };
-
-        exit_heading(grid);
-        let mut row = EXIT_HEADER_ROW + 1;
-        // (첫 달, 끝 달, 계를 붙이는지)
-        let spans: Vec<(u32, u32, bool)> = if layout.semiannual {
-            let salary = layout.groups[0];
-            let mut spans: Vec<_> = salary.sums().map(|(_, ms)| (*ms.start() as u32, *ms.end() as u32, true)).into();
-            if salary.tail().is_some() {
-                spans.push((12, 12, false));
-            }
-            spans
-        } else {
-            vec![(1, 12, false)]
-        };
-        for (first, last, half_total) in spans {
-            let mut half_people = Vec::new();
-            for m in first..=last {
-                let mut month_people = Vec::new();
-                for x in ledger.exits.iter().filter(|x| x.month == Some(m)) {
-                    person(self, grid, row, Some(m), x);
-                    month_people.push(row);
-                    row += 1;
-                }
-                if month_people.len() >= 2 {
-                    self.exit_keys.insert(row, filing::ExitKey::Month(m));
-                    subtotal(self, grid, row, "월계", &month_people);
-                    row += 1;
-                }
-                half_people.extend(month_people);
-            }
-            if half_total && !half_people.is_empty() {
-                self.exit_keys.insert(row, filing::ExitKey::Half(first));
-                subtotal(self, grid, row, "계", &half_people);
-                row += 1;
-            }
-        }
-        for x in ledger.exits.iter().filter(|x| x.month.is_none()) {
-            person(self, grid, row, None, x);
-            row += 1;
-        }
-        row - 1
-    }
 }
 
 /// 업체명에 맞춰 넓히는 A열의 최대 너비
@@ -725,6 +631,8 @@ const OTHER_INCOME_FIRST_COL: usize = 13;
 // each made only when it has values. The other-income sheet keeps the A month labels, then M~X from B.
 const OTHER_SHEET: &str = "일용·사업·기타";
 const EXIT_SHEET: &str = "퇴직소득";
+/// 이자배당소득이 있을 때의 이름 [PAY-D18]
+const EXIT_INTEREST_SHEET: &str = "퇴직·이자배당";
 
 /// 다른 소득 시트가 급여 A열(월)을 두는지. 첫 묶음 앞에 월 열을 넣었으면 그 월 열이 A열이 된다.
 fn other_keeps_a(ledger: &Ledger, inserted: &[(usize, Rows)]) -> bool {
@@ -1039,17 +947,6 @@ fn set_text(grid: &mut Element, address: &str, text: &str) {
     c.push(Element::new("is").with_child(Element::new("t").with_text(text)));
 }
 
-const EXIT_LABELS: [&str; 6] = ["월", "성명", "인원수", "퇴직소득", "퇴직소득세", "퇴직지방세"];
-
-fn exit_heading(grid: &mut Element) {
-    let title = exit_col(0);
-    *cell(grid, &format!("{title}{EXIT_TITLE_ROW}")) = text_cell(&title, EXIT_TITLE_ROW, "퇴직소득");
-    for (i, label) in EXIT_LABELS.iter().enumerate() {
-        let c = exit_col(i);
-        *cell(grid, &format!("{c}{EXIT_HEADER_ROW}")) = text_cell(&c, EXIT_HEADER_ROW, label).with_attr("s", 1);
-    }
-}
-
 fn text_cell(c: &str, row: usize, text: &str) -> Element {
     Element::new("c")
         .with_attr("r", format!("{c}{row}"))
@@ -1195,7 +1092,7 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
     line(
         "입력 내역",
         format!(
-            "{}년 {monthly}{} · 일용직 {} · 사업소득 {} · 기타소득 {}",
+            "{}년 {monthly}{} · 일용직 {} · 사업소득 {} · 기타소득 {}{}",
             ledger.year,
             if layout.deferred && ledger.has_prior_december() {
                 format!(" + {}년 12월", ledger.year - 1)
@@ -1204,7 +1101,12 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
             },
             count(ledger.has_daily, ledger.day_records),
             count(ledger.has_business, ledger.biz_records),
-            count(ledger.has_other, ledger.other_records)
+            count(ledger.has_other, ledger.other_records),
+            if ledger.payouts.is_empty() {
+                String::new()
+            } else {
+                format!(" · 이자배당소득 {}줄", ledger.payouts.len())
+            }
         ),
     );
     if layout.salary {
@@ -1315,18 +1217,59 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
         line(
             "중도퇴사자",
             format!(
-                "중도퇴사자 목록 {}명을 사원코드로 급여대장과 맞춰 {EXIT_SHEET} 시트 {month}~{}열 {EXIT_HEADER_ROW}행(머리글 월·성명·인원수·퇴직소득·퇴직소득세·퇴직지방세) 아래 {}행부터 퇴사월({month}열)과 성명({name}열)으로 적었습니다. 퇴사월은 급여대장의 마지막 등재월(중도퇴사 정산월)이고 줄마다 적습니다. {totals} {retirement}",
+                "중도퇴사자 목록 {}명을 사원코드로 급여대장과 맞춰 {} 시트 {month}~{}열 {EXIT_HEADER_ROW}행(머리글 월·성명·인원수·퇴직소득·퇴직소득세·퇴직지방세) 아래 {}행부터 퇴사월({month}열)과 성명({name}열)으로 적었습니다. 퇴사월은 급여대장의 마지막 등재월(중도퇴사 정산월)이고 줄마다 적습니다. {totals} {retirement}",
                 ledger.exits.len(),
+                exit_sheet(ledger),
                 at(5),
                 EXIT_HEADER_ROW + 1
             ),
         );
     }
+    interest_guide(ledger, &mut line);
     // 원본에 없는 줄: 급여대장 실물과 대조할 사원(맨 끝에 붙여 원본 줄의 위치는 그대로 둔다)
     for note in ledger.review_notes([r22, r23]) {
         line(REVIEW_KEY, note);
     }
     lines
+}
+
+fn exit_sheet(ledger: &Ledger) -> &'static str {
+    if ledger.payouts.is_empty() { EXIT_SHEET } else { EXIT_INTEREST_SHEET }
+}
+
+// [PAY-D18]
+fn interest_guide(ledger: &Ledger, line: &mut impl FnMut(&str, String)) {
+    if ledger.payouts.is_empty() {
+        return;
+    }
+    let half = if ledger.semiannual {
+        " 반기 계는 원천징수이행상황신고처럼 지급일(1~6월·7~12월)로 묶고, 다음 해 1월 지급분은 계 없이 맨 뒤에 둡니다."
+    } else {
+        ""
+    };
+    line(
+        INTEREST,
+        format!(
+            "{EXIT_INTEREST_SHEET} 시트에 이자소득·배당소득·법인원천을 따로 적었습니다. 소득구분 코드 111~127은 이자, 151~167은 배당이고, 소득자가 법인이면 법인원천(원천징수이행상황신고서 A80)입니다. 비거주자는 이름 뒤에 (비거주)를 붙였습니다. 월은 귀속월이고 이 해가 아니면 연도까지 적습니다. 같은 달 같은 사람의 지급은 한 줄로 더합니다.{half}"
+        ),
+    );
+    for p in &ledger.payouts {
+        let what = format!("{INTEREST} {}-{:02} 귀속 {}({}원)", p.year, p.month, p.label(), num(p.amounts[0]));
+        if p.kind == PayoutKind::Unknown {
+            line(
+                CHECK_KEY,
+                format!(
+                    "{what}: 소득구분 ‘{}’이 이자인지 배당인지 알 수 없어 표에 넣지 않았습니다. 직접 확인해 더하세요.",
+                    p.income
+                ),
+            );
+        } else if p.uncertain {
+            line(
+                CHECK_KEY,
+                format!("{what}: 법인인지 확실하지 않아 개인으로 넣었습니다. 법인이면 법인원천(A80)으로 옮겨 보세요."),
+            );
+        }
+    }
 }
 
 fn guide_sheet(ledger: &Ledger) -> Element {
@@ -1452,14 +1395,14 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
     let name = sheet_name(base);
     let mut sheet = part("xl/worksheets/sheet1.xml")?;
     layout.shape(&mut sheet);
-    let mut writer = Writer::default();
+    let mut writer = Writer { lists: people::Lists::new(base, corrected, layout), ..Default::default() };
     writer.fill(&mut sheet, base, layout);
     let mut styles = part("xl/styles.xml")?;
     dash_zero_counts(&mut styles)?;
     let mut guide = guide_sheet(ledger);
     let mut changes = filing::Changes::default();
     if let Some(new) = corrected {
-        let mut fixed = Writer::default();
+        let mut fixed = Writer { lists: people::Lists::new(new, Some(base), layout), ..Default::default() };
         let mut template = part("xl/worksheets/sheet1.xml")?;
         Layout::of(new).shape(&mut template);
         fixed.fill(&mut template, new, Layout::of(new));
@@ -1479,7 +1422,7 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
     };
     let has_other = (0..3).any(|g| group_visible(base, g));
     let exit_cols = EXIT_FIRST_COL..=EXIT_LAST_COL;
-    let has_exits = !writer.exit_keys.is_empty() || !changes.part(exit_cols.clone()).is_empty();
+    let has_exits = !writer.lists.is_empty() || !changes.part(exit_cols.clone()).is_empty();
     let has_salary = layout.salary || (!has_other && !has_exits);
     let mut sheets: Vec<(String, Element)> = Vec::new();
     let (mut salary_rows, mut other_rows) = (vec![], vec![]);
@@ -1512,13 +1455,14 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
         let mut ws = sheet.clone();
         render(&mut ws, changes.part(exit_cols))?;
         let first = EXIT_FIRST_COL + inserted;
-        slice_columns(&mut ws, &(first..=first + 5).collect::<Vec<_>>());
+        slice_columns(&mut ws, &(first..=writer.lists.last_col() + inserted).collect::<Vec<_>>());
         unfreeze(&mut ws);
         if !base.employer.is_empty() {
             let grid = ws.child_mut("sheetData").expect("sheetData");
             *cell(grid, "A1") = text_cell("A", 1, &base.employer);
         }
-        sheets.push((EXIT_SHEET.to_string(), ws));
+        let interest = !ledger.payouts.is_empty() || !base.payouts.is_empty();
+        sheets.push((if interest { EXIT_INTEREST_SHEET } else { EXIT_SHEET }.to_string(), ws));
     }
     if review.is_some() {
         filing::update_guide(&mut guide, &salary_rows, &other_rows);

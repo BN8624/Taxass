@@ -2,13 +2,18 @@
 //! 신고기간은 지급 기준, 화면·엑셀의 행은 귀속 기준이다. 두 기준은 여기에서만 변환한다.
 
 use crate::source::Row;
-use crate::{Halves, Ledger, MONTHLY, Sheet, TYPES};
+use crate::{Halves, INTEREST, Ledger, MONTHLY, Sheet, TYPES};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, String>;
+
+/// 원천 유형 수(`TYPES` 순서)
+const KINDS: usize = TYPES.len();
+/// `TYPES`에서 이자배당소득의 자리
+const INTEREST_KIND: usize = 6;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
@@ -81,7 +86,8 @@ impl Salary {
 struct Data {
     ledger: Ledger,
     // TYPES 순서로 저장한다. 0행은 전년도 이월분이다.
-    status: [[Status; 13]; 6],
+    #[serde(deserialize_with = "read_status")]
+    status: [[Status; 13]; KINDS],
     salary: BTreeMap<usize, Salary>,
     // 이어 받은 전년 장부의 E~J열. 확정된 명단 없이 원천만 수동 입력한 때는 재추정한다.
     #[serde(default)]
@@ -89,6 +95,17 @@ struct Data {
     rows: [[i64; 13]; 3],
     // 예전 원천 파일도 결과 저장으로 덮어쓰지 않도록 경로를 보존한다.
     sources: Vec<PathBuf>,
+}
+
+/// 유형이 늘기 전 장부는 뒤 유형의 줄이 없다. 없는 줄은 아직 확인하지 않은 것(미입력)으로 읽는다.
+fn read_status<'de, D: serde::Deserializer<'de>>(de: D) -> std::result::Result<[[Status; 13]; KINDS], D::Error> {
+    let rows: Vec<[Status; 13]> = Deserialize::deserialize(de)?;
+    if !(INTEREST_KIND..=KINDS).contains(&rows.len()) {
+        return Err(serde::de::Error::custom("원천 유형 수가 다릅니다."));
+    }
+    let mut out = [[Status::Missing; 13]; KINDS];
+    out[..rows.len()].copy_from_slice(&rows);
+    Ok(out)
 }
 
 impl Data {
@@ -100,7 +117,7 @@ impl Data {
         ledger.deferred = semiannual && deferred;
         Self {
             ledger,
-            status: [[Status::Missing; 13]; 6],
+            status: [[Status::Missing; 13]; KINDS],
             salary: BTreeMap::new(),
             prior_exit_columns: None,
             sources: vec![],
@@ -193,7 +210,9 @@ impl Data {
         l.continuing_meals = fresh.continuing_meals;
         l.continuing_taxable_pay = fresh.continuing_taxable_pay;
         l.extra = fresh.extra;
-        l.notes.retain(|s| s.starts_with("일용직") || s.starts_with("사업소득") || s.starts_with("기타소득"));
+        l.notes.retain(|s| {
+            s.starts_with("일용직") || s.starts_with("사업소득") || s.starts_with("기타소득") || s.starts_with(INTEREST)
+        });
         l.notes.extend(fresh.notes);
         if l.no_pay.len() == 12 {
             l.notes.push("급여대장이 없는 업체로 보고 1~12월 급여를 0으로 집계했습니다.".into());
@@ -263,6 +282,44 @@ impl Data {
         Ok(())
     }
 
+    /// 이자배당소득. 허용한 달의 지급만 교체한다. 화면에서 거주·비거주 파일 하나만 받았으면 나머지 쪽은 그대로 둔다.
+    fn interest(&mut self, sheets: &[&Sheet], mask: &Mask) -> Result<()> {
+        let (year, semiannual) = (self.ledger.year, self.ledger.semiannual);
+        let mut fresh = Ledger::empty();
+        fresh.year = year;
+        fresh.semiannual = semiannual;
+        if !sheets.is_empty() {
+            fresh.read_interest(sheets)?;
+        }
+        let only = match sheets {
+            [s] if !s.has_residence() => Some(s.is_nonresident()),
+            _ => None,
+        };
+        let open = |p: &crate::Payout| mask[INTEREST_KIND][p.slot(year, semiannual)];
+        let l = &mut self.ledger;
+        l.payouts.retain(|p| !open(p) || only.is_some_and(|nonresident| p.nonresident != nonresident));
+        let kept = l.payouts.iter().filter(|p| open(p)).count();
+        if let Some(nonresident) = only
+            && kept > 0
+        {
+            let (now, other) = if nonresident { ("비거주자", "거주자") } else { ("거주자", "비거주자") };
+            fresh.notes.push(format!(
+                "{INTEREST}은 이번에 {now} 파일만 넣어 전에 넣은 {other} 자료 {kept}줄을 그대로 두었습니다. 위하고와 다르면 두 파일을 함께 넣으세요."
+            ));
+        }
+        l.payouts.extend(fresh.payouts.into_iter().filter(open));
+        l.payouts.sort_by_key(|p| (p.year, p.month));
+        l.notes.retain(|n| !n.starts_with(INTEREST));
+        l.notes.extend(fresh.notes);
+        for m in 1..=12 {
+            if mask[INTEREST_KIND][m] {
+                let data = l.payouts.iter().any(|p| p.slot(year, semiannual) == m);
+                self.status[INTEREST_KIND][m] = if data { Status::Data } else { Status::Empty };
+            }
+        }
+        Ok(())
+    }
+
     // 연간 명단은 반기·월별 급여보다 먼저 올 수 있다. 잘린 마지막 등재월은
     // 퇴사 근거가 아니다. 다음 달 부재가 확인되거나 연말에 도달해야 한다.
     fn exit_month(&self, e: &crate::Exit) -> Option<u32> {
@@ -305,7 +362,7 @@ impl Data {
         self.ledger.exits = exits;
     }
 
-    fn leavers(&mut self, mask: &Mask, inputs: &[Option<&Sheet>; 6], touched: &[bool; 6]) -> Result<()> {
+    fn leavers(&mut self, mask: &Mask, inputs: &[Option<&Sheet>; KINDS], touched: &[bool; KINDS]) -> Result<()> {
         let l = &self.ledger;
         let mut fresh = Ledger::empty();
         fresh.year = l.year;
@@ -377,7 +434,7 @@ impl Data {
         Ok(())
     }
 
-    fn exit_status(&mut self, open: &Mask, mask: &Mask, touched: &[bool; 6]) -> Result<()> {
+    fn exit_status(&mut self, open: &Mask, mask: &Mask, touched: &[bool; KINDS]) -> Result<()> {
         let l = &mut self.ledger;
         l.exits.sort_by_key(|e| e.month.unwrap_or(13));
         let mut unique = HashSet::new();
@@ -401,11 +458,12 @@ impl Data {
 
     fn import(&mut self, scope: &Scope, batch: Batch<'_>) -> Result<()> {
         let mask = scope.mask(self);
-        let mut inputs = [None; 6];
-        let mut touched = [false; 6];
+        let mut inputs = [None; KINDS];
+        let mut touched = [false; KINDS];
+        let interest: Vec<&Sheet> = batch.files.iter().filter(|s| s.kind == INTEREST).collect();
         let mut salary = [false; 13];
         for &k in batch.empty_types {
-            if !(1..=5).contains(&k) || touched[k] {
+            if !(1..KINDS).contains(&k) || touched[k] {
                 return Err("자료 없음 유형을 확인하세요.".into());
             }
             touched[k] = true;
@@ -434,6 +492,11 @@ impl Data {
                 self.salary.insert(m, Salary::extract(s));
                 self.status[0][m] = Status::Data;
                 salary[m] = true;
+            } else if k == INTEREST_KIND {
+                // 화면에서 받은 거주·비거주 파일은 둘일 수 있다(`read_interest`가 짝을 확인한다).
+                if batch.empty_types.contains(&k) {
+                    return Err("같은 유형의 자료를 한 번씩만 선택하세요.".into());
+                }
             } else {
                 if touched[k] {
                     return Err("같은 유형의 자료를 한 번씩만 선택하세요.".into());
@@ -458,7 +521,7 @@ impl Data {
             // 수동 재입력·정정은 이전의 연결 원천에서 가져온 분류를 재사용하지 않는다.
             self.prior_exit_columns = None;
         }
-        for k in 1..6 {
+        for k in 1..KINDS {
             if touched[k] && !mask[k][1..].contains(&true) {
                 return Err(format!("{}에 반영할 수 있는 열린 기간이 없습니다.", TYPES[k]));
             }
@@ -473,6 +536,9 @@ impl Data {
             if touched[k] {
                 self.annual(k, inputs[k], scope)?;
             }
+        }
+        if touched[INTEREST_KIND] {
+            self.interest(&interest, &mask)?;
         }
         if touched[4] || touched[5] {
             self.leavers(&mask, &inputs, &touched)?;
@@ -489,7 +555,7 @@ fn safe_name(name: &str) -> String {
     name.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_")
 }
 
-type Mask = [[bool; 13]; 6];
+type Mask = [[bool; 13]; KINDS];
 
 #[derive(Clone)]
 struct Scope {
@@ -596,7 +662,7 @@ impl Book {
     pub fn draft(&self) -> Option<Period> {
         self.draft.as_ref().map(|d| d.period)
     }
-    pub fn status(&self) -> &[[Status; 13]; 6] {
+    pub fn status(&self) -> &[[Status; 13]; KINDS] {
         &self.active().status
     }
     pub fn pending_exit_at(&self, month: usize) -> bool {
@@ -681,7 +747,7 @@ impl Book {
         self.scope(p).is_ok()
     }
     pub fn accepts(&self, period: Period, k: usize) -> bool {
-        k < 6 && self.scope(period).is_ok_and(|s| s.mask(self.active())[k][1..].contains(&true))
+        k < KINDS && self.scope(period).is_ok_and(|s| s.mask(self.active())[k][1..].contains(&true))
     }
 
     pub fn months(&self, p: Period) -> Result<Vec<u32>> {
@@ -689,7 +755,7 @@ impl Book {
         Ok((1..=12).filter(|&m| mask[0][m as usize]).collect())
     }
     pub fn unfilled(&self, p: Period, k: usize) -> bool {
-        k < 6
+        k < KINDS
             && self
                 .scope(p)
                 .is_ok_and(|s| (1..=12).any(|m| s.mask(self.active())[k][m] && self.status()[k][m] == Status::Missing))
@@ -721,6 +787,11 @@ impl Book {
             out.exits.retain(|e| !is_locked(e));
             out.exits.extend(old.exits.iter().filter(|e| is_locked(e)).cloned());
             out.exits.sort_by_key(|e| e.month);
+            let (year, semiannual) = (out.year, out.semiannual);
+            let is_locked = |p: &crate::Payout| mask[INTEREST_KIND][p.slot(year, semiannual)];
+            out.payouts.retain(|p| !is_locked(p));
+            out.payouts.extend(old.payouts.iter().filter(|p| is_locked(p)).cloned());
+            out.payouts.sort_by_key(|p| (p.year, p.month));
         }
         if self.original.is_some() {
             let mut yearly = self.active().clone();
@@ -735,7 +806,7 @@ impl Book {
                     }
                 }
             }
-            yearly.rebuild(&[[false; 13]; 6])?;
+            yearly.rebuild(&[[false; 13]; KINDS])?;
             out.extra = yearly.ledger.extra;
             out.continuing_meals = yearly.ledger.continuing_meals;
             out.continuing_taxable_pay = yearly.ledger.continuing_taxable_pay;
@@ -799,7 +870,7 @@ impl Book {
                 }
                 self.check_exits(p)?;
                 let mask = self.scope(p)?.mask(&self.current);
-                for k in 1..6 {
+                for k in 1..KINDS {
                     if (1..=12).any(|m| mask[k][m] && self.current.status[k][m] == Status::Missing) {
                         return Err(format!(
                             "{} 미입력: 자료를 넣거나 해당 기간에 자료가 없음을 확인하세요.",
@@ -1051,7 +1122,7 @@ impl Store {
         let prev = Self::read(c, code, y - 1)?
             .filter(|p| p.current.ledger.deferred && p.current.status[0][12] != Status::Missing);
         let data = &mut b.current;
-        let mut mask = [[false; 13]; 6];
+        let mut mask = [[false; 13]; KINDS];
         mask[0][0] = true;
         let Some(prev) = prev else {
             if b.carry_bound {

@@ -100,12 +100,14 @@ async function browser(manual = false, start = scoped) {
       xlsx: (head, rows) => xlsx(payrollGrid(head, rows)),
       screen: (fn) => { monthlyScreen = fn; },
       ApiError,
-      yearly: { daily, exits, business, other, retirement },
+      yearly: { daily, exits, business, other, retirement, interest },
+      interestScreen,
       screens: (fn) => {
         dailyScreen = (c) => fn("일용직", c);
         exitsScreen = (c) => fn("중도퇴사자", c);
         incomeList = (c, menu, kind) => fn(kind, c);
         retirementScreen = (c) => fn("퇴직소득", c);
+        interestScreen = (c) => fn("이자배당소득", c);
       },
     };
     window.answers = (byKind) => {
@@ -127,6 +129,19 @@ async function browser(manual = false, start = scoped) {
         if (step[2] !== "monthly") step[1] = async () => { entered.push(step[2]); return NONE; };
       }
       return { fetched, entered };
+    };
+    window.interestScenario = async (blank, ctx, stuck) => {
+      const got = [], steps = [];
+      let residence = "1.거주";
+      menu = async (_, name) => { steps.push(name); };
+      fullYear = typeIn = dismiss = async () => {};
+      document.querySelectorAll = () => ["1.지급", "2024.01", "2024.12", residence, "전체"].map((textContent, left) =>
+        ({ offsetParent: 1, textContent, getBoundingClientRect: () => ({ left, top: 0 }) }));
+      choose = async (control, match) => { if (!stuck && control.textContent === residence && match("2.비거주")) residence = "2.비거주"; };
+      queryOrFail = async () => { steps.push("조회 " + residence); };
+      annualGrid = async () => (blank.includes(residence.slice(0, 2)) ? null : {});
+      exportGrid = async (g, dy, path) => { got.push(path); };
+      return { result: await window.direct.interestScreen(ctx), got, steps };
     };
     window.grid = (canvas) => {
       quiet = async () => {};
@@ -362,7 +377,7 @@ test("앱 연결이 끊기면 대기 중인 파일의 경로를 해제하고 즉
   }), /연결/);
 });
 
-test("정상 실행은 급여대장 12개월과 나머지 5종을 한 번씩 전달한다", async () => {
+test("정상 실행은 급여대장 12개월과 나머지 6종을 한 번씩 전달한다", async () => {
   const b = await browser();
   const files = [];
   for (let month = 1; month <= 12; month++) {
@@ -370,7 +385,7 @@ test("정상 실행은 급여대장 12개월과 나머지 5종을 한 번씩 전
     await b.get("pay/{name}", () => b.offer("가상상사-" + suffix).complete(), suffix);
     files.push("pay/가상상사-" + suffix);
   }
-  for (const kind of ["일용직", "중도퇴사자", "사업소득", "기타소득", "퇴직소득"]) {
+  for (const kind of ["일용직", "중도퇴사자", "사업소득", "기타소득", "퇴직소득", "이자배당소득"]) {
     const path = "pay/가상-" + kind + "-2026.xlsx";
     await b.get(path, () => b.offer("export.xlsx").complete());
     files.push(path);
@@ -506,11 +521,11 @@ test("확인 번호 없이 받기·구버전 명령·잘못된 월로는 한 달
   assert.equal(b.activated.length, 0);
 });
 
-test("급여대장은 앱이 허용한 귀속월만, 연간 5종은 각각 한 번, 빈 표는 별도 응답", async () => {
+test("급여대장은 앱이 허용한 귀속월만, 연간 6종은 각각 한 번, 빈 표는 별도 응답", async () => {
   for (const months of [[7, 10, 12], [6, 7, 8, 9, 10, 11], []]) {
     const b = await browser(true);
     const { fetched, entered } = b.env.window.scenario();
-    const annual = ["daily", "exits", "business", "other", "retirement"];
+    const annual = ["daily", "exits", "business", "other", "retirement", "interest"];
     await b.send({ type: "probe", id: 1 });
     const result = await b.send({ ...scoped, months, kinds: ["monthly", ...annual] });
     assert.equal(result.type, "done");
@@ -844,14 +859,17 @@ test("서버 연결 오류·5xx는 새 서명으로 다시 보내고, 거절(4xx
   assert.equal(refused.calls.length, 1);
 });
 
-// ---------- 나머지 자료(일용직·중도퇴사자·사업소득·기타소득·퇴직소득) 서버에서 받기 ----------
+// ---------- 나머지 자료(일용직·중도퇴사자·사업소득·기타소득·퇴직소득·이자배당소득) 서버에서 받기 ----------
 // 가짜 위하고 답(가상상사 2024, fixtures/full과 같은 가짜 사람·금액). 받은 엑셀은 direct/ 고정 파일과 바이트까지 같아야 하고,
 // parity.rs가 그 파일들을 Taxass로 읽어 화면에서 받은 파일과 같은 집계가 되는지 본다.
 const ANSWERS = JSON.parse(readFileSync(join(__dirname, "direct", "가상상사-서버응답.json"), "utf8"));
-const YEARLY = [["daily", "일용직"], ["exits", "중도퇴사자"], ["business", "사업소득"], ["other", "기타소득"], ["retirement", "퇴직소득"]];
+const INTEREST = "/smarta/swet0113/inter/tab01";
+const YEARLY = [["daily", "일용직"], ["exits", "중도퇴사자"], ["business", "사업소득"], ["other", "기타소득"], ["retirement", "퇴직소득"], ["interest", "이자배당소득"]];
+// 이자배당소득은 거주(0)·비거주(1)를 따로 묻는다.
+const yearlyAnswer = ({ u, form }) => u.pathname === INTEREST ? ANSWERS[INTEREST][form.get("yn_resident")] : ANSWERS[u.pathname];
 const year2024 = (extra = {}) => ({ ...job([]), year: "2024", folder: "Taxass 급여자료/가상상사 2024", ...extra });
 const browser2024 = () => browser(false, { ...scoped, year: 2024, kinds: YEARLY.map(([key]) => key) });
-function yearlyServer(b, answer = ({ u }) => ANSWERS[u.pathname]) {
+function yearlyServer(b, answer = yearlyAnswer) {
   const s = server(b, answer);
   const seen = PAGE_REQUESTS.map((name) => ({ name: name.replace("ym_insa=2026", "ym_insa=2024") }));
   b.env.performance = { getEntriesByType: () => seen };
@@ -864,7 +882,7 @@ function yearlyServer(b, answer = ({ u }) => ANSWERS[u.pathname]) {
   return s;
 }
 
-test("나머지 다섯 자료도 서버에서 받아 위하고 화면 엑셀과 같은 칸으로 저장한다", async () => {
+test("나머지 여섯 자료도 서버에서 받아 위하고 화면 엑셀과 같은 칸으로 저장한다", async () => {
   const b = await browser2024();
   const s = yearlyServer(b);
   const screens = [];
@@ -877,12 +895,15 @@ test("나머지 다섯 자료도 서버에서 받아 위하고 화면 엑셀과 
   assert.deepEqual(s.calls.map((c) => [c.u.pathname, c.init.method]), [
     ["/smarta/swsa0113/payment/", "GET"], ["/smarta/swym0102/", "GET"], ["/smarta/swbu0103/tab1/", "POST"],
     ["/smarta/swet0107/other/tab01", "POST"], ["/smarta/swre0103/retire/", "POST"],
+    [INTEREST, "POST"], [INTEREST, "POST"],
   ]);
   const f = s.calls.map((c) => c.form);
   assert.deepEqual([f[0].get("dm_fndbegin"), f[0].get("dm_fndend"), f[0].get("str_2")], ["202401", "202412", "20250131"]);
   assert.deepEqual([f[1].get("dt_from"), f[1].get("dt_to"), f[1].get("ty_gubn")], ["202401", "202412", "0"]);
   assert.deepEqual([f[2].get("dt_from"), f[2].get("dt_to"), f[3].get("dt_from"), f[3].get("dt_to")], ["202401", "202412", "202401", "202412"]);
   assert.deepEqual([f[4].get("dt_payfrom"), f[4].get("dt_payto")], ["202401", "202412"]);
+  assert.deepEqual(f.slice(5).map((x) => ["yn_resident", "dt_from", "dt_to", "ty_gijun", "cd_etemps"].map((k) => x.get(k))),
+    [["0", "202401", "202412", "1", "all"], ["1", "202401", "202412", "1", "all"]]);
   for (const c of s.calls) assert.equal(c.form.get("ym_insa"), "2024");
   for (const [, kind] of YEARLY) {
     const name = `가상상사-${kind}-2024.xlsx`;
@@ -918,18 +939,23 @@ test("서버 자료 엑셀은 위하고처럼 글자는 글자 칸, 금액은 �
   const retirement = await sheet("퇴직소득");
   assert.deepEqual(["A1", "C1", "D1", "A2", "B2", "C2", "F2", "B6", "I6", "K6"].map((a) => cell(retirement, a)),
     ["글자:구분", "글자:Code", "글자:사원명", "글자:근로", "글자:퇴직", "글자:102", "글자:2024-05", "글자:순인원(총인원):4명(4명)", "글자:3,800,000", "글자:3,000"]);
+  // 거주 6줄 뒤에 비거주 1줄. 합계는 두 답을 더하고, 소득/법인세 합계는 소득세와 법인세를 더한 값이다.
+  const interest = await sheet("이자배당소득");
+  assert.deepEqual(["H1", "J1", "L1", "N1", "O1", "P1", "C2", "N2", "O5", "O7", "N8", "C9", "D9", "H9", "J9", "K9", "L9", "P9", "P10"].map((a) => cell(interest, a)),
+    ["글자:지급총액", "글자:소득/법인세", "글자:농특세", "글자:거주구분", "글자:사업자등록번호", "글자:법인세", "글자:800101-*******", "글자:거주", undefined, "글자:1238100001", "글자:비거주",
+      "글자:연간소득계", "글자:(소득자 : 5 (건수 : 6)) / (소득자 : 1 (건수 : 1))", "글자:7,800,000", "글자:1,195,000", "글자:119,500", "글자:3,600", "숫자:420000", undefined]);
 });
 
 test("서버 자료가 없으면 파일을 만들지 않고, 일용직은 일괄입력 자료가 없을 때 화면으로 받는다", async () => {
   const b = await browser2024();
   const empty = { "/smarta/swsa0113/payment/": { grp3: [] }, "/smarta/swsa0108/submission/": { grp3: [] }, "/smarta/swym0102/": [], "/smarta/swbu0103/tab1/": { tab1_up: [], tab1_down: [] },
-    "/smarta/swet0107/other/tab01": { data: [], footer: [] }, "/smarta/swre0103/retire/": { grp1: [], grp2: [], grp3: false } };
+    "/smarta/swet0107/other/tab01": { data: [], footer: [] }, "/smarta/swre0103/retire/": { grp1: [], grp2: [], grp3: false }, [INTEREST]: { data: [], footer: [] } };
   const s = yearlyServer(b, ({ u }) => empty[u.pathname]);
   const screens = [];
   b.env.window.direct.screens(async (kind) => { screens.push(kind); return { state: "got", text: "화면에서 받음" }; });
   const got = [];
   for (const [key] of YEARLY) got.push((await b.env.window.direct.yearly[key](year2024())).state);
-  assert.deepEqual(got, ["got", ...Array(4).fill("none")]);
+  assert.deepEqual(got, ["got", ...Array(5).fill("none")]);
   assert.deepEqual(screens, ["일용직"]);
   assert.deepEqual(s.saved, []);
 });
@@ -980,6 +1006,32 @@ test("서버가 막히면 그 자료만 화면으로 받고, 2021년 전 사업�
   assert.equal(await old.env.window.direct.yearly.business(before), "사업소득");
   assert.equal(await old.env.window.direct.yearly.other(before), "기타소득");
   assert.deepEqual(t.calls, []);
+});
+
+test("이자배당소득: 비거주자만 있어도 받고, 비거주 조회가 막히면 거주자만으로 끝내지 않는다", async () => {
+  const only = await browser2024();
+  const s = yearlyServer(only, ({ form }) => (form.get("yn_resident") === "1" ? ANSWERS[INTEREST][1] : { data: [], footer: [] }));
+  assert.deepEqual({ ...await only.env.window.direct.yearly.interest(year2024()) }, { state: "got", text: "서버에서 받음" });
+  const xml = sheetXml(Buffer.from(await s.bytes["가상상사-이자배당소득-2024.xlsx"].arrayBuffer()));
+  assert.ok(xml.includes("VIRTUAL PERSON") && xml.includes("비거주") && !xml.includes("배당갑"));
+
+  const b = await browser2024();
+  const t = yearlyServer(b, ({ form }) => (form.get("yn_resident") === "1" ? 403 : ANSWERS[INTEREST][0]));
+  b.env.window.direct.screens(async (kind) => kind + " 화면");
+  assert.equal(await b.env.window.direct.yearly.interest(year2024()), "이자배당소득 화면");
+  assert.deepEqual(t.saved, []);
+});
+
+test("이자배당소득 화면 방식은 거주와 비거주를 따로 조회해 이름이 다른 파일로 받는다", async () => {
+  for (const [blank, files] of [[[], ["이자배당소득", "이자배당소득(비거주)"]], [["1."], ["이자배당소득(비거주)"]], [["1.", "2."], []]]) {
+    const b = await browser2024();
+    const { got, result, steps } = await b.env.window.interestScenario([...blank], year2024());
+    assert.deepEqual([...got], files.map((kind) => `Taxass 급여자료/가상상사 2024/가상상사-${kind}-2024.xlsx`));
+    assert.equal(result.state, files.length ? "got" : "none");
+    assert.deepEqual([...steps], ["이자배당소득조회", "조회 1.거주", "조회 2.비거주"]);
+  }
+  const stuck = await browser2024();
+  await assert.rejects(stuck.env.window.interestScenario([], year2024(), true), /구분을 '2\.비거주'로 바꾸지 못했습니다/);
 });
 
 test("중도퇴사자는 익월지급이면 다음 해 1월까지 묻고, 12개월 모두 급여가 없으면 묻지 않는다", async () => {

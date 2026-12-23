@@ -88,7 +88,7 @@ fn lock_draft_cancel_confirm_and_separate_filing_record() {
         First,
         &[mock(MONTHLY, 1, 100), mock(EXITS, 0, 0), mock(RETIREMENT, 0, 200)],
         &[2, 3, 4, 5, 6],
-        &[1, 2, 3],
+        &[1, 2, 3, 6],
     );
     close(&mut db, &mut b, First);
     assert_eq!(b.months(All).unwrap(), (7..=12).collect::<Vec<_>>());
@@ -111,7 +111,7 @@ fn lock_draft_cancel_confirm_and_separate_filing_record() {
     let revision = *b.pending().keys().next().unwrap();
     db.change(&mut b, Change::Filed(revision)).unwrap();
     assert!(db.change(&mut b, Change::Filed(revision)).is_err());
-    import(&mut db, &mut b, Second, &[mock(MONTHLY, 7, 900)], &[8, 9, 10, 11, 12], &[1, 2, 3, 4, 5]);
+    import(&mut db, &mut b, Second, &[mock(MONTHLY, 7, 900)], &[8, 9, 10, 11, 12], &[1, 2, 3, 4, 5, 6]);
     assert_eq!(b.original().unwrap().v[7], b.ledger().v[7]);
     close(&mut db, &mut b, Second);
     assert_eq!(b.original().unwrap().v[1][3], Some(100));
@@ -132,7 +132,7 @@ fn carry_is_per_company_once_and_locked_on_following_year() {
     assert_eq!(next.version(), again.version());
     assert_eq!(again.ledger().v[0][3], Some(12345));
     assert_eq!(again.ledger().annual(3), 0);
-    import(&mut db, &mut again, First, &[], &[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5]);
+    import(&mut db, &mut again, First, &[], &[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5, 6]);
     close(&mut db, &mut again, First);
     assert!(db.change(&mut b, Change::Import(All, Batch { empty_pay: &[12], ..Default::default() })).is_err());
     let b = db.load(company("A"), 2024, true, true).unwrap();
@@ -158,12 +158,12 @@ fn annual_import_does_not_zero_unselected_or_overwrite_closed_rows() {
     for e in &mut expected.employees {
         e.inferred_exit = None;
     }
-    import(&mut db, &mut b, All, &files, &[], &[4, 5]);
+    import(&mut db, &mut b, All, &files, &[], &[4, 5, 6]);
     assert_eq!(b.ledger().v, expected.v);
     assert_eq!(b.ledger().net, expected.net);
     assert_eq!(b.ledger().employees, expected.employees);
     close(&mut db, &mut b, First);
-    import(&mut db, &mut b, All, &[], &[], &[1, 2, 3]);
+    import(&mut db, &mut b, All, &[], &[], &[1, 2, 3, 6]);
     for m in 1..=6 {
         assert_eq!(b.ledger().v[m], expected.v[m]);
     }
@@ -176,7 +176,7 @@ fn annual_import_does_not_zero_unselected_or_overwrite_closed_rows() {
 fn monthly_filer_can_only_correct_explicit_period() {
     let (mut db, _) = setup(false);
     let mut b = db.load(company("A"), 2026, false, true).unwrap();
-    import(&mut db, &mut b, Month(4), &[], &[4], &[1, 2, 3, 4, 5]);
+    import(&mut db, &mut b, Month(4), &[], &[4], &[1, 2, 3, 4, 5, 6]);
     close(&mut db, &mut b, Month(4));
     assert!(!b.ledger().deferred);
     assert_eq!(b.months(First).unwrap(), [1, 2, 3, 5, 6]);
@@ -195,7 +195,7 @@ fn actual_file_reopen_keeps_filings_immutable_and_invalidates_other_windows() {
     {
         let mut db = Store::open(&path).unwrap();
         let mut b = db.load(company("C"), 2024, true, false).unwrap();
-        import(&mut db, &mut b, First, &[mock(MONTHLY, 1, 500)], &[2, 3, 4, 5, 6], &[1, 2, 3, 4, 5]);
+        import(&mut db, &mut b, First, &[mock(MONTHLY, 1, 500)], &[2, 3, 4, 5, 6], &[1, 2, 3, 4, 5, 6]);
         close(&mut db, &mut b, First);
         db.change(&mut b, Change::Correct(First)).unwrap();
         import(&mut db, &mut b, First, &[mock(MONTHLY, 1, 600)], &[], &[]);
@@ -248,7 +248,7 @@ fn changed_carry_refreshes_open_book_but_rejects_manual_shadow() {
 #[test]
 fn current_december_does_not_reopen_other_types_after_both_locks() {
     let (mut db, mut b) = setup(true);
-    import(&mut db, &mut b, All, &[], &(0..=11).collect::<Vec<_>>(), &[1, 2, 3, 4, 5]);
+    import(&mut db, &mut b, All, &[], &(0..=11).collect::<Vec<_>>(), &[1, 2, 3, 4, 5, 6]);
     close(&mut db, &mut b, First);
     close(&mut db, &mut b, Second);
     assert_eq!(b.months(All).unwrap(), [12]);
@@ -274,12 +274,12 @@ fn xlsx_frozen_half_does_not_drift_when_later_payroll_arrives() {
         First,
         &[jan(100, "50"), mock(EXITS, 0, 0), mock(RETIREMENT, 0, 999)],
         &[2, 3, 4, 5, 6],
-        &[1, 2, 3],
+        &[1, 2, 3, 6],
     );
     close(&mut db, &mut b, First);
     let (_, before) = b.review("").unwrap();
     let original = b.ledger().clone();
-    import(&mut db, &mut b, Second, &[mock(MONTHLY, 7, 450)], &[8, 9, 10, 11, 12], &[1, 2, 3, 4, 5]);
+    import(&mut db, &mut b, Second, &[mock(MONTHLY, 7, 450)], &[8, 9, 10, 11, 12], &[1, 2, 3, 4, 5, 6]);
     let (_, after) = b.review("").unwrap();
     assert_eq!(&before[0].1[6..13], &after[0].1[6..13]);
     assert_eq!(b.ledger().v[1], original.v[1]);
@@ -313,7 +313,7 @@ fn partial_year_cutoff_is_not_an_exit_and_later_salary_can_resolve_it() {
     let (mut db, mut b) = setup(false);
     let mut files: Vec<_> = (1..=6).map(|m| mock(MONTHLY, m, 450_000)).collect();
     files.extend(annual_exit("2024-10", None));
-    import(&mut db, &mut b, First, &files, &[], &[1, 2, 3]);
+    import(&mut db, &mut b, First, &files, &[], &[1, 2, 3, 6]);
     let mut b = db.load(company("A"), 2024, true, false).unwrap();
     let (review, cells) = b.review("").unwrap();
     assert_eq!(b.ledger().exits[0].month, None);
@@ -321,7 +321,7 @@ fn partial_year_cutoff_is_not_an_exit_and_later_salary_can_resolve_it() {
     assert!(exits.iter().any(|r| r[0].0 == "?" && r[3].0 == "2,000,000"));
     assert!(db.change(&mut b, Change::Close(First, &review)).is_err());
     let rest: Vec<_> = (7..=10).map(|m| mock(MONTHLY, m, 450_000)).collect();
-    import(&mut db, &mut b, Second, &rest, &[11, 12], &[1, 2, 3]);
+    import(&mut db, &mut b, Second, &rest, &[11, 12], &[1, 2, 3, 6]);
     assert_eq!(b.ledger().exits.len(), 1);
     assert_eq!(b.ledger().exits[0].month, Some(10));
     assert_eq!(b.ledger().exits[0].retirement, Some([2_000_000, 20, 2]));
@@ -334,14 +334,14 @@ fn partial_year_later_hire_does_not_abort_receipt_or_disappear() {
     let mut other = mock(MONTHLY, 4, 1_240_000);
     other.rows.get_mut(&3).unwrap()[0].1 = "02".into();
     let [list, pay] = annual_exit("2024-10", None);
-    import(&mut db, &mut b, First, &[other, list, pay], &[1, 2, 3, 5, 6], &[1, 2, 3]);
+    import(&mut db, &mut b, First, &[other, list, pay], &[1, 2, 3, 5, 6], &[1, 2, 3, 6]);
     assert_eq!(b.ledger().v[4][3], Some(1_240_000));
     let (review, cells) = b.review("").unwrap();
     let exits = &cells.iter().find(|(n, _)| n == "퇴직소득").unwrap().1;
     assert!(exits.iter().any(|r| r[0].0 == "?" && r[3].0 == "2,000,000"));
     assert!(db.change(&mut b, Change::Close(First, &review)).is_err());
     let [list, pay] = annual_exit("2024-10", None);
-    import(&mut db, &mut b, Second, &[mock(MONTHLY, 10, 450_000), list, pay], &[7, 8, 9, 11, 12], &[1, 2, 3]);
+    import(&mut db, &mut b, Second, &[mock(MONTHLY, 10, 450_000), list, pay], &[7, 8, 9, 11, 12], &[1, 2, 3, 6]);
     assert_eq!(b.ledger().exits.len(), 1);
     assert_eq!(b.ledger().exits[0].month, Some(10));
     close(&mut db, &mut b, First);
@@ -354,7 +354,7 @@ fn partial_year_explicit_exit_respects_close_and_never_uses_payment_as_exit() {
         let (mut db, mut b) = setup(false);
         let mut files: Vec<_> = (1..=6).map(|m| mock(MONTHLY, m, 450_000)).collect();
         files.extend(annual_exit(paid, Some(left)));
-        import(&mut db, &mut b, First, &files, &[], &[1, 2, 3]);
+        import(&mut db, &mut b, First, &files, &[], &[1, 2, 3, 6]);
         assert_eq!(b.ledger().exits.iter().any(|x| x.month == Some(6)), month == 6);
         if month == 6 {
             assert_eq!(b.ledger().v[6][8], Some(2_700_000));
@@ -363,7 +363,7 @@ fn partial_year_explicit_exit_respects_close_and_never_uses_payment_as_exit() {
         let before = b.ledger().v[6];
         let mut rest: Vec<_> = (7..=month).map(|m| mock(MONTHLY, m, 450_000)).collect();
         rest.extend(annual_exit(paid, Some(left)));
-        import(&mut db, &mut b, Second, &rest, &(month + 1..=12).collect::<Vec<_>>(), &[1, 2, 3]);
+        import(&mut db, &mut b, Second, &rest, &(month + 1..=12).collect::<Vec<_>>(), &[1, 2, 3, 6]);
         assert_eq!(b.ledger().exits.len(), 1);
         assert_eq!(b.ledger().exits[0].month, Some(month));
         assert_eq!(b.ledger().v[6], before);
@@ -375,9 +375,9 @@ fn partial_year_explicit_exit_respects_close_and_never_uses_payment_as_exit() {
 fn open_earlier_exit_is_rechecked_on_salary_only_import() {
     let (mut db, mut b) = setup(false);
     let [list, pay] = annual_exit("2024-10", None);
-    import(&mut db, &mut b, First, &[mock(MONTHLY, 4, 300_000), list, pay], &[1, 2, 3, 5, 6], &[1, 2, 3]);
+    import(&mut db, &mut b, First, &[mock(MONTHLY, 4, 300_000), list, pay], &[1, 2, 3, 5, 6], &[1, 2, 3, 6]);
     assert_eq!(b.ledger().exits[0].month, Some(4));
-    import(&mut db, &mut b, Second, &[mock(MONTHLY, 10, 400_000)], &[7, 8, 9, 11, 12], &[1, 2, 3]);
+    import(&mut db, &mut b, Second, &[mock(MONTHLY, 10, 400_000)], &[7, 8, 9, 11, 12], &[1, 2, 3, 6]);
     assert_eq!(b.ledger().exits[0].month, Some(10));
     assert_eq!(b.ledger().v[4][7], Some(0));
     assert_eq!(b.ledger().v[10][8], Some(700_000));
@@ -389,7 +389,7 @@ fn open_earlier_exit_is_rechecked_on_salary_only_import() {
 fn next_month_absence_resolves_true_june_exit_without_backdating_payment() {
     let (mut db, mut b) = setup(false);
     let [list, pay] = annual_exit("2024-07", None);
-    import(&mut db, &mut b, First, &[mock(MONTHLY, 6, 700_000), list, pay], &[1, 2, 3, 4, 5], &[1, 2, 3]);
+    import(&mut db, &mut b, First, &[mock(MONTHLY, 6, 700_000), list, pay], &[1, 2, 3, 4, 5], &[1, 2, 3, 6]);
     assert!(b.pending_exit_at(6));
     import(&mut db, &mut b, Second, &[], &[7], &[]);
     assert_eq!(b.ledger().exits[0].month, Some(6));
@@ -402,7 +402,7 @@ fn next_month_absence_resolves_true_june_exit_without_backdating_payment() {
 #[test]
 fn uncertain_correction_cannot_be_confirmed_and_replacement_can_clear_it() {
     let (mut db, mut b) = setup(false);
-    import(&mut db, &mut b, First, &[mock(MONTHLY, 6, 250_000)], &[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5]);
+    import(&mut db, &mut b, First, &[mock(MONTHLY, 6, 250_000)], &[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5, 6]);
     close(&mut db, &mut b, First);
     db.change(&mut b, Change::Correct(First)).unwrap();
     import(&mut db, &mut b, First, &annual_exit("2024-09", None), &[], &[]);
@@ -421,7 +421,7 @@ fn uncertain_correction_cannot_be_confirmed_and_replacement_can_clear_it() {
 #[test]
 fn reopen_unlocks_one_period_and_the_next_close_takes_the_new_values() {
     let (mut db, mut b) = setup(false);
-    import(&mut db, &mut b, First, &[mock(MONTHLY, 1, 100)], &[2, 3, 4, 5, 6], &[1, 2, 3, 4, 5]);
+    import(&mut db, &mut b, First, &[mock(MONTHLY, 1, 100)], &[2, 3, 4, 5, 6], &[1, 2, 3, 4, 5, 6]);
     assert!(db.change(&mut b, Change::Reopen(First)).is_err());
     close(&mut db, &mut b, First);
     db.change(&mut b, Change::Correct(First)).unwrap();
@@ -442,7 +442,7 @@ fn reopen_unlocks_one_period_and_the_next_close_takes_the_new_values() {
 fn reopening_one_half_keeps_the_other_half_frozen_with_deferred_pay() {
     let (mut db, mut b) = setup(true);
     let files: Vec<_> = (1..=11).map(|m| mock(MONTHLY, m, i64::from(m) * 100)).collect();
-    import(&mut db, &mut b, All, &files, &[0], &[1, 2, 3, 4, 5]);
+    import(&mut db, &mut b, All, &files, &[0], &[1, 2, 3, 4, 5, 6]);
     close(&mut db, &mut b, First);
     close(&mut db, &mut b, Second);
     let before = b.original().unwrap();
@@ -461,7 +461,7 @@ fn only_rows_with_unfilled_open_months_offer_the_no_data_check() {
     import(&mut db, &mut b, All, &[], &[], &[1]);
     assert!(!b.unfilled(All, 1));
     assert!(b.unfilled(All, 2));
-    import(&mut db, &mut b, First, &[], &[1, 2, 3, 4, 5, 6], &[2, 3, 4, 5]);
+    import(&mut db, &mut b, First, &[], &[1, 2, 3, 4, 5, 6], &[2, 3, 4, 5, 6]);
     close(&mut db, &mut b, First);
     assert!(!b.unfilled(First, 2));
     assert!(b.unfilled(All, 2));
@@ -477,7 +477,7 @@ fn books_list_by_company_then_year_and_delete_takes_one_book_with_its_history() 
     db.load(company("A"), 2026, true, false).unwrap();
     let mut b = db.load(company("A"), 2024, true, false).unwrap();
     db.load(other, 2025, true, false).unwrap();
-    import(&mut db, &mut b, First, &[mock(MONTHLY, 1, 100)], &[2, 3, 4, 5, 6], &[1, 2, 3, 4, 5]);
+    import(&mut db, &mut b, First, &[mock(MONTHLY, 1, 100)], &[2, 3, 4, 5, 6], &[1, 2, 3, 4, 5, 6]);
     close(&mut db, &mut b, First);
 
     let list = db.books().unwrap();
@@ -546,7 +546,7 @@ fn year_with(last: u32, last_tax: i64, list: Option<&[[&str; 3]]>) -> (Store, Bo
     if let Some(rows) = list {
         files.push(exit_names(rows));
     }
-    import(&mut db, &mut b, All, &files, &[], &[1, 2, 3, 5]);
+    import(&mut db, &mut b, All, &files, &[], &[1, 2, 3, 5, 6]);
     (db, b)
 }
 fn notes(b: &Book) -> String {
@@ -623,7 +623,7 @@ fn first_half_with_list() -> (Store, Book) {
     let (mut db, mut b) = setup(false);
     let mut files: Vec<Sheet> = (1..=6).map(|m| salary_month(m, 12, 20)).collect();
     files.push(exit_names(&[["01", "가상갑", ""]]));
-    import(&mut db, &mut b, All, &files, &[], &[1, 2, 3, 5]);
+    import(&mut db, &mut b, All, &files, &[], &[1, 2, 3, 5, 6]);
     (db, b)
 }
 
@@ -716,7 +716,7 @@ fn the_settlement_status_file_names_the_leavers_and_their_months() {
     let (mut db, mut b) = setup(false);
     let mut files: Vec<Sheet> = (1..=12).map(|m| salary_month(m, 6, 30)).collect();
     files.push(settlement_status(&[("02", "가상을", "2024-06")]));
-    import(&mut db, &mut b, All, &files, &[], &[1, 2, 3, 5]);
+    import(&mut db, &mut b, All, &files, &[], &[1, 2, 3, 5, 6]);
     let l = b.ledger();
     assert_eq!(l.exits.len(), 1, "합계·총계 묶음은 퇴사자가 아니다");
     assert_eq!((l.exits[0].code.as_str(), l.exits[0].month, l.exits[0].reported_month), ("02", Some(6), Some(6)));
@@ -731,7 +731,7 @@ fn with_deferred_pay_the_settlement_month_is_one_month_after_the_exit() {
     let mut files: Vec<Sheet> = (1..=12).map(|m| salary_month(m, 6, 30)).collect();
     // 02는 6월 귀속 퇴사라 7월에 정산했고, 99는 정산년월 1월(전년도 12월 귀속 퇴사)이라 이 해 명단이 아니다.
     files.push(settlement_status(&[("99", "가상전년", "2024-01"), ("02", "가상을", "2024-07")]));
-    import(&mut db, &mut b, All, &files, &[], &[1, 2, 3, 5]);
+    import(&mut db, &mut b, All, &files, &[], &[1, 2, 3, 5, 6]);
     let l = b.ledger();
     assert_eq!(l.exits.len(), 1);
     assert_eq!((l.exits[0].code.as_str(), l.exits[0].month), ("02", Some(6)));
@@ -742,7 +742,7 @@ fn with_deferred_pay_a_december_leaver_settled_next_january_is_a_december_exit()
     let (mut db, mut b) = setup(true);
     let mut files: Vec<Sheet> = (1..=12).map(|m| salary_month(m, 12, 30)).collect();
     files.push(settlement_status(&[("02", "가상을", "2025-01")]));
-    import(&mut db, &mut b, All, &files, &[], &[1, 2, 3, 5]);
+    import(&mut db, &mut b, All, &files, &[], &[1, 2, 3, 5, 6]);
     let l = b.ledger();
     assert_eq!(l.exits.len(), 1);
     assert_eq!((l.exits[0].code.as_str(), l.exits[0].month), ("02", Some(12)));
@@ -768,9 +768,9 @@ fn audit_rollover_preserves_december_listed_leaver_through_next_close() {
     let (mut db, mut prior) = setup(true);
     let mut files: Vec<_> = (1..=12).map(|m| salary_month(m, 12, 30)).collect();
     files.push(exit_names(&[["02", "가상을", "2024-12-31"]]));
-    import(&mut db, &mut prior, All, &files, &[0], &[1, 2, 3, 5]);
+    import(&mut db, &mut prior, All, &files, &[0], &[1, 2, 3, 5, 6]);
     let mut next = db.load(company("A"), 2025, true, true).unwrap();
-    import(&mut db, &mut next, First, &[], &[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5]);
+    import(&mut db, &mut next, First, &[], &[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5, 6]);
     close(&mut db, &mut next, First);
     let (l, o) = next.output_pair("").unwrap();
     // 일반 소득세·지방세, 퇴사 인원·연간 지급액·소득세·지방세. 양쪽이 모두 0인 이월을 통과시키지 않는다.
@@ -785,11 +785,11 @@ fn audit_rollover_preserves_december_listed_leaver_through_next_close() {
 #[test]
 fn audit_recreated_book_does_not_accept_previous_review() {
     let (mut db, mut old) = setup(false);
-    import(&mut db, &mut old, First, &[mock(MONTHLY, 1, 100)], &[2, 3, 4, 5, 6], &[1, 2, 3, 4, 5]);
+    import(&mut db, &mut old, First, &[mock(MONTHLY, 1, 100)], &[2, 3, 4, 5, 6], &[1, 2, 3, 4, 5, 6]);
     let review = old.review("").unwrap().0;
     db.delete("A", 2024).unwrap();
     let mut new = db.load(company("A"), 2024, true, false).unwrap();
-    import(&mut db, &mut new, First, &[mock(MONTHLY, 1, 900)], &[2, 3, 4, 5, 6], &[1, 2, 3, 4, 5]);
+    import(&mut db, &mut new, First, &[mock(MONTHLY, 1, 900)], &[2, 3, 4, 5, 6], &[1, 2, 3, 4, 5, 6]);
     assert!(db.change(&mut new, Change::Close(First, &review)).is_err());
     assert!(db.change(&mut old, Change::Import(First, Batch::default())).is_err());
     close(&mut db, &mut new, First);
@@ -819,7 +819,7 @@ fn audit_retirement_with_name_and_money_without_code_is_not_an_empty_period() {
             &mut book,
             Change::Import(
                 First,
-                Batch { files: &files, empty_pay: &[2, 3, 4, 5, 6], empty_types: &[1, 2, 3], mapped: true },
+                Batch { files: &files, empty_pay: &[2, 3, 4, 5, 6], empty_types: &[1, 2, 3, 6], mapped: true },
             ),
         )
         .expect_err("식별 불가 개인행");
@@ -861,7 +861,7 @@ fn removing_source_book_does_not_change_closed_carry() {
     let (mut db, mut prior) = setup(true);
     import(&mut db, &mut prior, All, &[mock(MONTHLY, 12, 500)], &[], &[]);
     let mut next = db.load(company("A"), 2025, true, true).unwrap();
-    import(&mut db, &mut next, First, &[], &[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5]);
+    import(&mut db, &mut next, First, &[], &[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5, 6]);
     close(&mut db, &mut next, First);
     db.delete("A", 2024).unwrap();
     let next = db.load(company("A"), 2025, true, true).unwrap();

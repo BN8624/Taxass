@@ -20,7 +20,12 @@ pub const OTHER: &str = "기타소득";
 pub const EXITS: &str = "중도퇴사자";
 /// 퇴직소득 지급 내역(Code·사원명·퇴직금·소득세·지방소득세). 원본 Payroll에는 없는 유형이다.
 pub const RETIREMENT: &str = "퇴직소득";
-pub const TYPES: [&str; 6] = [MONTHLY, DAILY, BUSINESS, OTHER, EXITS, RETIREMENT];
+/// 이자배당소득(거주·비거주). 원본 Payroll에는 없는 유형이다. [PAY-D18]
+pub const INTEREST: &str = "이자배당소득";
+/// 화면에서 비거주만 조회해 받은 이자배당소득 파일의 이름 가운데 말
+const INTEREST_NONRESIDENT: &str = "이자배당소득(비거주)";
+/// 신고 마감 장부의 상태 배열이 이 순서로 저장된다. 뒤에만 더한다.
+pub const TYPES: [&str; 7] = [MONTHLY, DAILY, BUSINESS, OTHER, EXITS, RETIREMENT, INTEREST];
 
 /// 한 행의 셀: (열 번호, 값). 엑셀에 나온 순서를 지킨다(머리글을 앞에서부터 찾기 때문).
 pub type Row = Vec<(u32, String)>;
@@ -235,6 +240,9 @@ impl Sheet {
                 s.kind = OTHER;
             } else if s.header(1, "지급월") > 0 && s.header(1, "총지급액(과세소득)") > 0 {
                 s.kind = DAILY;
+            } else if s.header(1, "소득자명") > 0 && s.header(1, "소득구분") > 0 && s.header(1, "지급총액") > 0
+            {
+                s.kind = INTEREST;
             } else if s.header(1, "소득자명") > 0 && s.header(1, "지급년월일") > 0 {
                 s.kind = BUSINESS;
             } else if s.header(1, "Code") > 0 && s.header(1, "퇴직금") > 0 && s.header(1, "지방소득세") > 0 {
@@ -248,7 +256,7 @@ impl Sheet {
             if !s.kind.is_empty() && s.kind != MONTHLY {
                 let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 if let Some(m) = RE_NAMED.captures(&stem)
-                    && &m[2] == s.kind
+                    && (&m[2] == s.kind || (s.kind == INTEREST && &m[2] == INTEREST_NONRESIDENT))
                 {
                     s.employer = m[1].trim().to_string();
                     s.payroll_year = m[3].parse().expect("네 자리 연도");
@@ -272,9 +280,22 @@ impl Sheet {
         // 익월지급이면 전년도 12월 급여대장도 함께 넣으므로 연도까지 구분한다.
         if self.kind == MONTHLY {
             format!("{}{:04}{:02}", self.kind, self.payroll_year, self.month)
+        } else if self.is_nonresident() {
+            INTEREST_NONRESIDENT.to_string()
         } else {
             self.kind.to_string()
         }
+    }
+
+    /// 화면에서 비거주만 조회해 받은 이자배당소득 파일인지(파일 이름으로만 안다)
+    pub(crate) fn is_nonresident(&self) -> bool {
+        self.kind == INTEREST
+            && self.path.file_stem().is_some_and(|n| n.to_string_lossy().contains(INTEREST_NONRESIDENT))
+    }
+
+    /// 줄마다 거주·비거주가 적힌 도우미 파일인지. 이 파일 하나에 둘 다 들어 있다.
+    pub(crate) fn has_residence(&self) -> bool {
+        self.header(1, "거주구분") > 0
     }
 
     pub fn at(&self, row: u32, col: u32) -> &str {

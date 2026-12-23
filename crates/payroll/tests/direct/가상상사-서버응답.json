@@ -655,5 +655,225 @@
    }
   ],
   "grp3": false
+ },
+ "/smarta/swet0113/inter/tab01": {
+  "0": {
+   "data": [
+    {
+     "nm_krname": "배당갑",
+     "yn_for": "0",
+     "no_social": "8001011000001",
+     "no_biz": null,
+     "cd_income": "151",
+     "nm_income": "내국법인 배당ㆍ분배금",
+     "income_string": "[151] 내국법인 배당ㆍ분배금",
+     "ym_rvrs": "202403",
+     "pay_string": "20240331",
+     "ym_jigup": "",
+     "am_pay": 1000000,
+     "rt_tax": 14,
+     "am_income": 140000,
+     "am_inhabit": 14000,
+     "am_farm": 0,
+     "am_chain": 846000,
+     "yn_resident": "0",
+     "ord_scate": "0"
+    },
+    {
+     "nm_krname": "배당을",
+     "yn_for": "0",
+     "no_social": "8102022000002",
+     "no_biz": null,
+     "cd_income": "151",
+     "nm_income": "내국법인 배당ㆍ분배금",
+     "income_string": "[151] 내국법인 배당ㆍ분배금",
+     "ym_rvrs": "202403",
+     "pay_string": "20240331",
+     "ym_jigup": "",
+     "am_pay": 2000000,
+     "rt_tax": 14,
+     "am_income": 280000,
+     "am_inhabit": 28000,
+     "am_farm": 0,
+     "am_chain": 1692000,
+     "yn_resident": "0",
+     "ord_scate": "0"
+    },
+    {
+     "nm_krname": "배당갑",
+     "yn_for": "0",
+     "no_social": "8001011000001",
+     "no_biz": null,
+     "cd_income": "151",
+     "nm_income": "내국법인 배당ㆍ분배금",
+     "income_string": "[151] 내국법인 배당ㆍ분배금",
+     "ym_rvrs": "202403",
+     "pay_string": "20240331",
+     "ym_jigup": "",
+     "am_pay": 500000,
+     "rt_tax": 14,
+     "am_income": 70000,
+     "am_inhabit": 7000,
+     "am_farm": 0,
+     "am_chain": 423000,
+     "yn_resident": "0",
+     "ord_scate": "0"
+    },
+    {
+     "nm_krname": "이자갑",
+     "yn_for": "0",
+     "no_social": "7003031000003",
+     "no_biz": "          ",
+     "cd_income": "122",
+     "nm_income": "비영업대금의 이익",
+     "income_string": "[122] 비영업대금의 이익",
+     "ym_rvrs": "202412",
+     "pay_string": "20241220",
+     "ym_jigup": "",
+     "am_pay": 400000,
+     "rt_tax": 25,
+     "am_income": 100000,
+     "am_inhabit": 10000,
+     "am_farm": 3600,
+     "am_chain": 286400,
+     "yn_resident": "0",
+     "ord_scate": "0"
+    },
+    {
+     "nm_krname": "이자을",
+     "yn_for": "0",
+     "no_social": "7104042000004",
+     "no_biz": null,
+     "cd_income": "122",
+     "nm_income": "비영업대금의 이익",
+     "income_string": "[122] 비영업대금의 이익",
+     "ym_rvrs": "202312",
+     "pay_string": "20240110",
+     "ym_jigup": "",
+     "am_pay": 100000,
+     "rt_tax": 25,
+     "am_income": 25000,
+     "am_inhabit": 2500,
+     "am_farm": 0,
+     "am_chain": 72500,
+     "yn_resident": "0",
+     "ord_scate": "0"
+    },
+    {
+     "nm_krname": "가상투자(주)",
+     "yn_for": "0",
+     "no_social": "1101110000001",
+     "no_biz": "1238100001",
+     "cd_income": "151",
+     "nm_income": "내국법인 배당ㆍ분배금",
+     "income_string": "[151] 내국법인 배당ㆍ분배금",
+     "ym_rvrs": "202408",
+     "pay_string": "20240820",
+     "ym_jigup": "",
+     "am_pay": 3000000,
+     "rt_tax": 14,
+     "am_income": 420000,
+     "am_inhabit": 42000,
+     "am_farm": 0,
+     "am_chain": 2538000,
+     "yn_resident": "0",
+     "ord_scate": "0"
+    }
+   ],
+   "footer": [
+    {
+     "p_str_gubun": "(소득자 : 5 (건수 : 6))",
+     "p_count": 6,
+     "p_etemp": 5,
+     "p_sum_pay": 7000000,
+     "p_sum_income": 615000,
+     "p_sum_corp": 420000,
+     "p_sum_inhabit": 103500,
+     "p_sum_farm": 3600,
+     "p_sum_chain": 5857900
+    },
+    {
+     "p_str_gubun": "",
+     "p_count": 0,
+     "p_etemp": 0,
+     "p_sum_pay": 0,
+     "p_sum_income": 0,
+     "p_sum_corp": 0,
+     "p_sum_inhabit": 0,
+     "p_sum_farm": 0,
+     "p_sum_chain": 0
+    },
+    {
+     "p_str_gubun": "(소득자 : 5 (건수 : 6))",
+     "p_count": 6,
+     "p_etemp": 5,
+     "p_sum_pay": 7000000,
+     "p_sum_income": 615000,
+     "p_sum_corp": 420000,
+     "p_sum_inhabit": 103500,
+     "p_sum_farm": 3600,
+     "p_sum_chain": 5857900
+    }
+   ]
+  },
+  "1": {
+   "data": [
+    {
+     "nm_krname": "VIRTUAL PERSON",
+     "yn_for": "1",
+     "no_social": "8505057000005",
+     "no_biz": null,
+     "cd_income": "151",
+     "nm_income": "내국법인 배당ㆍ분배금",
+     "income_string": "[151] 내국법인 배당ㆍ분배금",
+     "ym_rvrs": "202408",
+     "pay_string": "20240820",
+     "ym_jigup": "",
+     "am_pay": 800000,
+     "rt_tax": 20,
+     "am_income": 160000,
+     "am_inhabit": 16000,
+     "am_farm": 0,
+     "am_chain": 624000,
+     "yn_resident": "1",
+     "ord_scate": "0"
+    }
+   ],
+   "footer": [
+    {
+     "p_str_gubun": "(소득자 : 1 (건수 : 1))",
+     "p_count": 1,
+     "p_etemp": 1,
+     "p_sum_pay": 800000,
+     "p_sum_income": 160000,
+     "p_sum_corp": 0,
+     "p_sum_inhabit": 16000,
+     "p_sum_farm": 0,
+     "p_sum_chain": 624000
+    },
+    {
+     "p_str_gubun": "",
+     "p_count": 0,
+     "p_etemp": 0,
+     "p_sum_pay": 0,
+     "p_sum_income": 0,
+     "p_sum_corp": 0,
+     "p_sum_inhabit": 0,
+     "p_sum_farm": 0,
+     "p_sum_chain": 0
+    },
+    {
+     "p_str_gubun": "(소득자 : 1 (건수 : 1))",
+     "p_count": 1,
+     "p_etemp": 1,
+     "p_sum_pay": 800000,
+     "p_sum_income": 160000,
+     "p_sum_corp": 0,
+     "p_sum_inhabit": 16000,
+     "p_sum_farm": 0,
+     "p_sum_chain": 624000
+    }
+   ]
+  }
  }
 }

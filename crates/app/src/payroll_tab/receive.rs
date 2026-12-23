@@ -11,7 +11,8 @@ pub(super) fn kind_names(kinds: &[&str]) -> String {
     kinds.iter().filter_map(|key| KEYS.iter().position(|k| k == key).map(|i| TYPES[i])).collect::<Vec<_>>().join(" · ")
 }
 
-const STEP_LABELS: [&str; 6] = ["월별 급여대장", "일용직", "중도퇴사자", "사업소득", "기타소득", "퇴직소득"];
+const STEP_LABELS: [&str; 7] =
+    ["월별 급여대장", "일용직", "중도퇴사자", "사업소득", "기타소득", "퇴직소득", "이자배당소득"];
 
 /// 도우미가 알린 상태 글자가 자료 이름인지("월별 급여대장 3월", "일용직 다시" 등). 화면에 `받는 중`을 붙일 때만 쓴다.
 pub(super) fn is_step(status: &str) -> bool {

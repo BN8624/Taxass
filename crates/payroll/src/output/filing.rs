@@ -1,6 +1,7 @@
 //! 같은 양식에서 정정 전후를 대조한다. 표의 숫자와 수식은 당초 신고값이고, 바뀐 칸 위 빨간 윗줄의 정정값도
 //! 같은 회계 서식의 숫자다. 계·총계의 SUM·COUNT 범위는 빨간 윗줄을 건너뛰도록 나눈다.
 
+use super::people::{Key, MonthLabel};
 use super::*;
 use std::collections::{BTreeMap, HashSet};
 
@@ -10,21 +11,6 @@ pub use preview::{Preview, Sheets, preview};
 const RED: &str = "FFB91C1C";
 static RANGE_OR_CELL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b(\$?)([A-Z]{1,3})(\$?)(\d+)(?::(\$?)([A-Z]{1,3})(\$?)(\d+))?\b").unwrap());
-
-#[derive(Clone, Hash, Eq, PartialEq)]
-pub(super) enum ExitKey {
-    Person(Option<u32>, String),
-    Month(u32),
-    Half(u32),
-}
-
-impl ExitKey {
-    pub(super) fn person(x: &Exit) -> Self {
-        let code =
-            if x.code.trim().is_empty() { format!("이름:{}", x.name) } else { format!("코드:{}", x.code.trim()) };
-        Self::Person(x.month, code)
-    }
-}
 
 // [PAY-D16]
 #[derive(Clone)]
@@ -105,74 +91,46 @@ impl Changes {
             set_text(grid, "A4", "12");
         }
 
-        // 퇴직소득은 행 번호 대조 금지: 인원이 바뀌거나 명단 순서가 달라질 수 있다.
-        let prior: HashMap<_, _> = old.exit_keys.iter().map(|(&r, k)| (k, r)).collect();
-        let present: HashSet<_> = new.exit_keys.values().collect();
-        if prior.len() != old.exit_keys.len() || present.len() != new.exit_keys.len() {
+        // 사람 목록은 행 번호 대조 금지: 인원이 바뀌거나 명단 순서가 달라질 수 있다.
+        let prior: HashMap<_, _> = old.lists.lines.iter().map(|(&r, x)| ((x.list, &x.key), (r, x))).collect();
+        let present: HashSet<_> = new.lists.lines.values().map(|x| (x.list, &x.key)).collect();
+        if prior.len() != old.lists.lines.len() || present.len() != new.lists.lines.len() {
             return Err("같은 퇴사월에 같은 사원코드가 두 번 있어 퇴직소득을 대조할 수 없습니다.".into());
         }
-        let old_names: HashMap<_, _> = original.exits.iter().map(|x| (ExitKey::person(x), &x.name)).collect();
-        let names: HashMap<_, _> = ledger.exits.iter().map(|x| (ExitKey::person(x), &x.name)).collect();
-        for (&r, key) in &new.exit_keys {
-            if let Some(&name) = old_names.get(key)
-                && names.get(key) != Some(&name)
+        for (&r, x) in &new.lists.lines {
+            let before = prior.get(&(x.list, &x.key));
+            if let Some((_, y)) = before
+                && y.name != x.name
             {
-                self.0.entry(r).or_default().insert(EXIT_FIRST_COL + 1, Red::Name(name.clone()));
+                self.0.entry(r).or_default().insert(EXIT_FIRST_COL + 1, Red::Name(y.name.clone()));
             }
             for c in EXIT_FIRST_COL + 2..=EXIT_LAST_COL {
                 let name = col(c);
-                let before = prior.get(key).and_then(|prev| old.get(&format!("{name}{prev}")));
-                self.number(r, c, new.get(&format!("{name}{r}")), before);
+                let value = before.and_then(|(prev, _)| old.get(&format!("{name}{prev}")));
+                self.number(r, c, new.get(&format!("{name}{r}")), value);
             }
         }
         // 정정으로 새로 생긴 사람도 반드시 보인다. 이 행은 빨간 정정값만 있고 당초 월계/반기 계 수식에서 제외한다.
-        let header = EXIT_HEADER_ROW;
-        let mut end = new.exit_keys.keys().next_back().copied().unwrap_or(header);
-        for (&r, key) in &old.exit_keys {
-            let ExitKey::Person(m, _) = key else { continue };
-            if present.contains(key) {
+        let mut spare = new.lists.spare;
+        for (&r, x) in &old.lists.lines {
+            if !matches!(x.key, Key::Person(..)) || present.contains(&(x.list, &x.key)) {
                 continue;
             }
-            if end == header {
-                exit_heading(grid);
-            }
-            end += 1;
-            // 새로 생긴 사람은 퇴사월까지 모두 빨간 정정값이다(당초에 없던 줄).
-            let month = m.map_or(Red::Name("?".into()), |m| Red::Number(i64::from(m)));
+            let end = spare[x.list];
+            spare[x.list] += 1;
+            // 새로 생긴 사람은 월까지 모두 빨간 정정값이다(당초에 없던 줄).
+            let month = match x.month.as_ref().expect("사람 줄의 월") {
+                MonthLabel::Number(m) => Red::Number(*m),
+                MonthLabel::Text(t) => Red::Name(t.clone()),
+            };
             self.0.entry(end).or_default().insert(EXIT_FIRST_COL, month);
             // 당초 명단의 사람 줄처럼 금액 칸은 회계 서식으로 둔다(빨간 정정값도 이 서식을 따른다).
-            for i in 3..=5 {
-                cell(grid, &format!("{}{end}", exit_col(i))).set_attr("s", AMOUNT_STYLE);
+            for c in EXIT_FIRST_COL + 3..=EXIT_LAST_COL {
+                cell(grid, &format!("{}{end}", col(c))).set_attr("s", AMOUNT_STYLE);
             }
-            self.0.entry(end).or_default().insert(EXIT_FIRST_COL + 1, Red::Name(old_names[key].clone()));
+            self.0.entry(end).or_default().insert(EXIT_FIRST_COL + 1, Red::Name(x.name.clone()));
             for c in EXIT_FIRST_COL + 3..=EXIT_LAST_COL {
                 self.number(end, c, None, old.get(&format!("{}{r}", col(c))));
-            }
-        }
-        if end > header {
-            if let Some(d) = sheet.child_mut("dimension") {
-                d.set_attr("ref", format!("A1:{}{end}", exit_col(5)));
-            }
-            // Every exit was removed by the correction: the writer made no Y~AD columns, so add them for the red rows.
-            if ledger.exits.is_empty()
-                && let Some(cols) = sheet.child_mut("cols")
-            {
-                for (i, label) in EXIT_LABELS.iter().enumerate() {
-                    let mut width = if i == 0 { 6.0 } else { 8.5_f64 }.max(text_width(label));
-                    if i == 1 {
-                        for x in &original.exits {
-                            width = width.max(text_width(&x.name));
-                        }
-                    }
-                    let c = EXIT_FIRST_COL + i;
-                    cols.push(
-                        Element::new("col")
-                            .with_attr("min", c)
-                            .with_attr("max", c)
-                            .with_attr("width", fmt_width(width))
-                            .with_attr("customWidth", 1),
-                    );
-                }
             }
         }
         Ok(())
@@ -425,7 +383,7 @@ pub(super) fn update_guide(guide: &mut Element, salary: &[usize], other: &[usize
     for row in grid.elements_mut() {
         // 사원코드·성명이 엑셀 주소처럼 생겨도 원문은 바꾸지 않는다.
         let key = row.elements().next().map(Element::text).unwrap_or_default();
-        if matches!(key.as_str(), CHECK_KEY | "입력 내역" | "중도퇴사자") {
+        if matches!(key.as_str(), CHECK_KEY | "입력 내역" | "중도퇴사자" | INTEREST) {
             continue;
         }
         let shifted =

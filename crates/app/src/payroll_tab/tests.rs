@@ -243,7 +243,7 @@ fn a_closed_period_is_excluded_from_import_and_double_checked_on_receipt() {
     let mut t = tab();
     t.change(Change::Import(
         Period::First,
-        Batch { empty_pay: &[1, 2, 3, 4, 5, 6], empty_types: &[1, 2, 3, 4, 5], ..Default::default() },
+        Batch { empty_pay: &[1, 2, 3, 4, 5, 6], empty_types: &[1, 2, 3, 4, 5, 6], ..Default::default() },
     ))
     .unwrap();
     t.render().unwrap();
@@ -372,12 +372,26 @@ fn both_tabs_render_without_a_browser_or_real_files() {
     assert!(!t.preview.unwrap().cells.is_empty());
 }
 #[test]
+fn received_interest_and_dividends_fill_the_book() {
+    let mut t = tab();
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct/가상상사-이자배당소득-2024.xlsx");
+    receive(&mut t, &["interest"], vec![path], &[], &[], &[]);
+    assert!(t.error.is_empty() && t.retry.is_none(), "{} {:?}", t.error, t.fetch.log);
+    let b = t.selected().unwrap();
+    assert_eq!(b.ledger().payouts.len(), 6);
+    assert!((1..=12).all(|m| b.status()[6][m] != Status::Missing));
+    receive(&mut t, &["interest"], vec![], &["interest"], &[], &[]);
+    assert!(t.retry.is_some(), "못 받으면 다시 받기로 남긴다");
+    assert_eq!(t.selected().unwrap().ledger().payouts.len(), 6, "못 받으면 있던 값을 지우지 않는다");
+}
+#[test]
 fn chosen_kinds_follow_the_extension_steps() {
-    assert!(fetch_kinds(&[false; 5]).is_empty());
-    assert_eq!(fetch_kinds(&[false, true, false, false, false]), ["daily"]);
-    assert_eq!(fetch_kinds(&[true, false, false, false, true]), ["monthly", "exits", "retirement"]);
-    let all = fetch_kinds(&[true; 5]);
-    assert_eq!(all.len(), 6);
+    assert!(fetch_kinds(&[false; 6]).is_empty());
+    assert_eq!(fetch_kinds(&[false, true, false, false, false, false]), ["daily"]);
+    assert_eq!(fetch_kinds(&[true, false, false, false, true, true]), ["monthly", "exits", "retirement", "interest"]);
+    let all = fetch_kinds(&[true; 6]);
+    assert_eq!(all.len(), KEYS.len());
     let content = include_str!("../../../payroll/extension/content.js");
     for key in all {
         assert!(content.contains(&format!("\"{key}\"],")), "확장 단계에 {key} 키가 있어야 한다");
@@ -481,7 +495,7 @@ fn stopping_a_fetch_cancels_it_and_ignores_files_that_arrive_late() {
     let mut t = tab();
     let (link, mut sent) = Link::connected();
     t.wehago = Some(Wehago { link: Arc::new(link), extension: Ok(PathBuf::new()), register_error: None });
-    t.chosen = [true, false, false, false, false];
+    t.chosen = [true, false, false, false, false, false];
     t.start_fetch();
     let link = t.wehago.as_ref().unwrap().link.clone();
     link.push_for_test(Event::Site { company: "가상상사".into(), year: 2024, tab_id: 7 });
@@ -648,14 +662,14 @@ fn the_month_table_follows_the_receiving_steps() {
 fn after_everything_arrived_the_result_comes_first_until_the_book_changes() {
     let mut t = tab();
     assert!(!t.ready());
-    let all = ["monthly", "exits", "daily", "business", "other", "retirement"];
+    let all = ["monthly", "exits", "daily", "business", "other", "retirement", "interest"];
     receive(&mut t, &all, (1..=11).map(sal).collect(), &[], &[], &all[1..]);
     assert!(!t.ready() && t.received.is_none(), "12월을 못 받았으면 끝난 것이 아니다");
     assert!(texts(&mut t).iter().any(|s| s == "받을 자료"));
     receive(&mut t, &all, (1..=12).map(sal).collect(), &[], &[], &all[1..]);
     assert!(t.ready(), "{} {:?}", t.error, t.fetch.log);
     let seen = texts(&mut t);
-    assert!(seen.iter().any(|s| s.contains("6가지를 모두 받아") && s.contains("빠진 달 없음")), "{seen:?}");
+    assert!(seen.iter().any(|s| s.contains("7가지를 모두 받아") && s.contains("빠진 달 없음")), "{seen:?}");
     let at = |s: &str| seen.iter().position(|x| x == s).unwrap_or_else(|| panic!("{s} {seen:?}"));
     assert!(at("월별 집계 보기") < at("원천") && at("원천") < at("다시 받기"));
     t.view = View::Summary;

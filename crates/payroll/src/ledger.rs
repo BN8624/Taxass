@@ -11,8 +11,9 @@ use std::sync::LazyLock;
 use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use regex::Regex;
 
+use crate::interest::Payout;
 use crate::review::{Employee, EmployeeMonth};
-use crate::source::{BUSINESS, DAILY, EXITS, MONTHLY, OTHER, RETIREMENT, Sheet, TYPES, num};
+use crate::source::{BUSINESS, DAILY, EXITS, INTEREST, MONTHLY, OTHER, RETIREMENT, Sheet, TYPES, num};
 
 pub const LABELS: [&str; 24] = [
     "월",
@@ -222,6 +223,9 @@ pub struct Ledger {
     pub employees: Vec<Employee>,
     /// 급여가 없는 달로 확인해 급여 칸을 0으로 넣은 월(급여대장 파일 없이 집계한 달)
     pub no_pay: Vec<u32>,
+    /// 이자배당소득(귀속월 순). 예전 장부에는 없다.
+    #[serde(default)]
+    pub payouts: Vec<Payout>,
 }
 
 static RE_ID_SEPARATORS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s-]").unwrap());
@@ -234,7 +238,7 @@ static RE_DATE_TIME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})$").unwrap());
 
 /// 원본이 받는 지급일 형식: 엑셀 일련번호, `yyyy-M-d`, `yyyy/M/d`, `yyyy.MM.dd`, `yyyyMMdd`, 날짜·시각
-fn parse_pay_date(v: &str, date1904: bool) -> Option<NaiveDate> {
+pub(crate) fn parse_pay_date(v: &str, date1904: bool) -> Option<NaiveDate> {
     if RE_SERIAL.is_match(v) {
         let serial: f64 = v.parse().ok()?;
         let serial = serial + if date1904 { 1462.0 } else { 0.0 };
@@ -263,7 +267,7 @@ fn parse_pay_date(v: &str, date1904: bool) -> Option<NaiveDate> {
 }
 
 /// 귀속년월(`yyyy-MM`, `yyyyMM`, `yyyy.MM`, 날짜)을 (연, 월)로
-fn parse_year_month(v: &str, date1904: bool) -> Option<(i32, u32)> {
+pub(crate) fn parse_year_month(v: &str, date1904: bool) -> Option<(i32, u32)> {
     if let Some(c) = RE_YEAR_MONTH.captures(v) {
         let (y, m): (i32, u32) = (c[1].parse().ok()?, c[2].parse().ok()?);
         // 다섯 자리 숫자는 `20243` 같은 연월이 아니면 날짜 칸의 일련번호(45352)다.
@@ -315,6 +319,7 @@ impl Ledger {
             net: [[None; 2]; 13],
             employees: Vec::new(),
             no_pay: Vec::new(),
+            payouts: Vec::new(),
         }
     }
 
@@ -329,7 +334,7 @@ impl Ledger {
     }
 
     /// 확인 사항을 더한다. 같은 문구는 한 번만 넣는다.
-    fn note(&mut self, message: String) {
+    pub(crate) fn note(&mut self, message: String) {
         if !self.notes.contains(&message) {
             self.notes.push(message);
         }
@@ -383,6 +388,7 @@ impl Ledger {
             || count(OTHER) > 1
             || count(EXITS) > 1
             || count(RETIREMENT) > 1
+            || count(INTEREST) > 2
             || sources.iter().any(|s| !TYPES.contains(&s.kind))
         {
             return Err(
@@ -462,6 +468,10 @@ impl Ledger {
         }
         if let Some(retirement) = sources.iter().find(|s| s.kind == RETIREMENT) {
             data.read_retirement(retirement)?;
+        }
+        let interest: Vec<&Sheet> = sources.iter().filter(|s| s.kind == INTEREST).collect();
+        if !interest.is_empty() {
+            data.read_interest(&interest)?;
         }
         Ok(data)
     }
@@ -913,7 +923,7 @@ impl Ledger {
         Ok(records)
     }
 
-    fn person_key(&mut self, s: &Sheet, row: u32, id: u32, name: u32) -> Result<String, String> {
+    pub(crate) fn person_key(&mut self, s: &Sheet, row: u32, id: u32, name: u32) -> Result<String, String> {
         let a = RE_ID_SEPARATORS.replace_all(s.at(row, id), "").into_owned();
         let b = s.at(row, name);
         if b.is_empty() {
