@@ -533,6 +533,10 @@ pub fn shared() -> Wehago {
     SHARED
         .get_or_init(|| {
             let dir = crate::paths::extension_dir();
+            // 시험이 사용자 PC의 확장 파일·도우미 등록·파이프를 건드리지 않게, 아무것도 붙지 않은 연결을 준다.
+            if cfg!(test) {
+                return Wehago { link: Arc::default(), extension: Ok(dir), register_error: None };
+            }
             // 파일을 먼저 푼 뒤에만 버전을 맞추게 한다. 다시 불러온 확장이 예전 파일을 읽지 않도록.
             let extension = payroll::extension::write_extension(&dir).map(|()| dir).map_err(|e| e.to_string());
             let link = start();
@@ -924,6 +928,14 @@ mod tests {
 
     fn parse(line: &str) -> Option<Result<Event, Hello>> {
         super::parse(&serde_json::from_str(line).ok()?)
+    }
+
+    #[test]
+    fn tests_never_open_the_real_connection() {
+        let w = shared();
+        assert!(LINK.get().is_none());
+        assert_eq!(w.link.browser(), None);
+        assert!(Arc::ptr_eq(&w.link, &shared().link));
     }
 
     #[test]
