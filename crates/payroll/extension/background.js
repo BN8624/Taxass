@@ -123,9 +123,9 @@ function handed(file) {
   if (ok && !job.files.includes(file)) job.files.push(file);
   reply({ ok, file: ok ? file : undefined });
 }
-// 급여대장은 요청한 귀속월의 파일만 받는다.
+// 급여대장은 요청한 귀속월의 파일만 받는다. 귀속월 0은 전년도 12월이다. [EXT-D03]
 const wrongMonth = (suffix) => suffix && (!job.kinds.includes("monthly") ||
-  !job.months.some((m) => suffix === String(job.year) + String(m).padStart(2, "0") + ".xlsx"));
+  !job.months.some((m) => suffix === (m ? String(job.year) + String(m).padStart(2, "0") : job.year - 1 + "12") + ".xlsx"));
 
 function failJob(message) {
   const { id, tabId, nonce, request, saved = [] } = job;
@@ -165,9 +165,9 @@ function stillSite(site, tabId, title) {
   return !!now && now.tabId === site.tabId && now.company === site.company && (site.vat || now.year === site.year);
 }
 
-function validScope({ kinds, months }) {
+function validScope({ kinds, months, prior }) {
   return Array.isArray(kinds) && kinds.every((k) => KINDS.includes(k)) && new Set(kinds).size === kinds.length &&
-    Array.isArray(months) && months.every((m) => Number.isInteger(m) && m >= 1 && m <= 12) &&
+    Array.isArray(months) && months.every((m) => Number.isInteger(m) && m >= (prior ? 0 : 1) && m <= 12) &&
     new Set(months).size === months.length && kinds.some((k) => k !== "monthly" || months.length);
 }
 

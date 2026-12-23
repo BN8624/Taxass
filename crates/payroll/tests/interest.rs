@@ -76,7 +76,11 @@ fn book(semiannual: bool) -> (Store, Book) {
 }
 
 fn import(db: &mut Store, b: &mut Book, p: Period, files: &[Sheet], pay: &[u32], types: &[usize]) {
-    db.change(b, Change::Import(p, Batch { files, empty_pay: pay, empty_types: types, mapped: true })).unwrap();
+    db.change(
+        b,
+        Change::Import(p, Batch { files, empty_pay: pay, empty_types: types, mapped: true, ..Default::default() }),
+    )
+    .unwrap();
 }
 
 fn close(db: &mut Store, b: &mut Book, p: Period) {

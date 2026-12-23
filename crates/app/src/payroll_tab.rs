@@ -57,6 +57,7 @@ struct Fetch {
     target: Option<(Version, Period)>,
     months: Vec<u32>,
     only: Option<Vec<u32>>,
+    prior_daily: bool,
     /// 받는 동안 표에 보일 진행. 열쇠는 (TYPES 순서, 달), 연간 자료의 달은 0
     marks: std::collections::BTreeMap<(usize, u32), receive::Mark>,
 }
@@ -84,6 +85,7 @@ impl Retry {
             .copied()
             .filter(|k| match KEYS.iter().position(|x| x == k) {
                 Some(0) => !months.is_empty(),
+                Some(1) => b.unfilled(self.period, 1) || b.prior_daily_missing(self.period),
                 Some(i) => b.unfilled(self.period, i),
                 None => false,
             })
@@ -128,6 +130,8 @@ pub struct PayrollTab {
     db_rows: Option<Vec<Entry>>,
     semiannual: bool,
     deferred: bool,
+    /// 일용직을 급여 귀속월에 맞춰 신고 [PAY-D19]
+    daily_follows: bool,
     employer: String,
     employers: EmployerNames,
     period: Period,
@@ -164,6 +168,7 @@ impl Default for PayrollTab {
             db_rows: None,
             semiannual: true,
             deferred: false,
+            daily_follows: false,
             employer: String::new(),
             employers: EmployerNames::new(paths::payroll_employers_file()),
             period: Period::All,
@@ -246,6 +251,12 @@ fn shell_print(_: &std::path::Path) -> Result<(), String> {
     Err("인쇄는 윈도우에서만 됩니다.".into())
 }
 
+fn daily_basis(ui: &mut egui::Ui, follows: &mut bool) {
+    ui.label("일용직 신고");
+    ui.selectable_value(follows, false, "지급월대로").on_hover_text("1~6월 지급분은 상반기, 7~12월 지급분은 하반기");
+    ui.selectable_value(follows, true, "급여 귀속월에 맞춤").on_hover_text("전년도 12월~5월은 상반기, 6~11월은 하반기");
+}
+
 fn confirm_reopen(company: &str, year: i32, p: Period) -> bool {
     confirm(
         "마감 해제",
@@ -294,13 +305,14 @@ impl PayrollTab {
     fn open_book(&mut self, office: Office, year: i32) -> Result<(), String> {
         self.init_db()?;
         let db = self.db.as_mut().unwrap();
-        let b = db.load(office.clone(), year, self.semiannual, self.deferred)?;
+        let b = db.load_with(office.clone(), year, self.semiannual, self.deferred, self.daily_follows)?;
         self.offices = db.offices()?;
         self.code = office.code;
         self.company = office.name;
         self.year = year;
         self.semiannual = b.ledger().semiannual;
         self.deferred = b.ledger().deferred;
+        self.daily_follows = b.ledger().daily_follows;
         self.employer = self.employers.get(&self.company);
         self.period = b.draft().unwrap_or(Period::All);
         self.book = Some(b);
@@ -434,6 +446,7 @@ impl PayrollTab {
             && self.book.as_ref().is_some_and(|b| {
                 b.missing(self.period).is_ok_and(|m| m.is_empty())
                     && !(1..TYPES.len()).any(|i| b.unfilled(self.period, i))
+                    && !b.prior_daily_missing(self.period)
                     && self.retry.as_ref().and_then(|r| r.left(b)).is_none()
             })
     }
@@ -549,6 +562,13 @@ impl PayrollTab {
                         ui.colored_label(style::OK, "+ 전년도 12월");
                     } else {
                         ui.colored_label(style::ERROR, "전년도 12월 급여대장 필요");
+                    }
+                    if b.ledger().daily_follows {
+                        match b.status()[1][0] {
+                            Status::Missing => ui.colored_label(style::ERROR, "전년도 12월 일용직 확인 필요"),
+                            Status::Empty => ui.colored_label(style::MUTED, "전년도 12월 일용직 없음"),
+                            Status::Data => ui.colored_label(style::OK, "+ 전년도 12월 일용직"),
+                        };
                     }
                 }
                 if let Some(p) = b.draft() {
@@ -705,7 +725,11 @@ impl PayrollTab {
             let l = b.ledger();
             let name = format!("{}  ·  {}  ·  {}년", b.office().code, b.office().name, l.year);
             let cycle = if l.semiannual {
-                if l.deferred { "반기 · 익월지급" } else { "반기 · 당월지급" }
+                match (l.deferred, l.daily_follows) {
+                    (false, _) => "반기 · 당월지급",
+                    (true, false) => "반기 · 익월지급",
+                    (true, true) => "반기 · 익월지급 · 일용직은 급여 귀속월에 맞춤",
+                }
             } else {
                 "월별 · 귀속월 기준"
             };
@@ -727,6 +751,27 @@ impl PayrollTab {
                 ui.label(RichText::new("이 PC에만 저장").small().color(style::MUTED));
             });
         }
+        // 신고 묶음이 틀린 것을 표를 보다가 알게 되므로 장부가 열려 있으면 어느 화면에서든 바꿀 수 있게 둔다. [PAY-D19]
+        if let Some(b) = self.book.as_ref().filter(|b| b.can_change_daily()) {
+            let before = b.ledger().daily_follows;
+            let mut follows = before;
+            ui.horizontal_wrapped(|ui| daily_basis(ui, &mut follows));
+            if follows != before {
+                let r = self.set_daily_basis(follows);
+                self.notify(r);
+            }
+        }
+    }
+
+    fn set_daily_basis(&mut self, follows: bool) -> Result<(), String> {
+        self.change(Change::DailyFollows(follows))?;
+        self.daily_follows = follows;
+        if self.selected()?.prior_daily_missing(self.period) {
+            self.status =
+                "일용직을 급여 귀속월에 맞춰 다시 묶었습니다. ‘위하고에서 받기’로 전년도 12월 일용직을 받으세요."
+                    .into();
+        }
+        Ok(())
     }
 
     fn setup_ui(&mut self, ui: &mut egui::Ui) {
@@ -765,6 +810,11 @@ impl PayrollTab {
                 self.notify(r);
             }
         });
+        if self.semiannual && self.deferred {
+            ui.horizontal_wrapped(|ui| {
+                daily_basis(ui, &mut self.daily_follows);
+            });
+        }
         ui.label(RichText::new("위하고에서 받기나 엑셀 넣기만 해도 업체명과 코드를 채워 장부를 엽니다. 저장한 업체를 고르면 저장된 연도에서 고릅니다. 새 장부는 여기서 고른 신고 주기로 만듭니다.").small().color(style::MUTED));
     }
 
@@ -774,10 +824,11 @@ impl PayrollTab {
             return match (self.semiannual, self.deferred) {
                 (false, _) => "월별 신고".into(),
                 (true, false) => "반기 신고 · 당월지급".into(),
+                (true, true) if self.daily_follows => "반기 신고 · 익월지급 · 일용직은 급여 귀속월에 맞춤".into(),
                 (true, true) => "반기 신고 · 익월지급".into(),
             };
         };
-        match b.months(self.period) {
+        match b.fetch_months(self.period) {
             Ok(m) if m.is_empty() => format!("{} · 급여대장 제외", self.period.label()),
             Ok(m) => format!("{} · 급여 귀속 {}월", self.period.label(), month_list(&m)),
             Err(_) => self.period.label().to_string(),
@@ -816,7 +867,7 @@ impl PayrollTab {
                         },
                     );
                 }
-                if let Ok(months) = b.months(self.period) {
+                if let Ok(months) = b.fetch_months(self.period) {
                     let desc = if months.is_empty() {
                         "급여대장 제외".into()
                     } else {
@@ -935,6 +986,7 @@ impl PayrollTab {
         if let Some(b) = &self.book {
             let mut empty_type = None;
             let missing = b.missing(self.period).unwrap_or_default();
+            let prior_daily = b.prior_daily_missing(self.period);
             egui::ScrollArea::horizontal().id_salt("payroll_progress").show(ui, |ui| {
                 egui::Grid::new("payroll_months").striped(true).min_col_width(46.).spacing([12., 7.]).show(ui, |ui| {
                     ui.strong("원천");
@@ -986,6 +1038,18 @@ impl PayrollTab {
                 )
             {
                 let r = self.change(Change::Import(self.period, Batch { empty_types: &[k], ..Default::default() }));
+                self.notify(r);
+            }
+            if !busy
+                && prior_daily
+                && ui.button("전년도 12월 일용직 없음으로 확인").clicked()
+                && confirm(
+                    "전년도 12월 일용직 확인",
+                    format!("{} · {}년 12월에 일용직이 없었던 것이 맞습니까?", self.company, self.year - 1),
+                )
+            {
+                let r =
+                    self.change(Change::Import(self.period, Batch { empty_prior_daily: true, ..Default::default() }));
                 self.notify(r);
             }
             if !busy

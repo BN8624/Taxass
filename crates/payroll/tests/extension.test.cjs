@@ -762,6 +762,43 @@ test("서버에서 바로 받으면 위하고와 같은 서명으로 탭의 업�
   assert.deepEqual(await b.finish(), ["Taxass 급여자료/가상상사 2026/가상상사-202601.xlsx"]);
 });
 
+test("익월지급이면 전년도 12월 급여대장도 전년도 인사연도로 받고, 못 받아도 올해 자료는 남긴다", async () => {
+  const start = { ...scoped, prior: true, kinds: ["monthly"], months: [0, 1] };
+  const run = async (answer, months = [0, 1]) => {
+    const b = await browser(false, start);
+    b.env.window.direct.screen(async () => assert.fail("전년도 12월은 화면으로 받지 않는다"));
+    const s = server(b, answer);
+    const ctx = job(months);
+    const { state, text } = await b.env.window.direct.monthly(ctx);
+    return { ...s, state, text, empty: [...ctx.empty] };
+  };
+  const paid = { "202512": ["20260110"] };
+  const ok = await run(normal(paid));
+  assert.equal(ok.state, "got");
+  assert.deepEqual(ok.saved, ["가상상사-202601.xlsx", "가상상사-202512.xlsx"]);
+  assert.deepEqual(ok.calls.map((c) => c.form.get("ym_rvrs") + "/" + c.form.get("ym_insa")),
+    [...Array(4).fill("202601/2026"), ...Array(4).fill("202512/2025")]);
+
+  const none = await run(normal({ "202512": [] }));
+  assert.deepEqual([none.state, none.empty, none.saved], ["got", [0], ["가상상사-202601.xlsx"]]);
+  assert.deepEqual(none.calls.slice(4).map((c) => c.form.get("ym_insa")), ["2025", "2026"]);
+  const zeros = DECEMBER.map((r) => ({ ...r, ...Object.fromEntries(HEAD.slice(5).map((h) => [h.code, 0])) }));
+  const zero = await run((c) => (c.path === "excel/export/" && c.form.get("ym_rvrs") === "202512" ? zeros : normal(paid)(c)));
+  assert.deepEqual([zero.state, zero.empty, zero.saved], ["got", [0], ["가상상사-202601.xlsx"]], "금액이 모두 0이면 받은 것으로 보지 않는다");
+  const open = await run((c) => (c.form.get("ym_rvrs") === "202512" && c.form.get("ym_insa") === "2025" ? [] : normal(paid)(c)));
+  assert.deepEqual([open.state, open.empty, open.saved], ["got", [], ["가상상사-202601.xlsx", "가상상사-202512.xlsx"]]);
+  for (const answer of [
+    (c) => (c.form.get("ym_rvrs") === "202512" ? 400 : normal({})(c)),
+    normal({ "202512": ["20261225"] }), // 연도를 무시한 답
+  ]) {
+    const bad = await run(answer);
+    assert.deepEqual([bad.state, bad.empty, bad.saved], ["check", [], ["가상상사-202601.xlsx"]]);
+    assert.match(bad.text, /전년도 12월 확인 필요/);
+  }
+  const only = await run(normal(paid), [0]);
+  assert.deepEqual([only.state, only.saved], ["got", ["가상상사-202512.xlsx"]]);
+});
+
 test("서버 급여: 필수 합계 누락·사원 교체·중복·공란은 파일 대신 확인 필요, 0원·순서 변경은 허용", async () => {
   const rowsWith = (fn) => DECEMBER.map((r,i) => fn({...r}, i));
   const variants = [
@@ -1027,6 +1064,47 @@ test("일괄입력을 쓰지 않는 업체의 일용직은 일용근로소득지
   assert.deepEqual(["dm_fndbegin", "dm_fndend", "str_1", "str_2"].map((k) => f.get(k)), ["202401", "202412", "4", "20250131"]);
   const bytes = Buffer.from(await s.bytes["가상상사-일용직-2024.xlsx"].arrayBuffer());
   assert.ok(bytes.equals(readFileSync(join(__dirname, "direct", "가상상사-일용직-2024.xlsx"))), "두 표는 같은 엑셀 모양으로 쓴다");
+});
+
+test("급여 귀속월에 맞추는 업체는 전년도 12월 일용직도 서버에서 받고, 못 받아도 올해 자료는 남긴다", async () => {
+  const PAYMENT = "/smarta/swsa0113/payment/";
+  const [line] = ANSWERS[PAYMENT].grp3;
+  const december = { ...line, ym_pay: "202312", ym_rvrs: "12" };
+  const run = async (answer, extra = { priorDaily: true }) => {
+    const b = await browser2024();
+    const s = yearlyServer(b, (c) => c.form.get("dm_fndbegin") === "202401" ? yearlyAnswer(c) : answer(c));
+    b.env.window.direct.screens(async () => assert.fail("전년도 12월은 화면으로 받지 않는다"));
+    const { state, prior, text } = await b.env.window.direct.yearly.daily(year2024(extra));
+    return { state, prior, text, saved: s.saved, asked: s.calls.slice(1).map((c) => c.form) };
+  };
+  const YEAR = "가상상사-일용직-2024.xlsx", LAST = "가상상사-일용직-2023.xlsx";
+  const ok = await run(() => ({ grp3: [december] }));
+  assert.deepEqual([ok.state, ok.prior, ok.saved], ["got", "got", [YEAR, LAST]]);
+  assert.deepEqual(["dm_fndbegin", "dm_fndend", "str_2", "ym_insa"].map((k) => ok.asked[0].get(k)), ["202312", "202312", "20240131", "2023"]);
+  const open = await run((c) => ({ grp3: c.form.get("ym_insa") === "2024" ? [december] : [] }));
+  assert.deepEqual([open.prior, open.saved], ["got", [YEAR, LAST]]);
+  for (const rows of [[], [{ ...december, am_duty: 0 }]]) {
+    const none = await run(() => ({ grp3: rows }));
+    assert.deepEqual([none.state, none.prior, none.saved], ["got", "none", [YEAR]]);
+  }
+  for (const answer of [() => 400, () => ({ grp3: [line] })]) {
+    const bad = await run(answer);
+    assert.deepEqual([bad.state, bad.prior, bad.saved], ["got", "check", [YEAR]], "못 받거나 다른 달이 오면 확인 필요");
+  }
+  const plain = await run(() => assert.fail("고르지 않은 업체는 묻지 않는다"), {});
+  assert.deepEqual([plain.prior, plain.saved, plain.asked.length], [undefined, [YEAR], 0]);
+});
+
+test("전년도 12월 일용직 결과는 올해 일용직과 따로 앱에 알린다", async () => {
+  for (const prior of ["got", "none", "check"]) {
+    const b = await browser(true);
+    b.env.window.answers({ daily: { state: "got", text: "받음", prior } });
+    await b.send({ type: "probe", id: 1 });
+    await b.send({ ...scoped, prior: true, priorDaily: true, kinds: ["daily"], months: [] });
+    const done = await settled(b);
+    assert.deepEqual({ ...done.results }, { daily: "got", dailyPrior: prior });
+    assert.deepEqual([...done.todo], prior === "check" ? ["전년도 12월 일용직"] : []);
+  }
 });
 
 test("2021년 일용직은 일괄입력 자료가 없으면 지급명세 쪽을 묻지 않고 화면으로 받는다", async () => {

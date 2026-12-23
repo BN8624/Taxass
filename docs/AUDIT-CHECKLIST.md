@@ -71,6 +71,8 @@
 | 급여-C4-06 | C4-05와 같고 중도퇴사자만 받기 실패 | 아직 끝나지 않은 달을 근거로 퇴사를 추정하지 않음 | 같음 | 파일 | `months_that_have_not_ended_stay_unfilled_and_do_not_make_everyone_a_leaver` |
 | 급여-C5-01 | 익월지급, 전년 12월 퇴사자 | 다음 해 마감까지 분류 유지(`[PAY-D02]`) | 같음 | 파일 | `audit_rollover_preserves_december_listed_leaver_through_next_close` |
 | 급여-C5-02 | 익월지급인데 전년 12월 대장 없음 | 막힘 | 같음 | 창 | `deferred_pay_needs_prior_december_and_semiannual_filing` |
+| 급여-C5-04 | 익월지급을 위하고에서 받음 | 전년 12월도 함께 받음. 이어받은 이월은 다시 묻지 않고, 비었거나 못 받으면 미입력으로 알림 | 같음 | 파일·로그 | `receiving_deferred_pay_also_brings_the_prior_december`, ext `익월지급이면 전년도 12월 급여대장도` |
+| 급여-C5-05 | 익월지급, 일용직을 급여 귀속월에 맞춰 신고 | 전년 12월~5월·6~11월로 묶고 12월은 따로. 전년 12월 일용직이 없거나 못 받으면 확인 전까지 상반기 마감이 막힘 | 같음 | 파일·창 | `daily_pay_can_follow_the_salary_months_with_last_december_in_the_first_half`, `the_first_half_waits_for_last_december_daily_pay_and_the_next_year_inherits_it`, ext `급여 귀속월에 맞추는 업체는` |
 | 급여-C5-03 | 전년 장부 없음·삭제 | 재조회 안내(전년 원천 다시 넣기), 마감된 이월은 유지 | 같음 | 창 | `audit_missing_previous_book_requires_verification_before_using_carry`, `removing_source_book_does_not_change_closed_carry` |
 | 급여-C6-01 | 서버 응답의 합계 키 없음·null, 사원 교체·중복 | 재조회 안내(그 달 미반영). 0원·순서 변경은 통과 | 같음 | 로그 | ext `서버 급여: 필수 합계 누락` |
 | 급여-C6-02 | 연말정산 세목 상세와 합계 다름 | 막힘 | 같음 | 창 | `audit_mismatched_annual_settlement_total_rejects_source` |

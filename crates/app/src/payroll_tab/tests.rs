@@ -52,7 +52,7 @@ fn receive_states(
     results: &[(&str, &str)],
 ) {
     let b = t.selected().unwrap();
-    let months = if kinds.contains(&"monthly") { b.months(t.period).unwrap() } else { vec![] };
+    let months = if kinds.contains(&"monthly") { b.fetch_months(t.period).unwrap() } else { vec![] };
     t.fetch = Fetch {
         wait: Some(Wait::page()),
         kinds: kinds.to_vec(),
@@ -613,6 +613,47 @@ fn months_that_have_not_ended_stay_unfilled_and_do_not_make_everyone_a_leaver() 
     TODAY.with(|t| t.set(None));
 }
 
+#[test]
+fn receiving_deferred_pay_also_brings_the_prior_december() {
+    let dir = std::env::temp_dir().join(format!("taxass-prior-december-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let prior = dir.join("가상상사-202312.xlsx");
+    std::fs::copy(sal(12), &prior).unwrap();
+    let deferred = || {
+        let mut t = tab();
+        (t.semiannual, t.deferred) = (true, true);
+        t.open_book(employee("002"), 2024).unwrap();
+        t
+    };
+    let year = || (1..=12).map(sal).collect::<Vec<_>>();
+
+    let mut t = deferred();
+    let files = year().into_iter().chain([prior.clone()]).collect();
+    receive(&mut t, &["monthly"], files, &[], &[], &[]);
+    assert!(t.error.is_empty(), "{}", t.error);
+    let b = t.selected().unwrap();
+    assert_eq!(b.status()[0], [Status::Data; 13]);
+    assert_eq!(b.ledger().v[0][3], b.ledger().v[12][3]);
+    assert!(t.retry.is_none() && t.received.is_some());
+
+    let mut t = deferred();
+    receive(&mut t, &["monthly"], year(), &["monthly"], &[], &[]);
+    let b = t.selected().unwrap();
+    assert_eq!((b.status()[0][0], b.status()[0][12]), (Status::Missing, Status::Data));
+    assert_eq!(t.retry.as_ref().unwrap().months, [0], "전년도 12월만 다시 받는다");
+
+    let mut t = deferred();
+    receive(&mut t, &["monthly"], year(), &[], &[0], &[]);
+    assert_eq!(t.selected().unwrap().status()[0][0], Status::Missing);
+    assert!(t.retry.is_none() && t.error.is_empty());
+    assert!(t.fetch.log.iter().any(|(l, bad)| *bad && l.contains("전년도 12월")), "{:?}", t.fetch.log);
+
+    let mut t = tab();
+    receive(&mut t, &["monthly"], year().into_iter().chain([prior]).collect(), &[], &[], &[]);
+    assert!(!t.error.is_empty(), "당월지급은 전년도 대장을 받지 않는다");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn texts(t: &mut PayrollTab) -> Vec<String> {
     fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
         match shape {
@@ -721,4 +762,93 @@ fn after_everything_arrived_the_result_comes_first_until_the_book_changes() {
     assert!(!seen.iter().any(|s| s.contains("정정값")), "정정이 없으면 빨간 설명을 보이지 않는다");
     t.change(Change::Import(Period::All, Batch { empty_pay: &[12], ..Default::default() })).unwrap();
     assert!(t.received_text().is_none(), "그 뒤 장부가 바뀌면 받은 결과 줄을 지운다");
+}
+
+// [PAY-D19]
+#[test]
+fn receiving_daily_pay_that_follows_the_salary_brings_last_december_separately() {
+    let dir = std::env::temp_dir().join(format!("taxass-prior-daily-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let copy = |name: &str| {
+        let p = dir.join(name);
+        std::fs::copy(fixture("일용직급여.xlsx"), &p).unwrap();
+        p
+    };
+    let (year, last) = (copy("가상상사-일용직-2024.xlsx"), copy("가상상사-일용직-2023.xlsx"));
+    let run = |files: Vec<PathBuf>, results: &[(&str, &str)]| {
+        let mut t = tab();
+        (t.semiannual, t.deferred, t.daily_follows) = (true, true, true);
+        t.open_book(employee("002"), 2024).unwrap();
+        let b = t.selected().unwrap();
+        assert!(b.fetch_prior_daily(t.period));
+        t.fetch = Fetch {
+            wait: Some(Wait::page()),
+            kinds: vec!["daily"],
+            target: Some((b.version(), t.period)),
+            prior_daily: true,
+            ..Fetch::default()
+        };
+        poll(&mut t, vec![Event::Started, done(files, &[], results)]);
+        t
+    };
+    let state = |t: &PayrollTab| {
+        let s = t.selected().unwrap().status()[1];
+        (s[0], s[12])
+    };
+
+    let t = run(vec![year.clone(), last.clone()], &[("daily", "got"), ("dailyPrior", "got")]);
+    assert!(t.error.is_empty(), "{}", t.error);
+    assert_eq!(state(&t), (Status::Data, Status::Data));
+    let v = t.selected().unwrap().ledger().v;
+    assert_eq!(v[0][13..=16], v[12][13..=16]);
+    assert!(t.retry.is_none() && !t.received_text().unwrap().contains("일용직 확인 필요"));
+
+    let mut t = run(vec![year.clone()], &[("daily", "got"), ("dailyPrior", "none")]);
+    assert_eq!(state(&t), (Status::Missing, Status::Data));
+    assert!(t.retry.is_none() && t.received_text().unwrap().contains("전년도 12월 일용직 확인 필요"));
+    assert!(t.fetch.log.iter().any(|(l, bad)| *bad && l.contains("전년도 12월 일용직")));
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s == "전년도 12월 일용직 없음으로 확인"), "{seen:?}");
+    t.change(Change::Import(t.period, Batch { empty_prior_daily: true, ..Default::default() })).unwrap();
+    assert_eq!(state(&t), (Status::Empty, Status::Data));
+
+    for results in [&[("daily", "got"), ("dailyPrior", "check")][..], &[("daily", "got")]] {
+        let t = run(vec![year.clone()], results);
+        assert_eq!(state(&t), (Status::Missing, Status::Data));
+        assert_eq!(t.retry.as_ref().unwrap().kinds, ["daily"]);
+        assert!(t.retry.as_ref().unwrap().left(t.selected().unwrap()).is_some());
+    }
+    let t = run(vec![last], &[("daily", "check"), ("dailyPrior", "got")]);
+    assert_eq!(state(&t), (Status::Data, Status::Missing));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_daily_filing_choice_shows_only_for_deferred_half_year_books() {
+    let mut t = tab();
+    t.book = None;
+    t.show_setup = true;
+    let shown = |t: &mut PayrollTab| texts(t).iter().any(|s| s == "급여 귀속월에 맞춤");
+    (t.semiannual, t.deferred) = (true, false);
+    assert!(!shown(&mut t));
+    t.deferred = true;
+    assert!(shown(&mut t));
+    t.semiannual = false;
+    assert!(!shown(&mut t));
+}
+
+#[test]
+fn an_open_deferred_book_shows_the_daily_choice_and_switching_asks_for_last_december() {
+    let mut t = tab();
+    assert!(!texts(&mut t).iter().any(|s| s == "급여 귀속월에 맞춤"), "당월지급 장부에는 없다");
+    (t.semiannual, t.deferred) = (true, true);
+    t.open_book(employee("002"), 2024).unwrap();
+    for view in [View::Sources, View::Summary] {
+        t.view = view;
+        assert!(texts(&mut t).iter().any(|s| s == "급여 귀속월에 맞춤"));
+    }
+    t.set_daily_basis(true).unwrap();
+    assert!(t.selected().unwrap().ledger().daily_follows);
+    assert!(t.status.contains("전년도 12월 일용직"));
+    assert!(texts(&mut t).iter().any(|s| s == "전년도 12월 일용직 확인 필요"));
 }

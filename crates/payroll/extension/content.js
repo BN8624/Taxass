@@ -1121,23 +1121,31 @@
   // 그 달의 '2. 급여+상여' 지급 건을 서버에서 읽어 위하고와 같은 급여대장 엑셀로 저장한다.
   // 지급 건이 없으면 자료 없음, 지급일이 여러 개면 화면에서 고르는 기준을 알 수 없어 확인 필요로 둔다.
   async function monthlyDirect(ctx, progress) {
-    const keys = companyKeys(ctx.year);
+    const own = companyKeys(ctx.year);
     const { got, none, check } = progress;
     const mark = (list, m, state) => { list.push(m); ctx.progress?.("monthly", m, state); };
     for (const m of ctx.months) {
       if (got.includes(m) || none.includes(m) || check.includes(m)) continue;
-      const mm = String(m).padStart(2, "0");
-      const ym = ctx.year + mm;
-      ctx.status(`월별 급여대장 ${m}월`);
+      const ym = payMonth(ctx.year, m);
+      let keys = m ? own : { ...own, ym_insa: ym.slice(0, 4) };
+      ctx.status(`월별 급여대장 ${m || "전년도 12"}월`);
       ctx.progress?.("monthly", m, "now");
-      const pays = await wehago(keys, PAY + "func/pay_right/", { ym_rvrs: ym, fg_pay: "2" });
+      const ledgers = () => wehago(keys, PAY + "func/pay_right/", { ym_rvrs: ym, fg_pay: "2" });
+      let pays = await ledgers();
+      // 전년도 인사연도로 물어 비었으면 열린 연도로도 물어 본다. 둘 다 비어야 자료 없음이다. [EXT-D03]
+      if (!m && Array.isArray(pays) && !pays.length) {
+        keys = own;
+        pays = await ledgers();
+      }
       if (!Array.isArray(pays)) throw new ApiError("지급 건 목록을 읽지 못했습니다");
       const dates = [...new Set(pays.map((p) => String(p.dt_pay ?? "")))];
       if (!pays.length) {
         mark(none, m, "none");
         continue;
       }
-      if (dates.length !== 1 || !/^\d{8}$/.test(dates[0])) {
+      // 전년도 12월분을 물었는데 올해 12월 이후 지급일이 오면 올해 12월 대장이 온 것이다.
+      const wrongYear = !m && (dates[0] < ym + "01" || dates[0] >= ctx.year + "1201");
+      if (dates.length !== 1 || !/^\d{8}$/.test(dates[0]) || wrongYear) {
         mark(check, m, "check");
         continue;
       }
@@ -1162,6 +1170,11 @@
         mark(check, m, "check");
         continue;
       }
+      // 전년도 12월은 금액이 모두 0인 명단만 올 수 있다. 받은 것으로 보면 결과 4행이 조용히 0이 된다. [EXT-D03]
+      if (!m && rows.every((r) => totals.every((key) => Number(r[key]) === 0))) {
+        mark(none, m, "none");
+        continue;
+      }
       const want = ym + ".xlsx";
       const bytes = xlsx(payrollGrid(head, rows));
       await saveFile(`${ctx.folder}/{name}`, bytes, `${ctx.company}-${want}`, want);
@@ -1169,6 +1182,8 @@
     }
     return monthlyDirectResult(progress);
   }
+  // 귀속월 0은 전년도 12월이다(익월지급). [EXT-D03]
+  const payMonth = (year, m) => (m ? year + String(m).padStart(2, "0") : Number(year) - 1 + "12");
   const monthlyState = ({got, none, check}) => check.length ? "check" : none.length && !got.length ? "none" : "got";
   function monthlyDirectResult({got, none, check}) {
     return result(monthlyState({got, none, check}),
@@ -1176,8 +1191,34 @@
       (none.length ? `, 자료 없음 ${none.join("·")}월` : "") +
       (check.length ? `, 확인 필요 ${check.join("·")}월(지급일·사원 명단·필수 합계를 확인해 주세요)` : ""));
   }
-  // 확인한 파일·빈 달은 유지하고, 서버가 막힌 달 이후만 화면으로 받는다.
   async function monthly(ctx) {
+    if (!ctx.months.includes(0)) return monthsOfYear(ctx);
+    ctx.monthlyProgress ??= { got: [], none: ctx.empty, check: [] };
+    const year = { ...ctx, months: ctx.months.filter((m) => m) };
+    const rest = year.months.length ? await monthsOfYear(year) : null;
+    ctx.empty = year.empty;
+    const prior = await priorDecember(ctx);
+    if (!rest) return prior;
+    const state = [rest.state, prior.state].find((s) => !settledState(s)) ?? (rest.state === prior.state ? rest.state : "got");
+    return result(state, `${rest.text}; ${prior.text}`);
+  }
+  // 급여자료입력 화면은 메인화면의 연도만 다루므로 서버로만 받는다. 못 받아도 올해 자료는 그대로 쓴다. [EXT-D03]
+  async function priorDecember(ctx) {
+    const progress = { got: [], none: [], check: [] };
+    try {
+      await monthlyDirect({ ...ctx, months: [0] }, progress);
+    } catch (e) {
+      if (stopped) throw e;
+      ctx.log(`전년도 12월 급여대장을 받지 못했습니다: ${e.message}`, true);
+      progress.check.push(0);
+      ctx.progress?.("monthly", 0, "check");
+    }
+    ctx.empty = [...ctx.empty, ...progress.none];
+    const state = monthlyState(progress);
+    return result(state, "전년도 12월 " + { got: "받음", none: "자료 없음", check: "확인 필요(전년도 기수에서 손으로 받아 주세요)" }[state]);
+  }
+  // 확인한 파일·빈 달은 유지하고, 서버가 막힌 달 이후만 화면으로 받는다.
+  async function monthsOfYear(ctx) {
     const progress = ctx.monthlyProgress ??= { got: [], none: ctx.empty, check: [] };
     try {
       return await monthlyDirect(ctx, progress);
@@ -1218,17 +1259,40 @@
   // 일용근로소득지급명세(SWSA0108)의 '2. 조회'에 자료가 있다. 두 표는 열이 같다.
   // 설정값을 읽는 대신 일괄 쪽을 먼저 묻고 비었으면 지급명세 쪽을 묻는다. 2021년까지는 지급명세 화면의 조회 값(str_1)이
   // 확인되지 않아 서버로 묻지 않는다. 일괄 쪽 결과가 비고 지급명세 자료를 확인하지 못하면 화면으로 받는다.
+  async function dailyRows(keys, year, from, to) {
+    const ask = async (path, form) => list((await wehago(keys, path, {
+      ty_order: "1", emp_sort: "1", dm_fndbegin: year + from, dm_fndend: year + to,
+      option_workday: "2", form, str_1: "4", str_2: Number(year) + 1 + "0131",
+    }))?.grp3, "일용직 지급명세");
+    const rows = await ask("/smarta/swsa0113/payment/", "SWSA0113");
+    return rows.length || Number(year) <= 2021 ? rows : ask("/smarta/swsa0108/submission/", "SWSA0108");
+  }
   async function dailyDirect(ctx) {
     const keys = companyKeys(ctx.year);
     ctx.status("일용직");
-    const ask = async (path, form) => list((await wehago(keys, path, {
-      ty_order: "1", emp_sort: "1", dm_fndbegin: ctx.year + "01", dm_fndend: ctx.year + "12",
-      option_workday: "2", form, str_1: "4", str_2: Number(ctx.year) + 1 + "0131",
-    }))?.grp3, "일용직 지급명세");
-    let rows = await ask("/smarta/swsa0113/payment/", "SWSA0113");
-    if (!rows.length && Number(ctx.year) > 2021) rows = await ask("/smarta/swsa0108/submission/", "SWSA0108");
+    const rows = await dailyRows(keys, ctx.year, "01", "12");
     if (!rows.length) return null;
     return saveYearly(ctx, "일용직", dailyGrid(rows));
+  }
+  // 전년도 12월 일용직. 화면은 열린 연도만 다루므로 서버로만 받고, 못 받아도 올해 자료는 그대로 쓴다.
+  // 급여대장처럼 전년도 인사연도로 물어 비었으면 열린 연도로도 묻는다. 0원뿐이면 자료 없음이다. [PAY-D19]
+  async function priorDaily(ctx) {
+    ctx.status("일용직 전년도 12월");
+    const year = String(Number(ctx.year) - 1);
+    try {
+      const own = companyKeys(ctx.year);
+      let rows = await dailyRows({ ...own, ym_insa: year }, year, "12", "12");
+      if (!rows.length) rows = await dailyRows(own, year, "12", "12");
+      if (!rows.length && Number(year) <= 2021) throw new ApiError("2021년 이전 지급명세는 확인하지 못합니다");
+      if (rows.some((r) => words(r.ym_pay) !== year + "12")) throw new ApiError("전년도 12월이 아닌 자료가 왔습니다");
+      if (rows.every((r) => !Number(r.am_duty) && !Number(r.am_taxfree))) return "none";
+      await saveYearly({ ...ctx, year }, "일용직", dailyGrid(rows));
+      return "got";
+    } catch (e) {
+      if (stopped) throw e;
+      ctx.log(`전년도 12월 일용직을 받지 못했습니다: ${e.message}`, true);
+      return "check";
+    }
   }
 
   // 연말정산현황 첫 탭. 익월지급이면 화면처럼 끝을 다음 해 1월로 넓힌다.
@@ -1300,12 +1364,15 @@
       return screen(ctx);
     }
   }
-  function daily(ctx) {
-    return viaServer(ctx, "일용직", dailyDirect, dailyScreen);
+  async function daily(ctx) {
+    const done = await viaServer(ctx, "일용직", dailyDirect, dailyScreen);
+    if (!ctx.priorDaily) return done;
+    const prior = await priorDaily(ctx);
+    return { ...done, prior, text: `${done.text}; 전년도 12월 ${{ got: "받음", none: "자료 없음", check: "확인 필요" }[prior]}` };
   }
   // 중도퇴사자는 급여가 있을 때만 필요하다(사용자). 12개월 모두 급여가 없으면 받지 않는다.
   function exits(ctx) {
-    return ctx.empty.length === 12 ? result("none", "급여가 없어 받지 않음") : viaServer(ctx, "중도퇴사자", exitsDirect, exitsScreen);
+    return ctx.empty.filter((m) => m).length === 12 ? result("none", "급여가 없어 받지 않음") : viaServer(ctx, "중도퇴사자", exitsDirect, exitsScreen);
   }
   function business(ctx) {
     return viaServer(ctx, "사업소득", businessDirect, businessScreen);
@@ -1498,7 +1565,7 @@
     stopped = false;
     stopReason = DISCONNECTED;
     mainHref = location.href;
-    const ctx = { year: m[1], company: safe(m[2]), status: ui.status, log: ui.log, progress: ui.progress, months, empty: [], deferred: !!ui.prior?.() };
+    const ctx = { year: m[1], company: safe(m[2]), status: ui.status, log: ui.log, progress: ui.progress, months, empty: [], deferred: !!ui.prior?.(), priorDaily: !!ui.priorDaily?.() };
     ctx.folder = `Taxass 급여자료/${ctx.company} ${ctx.year}`;
     ui.log(`${m[2].trim()} ${ctx.year}년 자료를 받습니다. 끝날 때까지 이 탭을 누르지 마세요.`);
     ui.log(`(크롬 창 ${document.hasFocus() ? "앞" : "뒤"} · 화면 ${document.visibilityState === "visible" ? "보임" : "가려짐"})`);
@@ -1542,6 +1609,8 @@
           }
           const bad = !settledState(state);
           results[kind] = state;
+          if (done?.prior) results.dailyPrior = done.prior;
+          if (done?.prior === "check") todo.push("전년도 12월 일용직");
           if (kind !== "monthly") ui.progress?.(kind, 0, bad ? "check" : state);
           if (bad) todo.push(label);
           ui.log(`${label}: ${text} (${sec(t)})`, bad);
@@ -1550,7 +1619,6 @@
       }
       ui.log(`모두 ${sec(started)} 걸림`);
       ui.log(todo.length ? `손으로 확인할 것: ${todo.join(", ")}` : `${steps.length}가지 모두 확인했습니다.`, todo.length > 0);
-      if (ui.prior()) ui.log("익월지급: 전년도 12월 이월 자료가 없다면 전년도 기수에서 해당 월을 받아 주세요.");
     } finally {
       running = false;
       ui.status("끝");
@@ -1987,7 +2055,7 @@
   }
 
   // 받는 동안 진행을 이 탭의 창과 Taxass(배경 스크립트를 거쳐)에 함께 알린다.
-  function start({ prior, kinds, nonce }, job = run, heading = undefined) {
+  function start({ prior, priorDaily, kinds, nonce }, job = run, heading = undefined) {
     const old = document.getElementById("taxass-payroll");
     if (old) old.remove();
     const panel = makePanel(heading);
@@ -2004,6 +2072,7 @@
       // 앱의 월별 표에 보일 진행. month 0은 연간 자료다.
       progress: (kind, month, state) => inform({ type: "progress", kind, month, state }),
       prior: () => prior,
+      priorDaily: () => priorDaily,
       kinds: () => kinds,
     };
     job(ui).then(
@@ -2103,7 +2172,7 @@
           !m || +m[1] !== msg.year || m[2].trim() !== msg.company) {
         return reply({ started: false, error: CHANGED });
       }
-      if (!Array.isArray(msg.months) || !msg.months.every((n) => Number.isInteger(n) && n >= 1 && n <= 12) ||
+      if (!Array.isArray(msg.months) || !msg.months.every((n) => Number.isInteger(n) && n >= (msg.prior ? 0 : 1) && n <= 12) ||
           new Set(msg.months).size !== msg.months.length || !Array.isArray(msg.kinds) ||
           !chosenSteps(msg.kinds, msg.months).length) {
         return reply({ started: false, error: "받을 자료와 급여 귀속월을 확인해 주세요." });

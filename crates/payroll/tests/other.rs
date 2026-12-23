@@ -72,7 +72,11 @@ fn book() -> (Store, Book) {
     (db, b)
 }
 fn import(db: &mut Store, b: &mut Book, p: Period, files: &[Sheet], types: &[usize]) -> Result<(), String> {
-    db.change(b, Change::Import(p, Batch { files, empty_pay: &[], empty_types: types, mapped: true })).map(|_| ())
+    db.change(
+        b,
+        Change::Import(p, Batch { files, empty_pay: &[], empty_types: types, mapped: true, ..Default::default() }),
+    )
+    .map(|_| ())
 }
 
 #[test]

@@ -153,7 +153,8 @@ struct Layout {
     salary: bool,
     /// 익월지급(반기 신고만): 급여 열(A~L)은 4행 전년도 12월, 1~5, 계, 6~11, 계, 12, 총계
     deferred: bool,
-    /// 반기 신고에서 급여·일용직·사업소득·기타소득 묶음의 행. 일용직은 늘 귀속 = 지급이다. 사업·기타소득은
+    /// 반기 신고에서 급여·일용직·사업소득·기타소득 묶음의 행. 일용직은 늘 귀속 = 지급이고, 급여 귀속월에 맞춰
+    /// 신고하는 업체만 급여와 같은 행을 쓴다(`Ledger::daily_follows`, [PAY-D19]). 사업·기타소득은
     /// 귀속과 지급이 다른 건이 있으면 지급일로 계 경계를 정한다(`PaidLater::halves`).
     groups: [Rows; 4],
 }
@@ -170,12 +171,13 @@ impl Layout {
     fn with(ledger: &Ledger, salary: bool) -> Self {
         let s = ledger.semiannual;
         let deferred = s && ledger.deferred && salary;
-        let rows = if deferred { Rows { halves: Halves::NEXT_MONTH, prior: true } } else { Rows::TEMPLATE };
+        let pay = |on: bool| if on { Rows { halves: Halves::NEXT_MONTH, prior: true } } else { Rows::TEMPLATE };
+        let (rows, daily) = (pay(deferred), pay(ledger.daily_follows_pay()));
         let income = |i: usize| match &ledger.paid_later[i] {
             Some(p) => Rows { halves: p.halves, prior: ledger.v[0][GROUP_FIRST_COLS[i + 1]].is_some() },
             None => Rows::TEMPLATE,
         };
-        Layout { semiannual: s, salary, deferred, groups: [rows, Rows::TEMPLATE, income(0), income(1)] }
+        Layout { semiannual: s, salary, deferred, groups: [rows, daily, income(0), income(1)] }
     }
 
     /// 열(c)이 속한 묶음의 행(반기 신고)
@@ -993,6 +995,26 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
         );
     }
     let month_columns = layout.month_columns(ledger);
+    if ledger.daily_follows_pay() && group_visible(ledger, 0) {
+        let keep_a = other_keeps_a(ledger, &month_columns);
+        let at = |c| other_sheet_col(c, &month_columns, keep_a);
+        line(
+            "일용직 신고",
+            format!(
+                "일용직({OTHER_SHEET} 시트 {}~{}열)은 지급월 그대로 두고 급여 귀속월과 같은 달끼리 함께 신고하도록 묶었습니다: {}. 4행은 계·총계에 넣지 않습니다. 상반기 신고는 4행과 12행, 하반기 신고는 19행을 봅니다. 20행(12월)은 다음 해 상반기에 신고합니다. 전년도 12월 일용직을 전년도 하반기에 이미 신고했으면 4행은 더하지 마세요.",
+                at(13),
+                at(16),
+                rows_text(layout.groups[1])
+            ),
+        );
+        if ledger.v[0][13].is_none() {
+            line(
+                CHECK_KEY,
+                "전년도 12월 일용직이 없어 4행이 비어 있습니다. 자료를 넣거나 없음을 확인한 뒤 상반기 신고에 쓰세요."
+                    .into(),
+            );
+        }
+    }
     for (g, &first) in GROUP_FIRST_COLS.iter().enumerate().skip(1) {
         let name = GROUP_NAMES[g];
         if !layout.semiannual {
@@ -1342,6 +1364,7 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
         && (old.year != ledger.year
             || old.employer != ledger.employer
             || old.deferred != ledger.deferred
+            || old.daily_follows != ledger.daily_follows
             || old.semiannual != ledger.semiannual)
     {
         return Err("같은 업체·연도와 같은 신고·지급 방식의 자료만 비교할 수 있습니다.".into());

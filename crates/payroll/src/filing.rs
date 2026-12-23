@@ -15,6 +15,9 @@ const KINDS: usize = TYPES.len();
 /// `TYPES`에서 기타소득·이자배당소득의 자리
 const OTHER_KIND: usize = 3;
 const INTEREST_KIND: usize = 6;
+const DAILY_KIND: usize = 1;
+/// 전년도 12월 일용직에서 온 확인 사항의 머리말. 올해 일용직을 다시 받아도 지우지 않는다.
+const PRIOR_DAILY: &str = "일용직 전년도 12월";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
@@ -110,12 +113,13 @@ fn read_status<'de, D: serde::Deserializer<'de>>(de: D) -> std::result::Result<[
 }
 
 impl Data {
-    fn new(name: &str, year: i32, semiannual: bool, deferred: bool) -> Self {
+    fn new(name: &str, year: i32, semiannual: bool, deferred: bool, daily_follows: bool) -> Self {
         let mut ledger = Ledger::empty();
         ledger.year = year;
         ledger.employer = name.into();
         ledger.semiannual = semiannual;
         ledger.deferred = semiannual && deferred;
+        ledger.daily_follows = ledger.deferred && daily_follows;
         Self {
             ledger,
             status: [[Status::Missing; 13]; KINDS],
@@ -132,6 +136,7 @@ impl Data {
         }
         let halves = match kind {
             0 | 4 | 5 if self.ledger.deferred => Halves::NEXT_MONTH,
+            DAILY_KIND if self.ledger.daily_follows_pay() => Halves::NEXT_MONTH,
             2 | 3 => self.ledger.paid_later[kind - 2].as_ref().map(|p| p.halves).unwrap_or(Halves::SAME_MONTH),
             _ => Halves::SAME_MONTH,
         };
@@ -277,7 +282,7 @@ impl Data {
             }
         }
         let l = &mut self.ledger;
-        l.notes.retain(|n| !n.starts_with(TYPES[k]));
+        l.notes.retain(|n| !n.starts_with(TYPES[k]) || n.starts_with(PRIOR_DAILY));
         l.notes.extend(fresh.notes);
         let n = self.rows[k - 1].iter().sum();
         let partial = mask[k][1..].contains(&false);
@@ -295,6 +300,31 @@ impl Data {
                 l.other_records = if partial { n } else { fresh.other_records };
             }
         }
+        Ok(())
+    }
+
+    /// 전년도 일용직 자료에서 12월분만 `v[0]`에 넣는다. None은 전년도 12월 일용직이 없다고 확인한 것이다. [PAY-D19]
+    fn prior_daily(&mut self, sheet: Option<&Sheet>) -> Result<()> {
+        let mut fresh = Ledger::empty();
+        fresh.year = self.ledger.year - 1;
+        let mut values = [Some(0); 4];
+        if let Some(s) = sheet {
+            let mut december = s.clone();
+            let month = s.need(1, "지급월")?;
+            december.rows.retain(|&row, _| {
+                row <= 2 || !s.at(row, month).trim_end_matches('월').parse().is_ok_and(|m: u32| (1..12).contains(&m))
+            });
+            fresh.daily(&december)?;
+            values.copy_from_slice(&fresh.v[12][13..=16]);
+        }
+        let l = &mut self.ledger;
+        l.has_daily = true;
+        l.v[0][13..=16].copy_from_slice(&values);
+        l.notes.retain(|n| !n.starts_with(PRIOR_DAILY));
+        l.notes.extend(fresh.notes.iter().map(|n| {
+            format!("{PRIOR_DAILY}: {}", n.trim_start_matches(TYPES[DAILY_KIND]).trim_start_matches(['의', ' ']))
+        }));
+        self.status[DAILY_KIND][0] = if values[0].unwrap_or_default() > 0 { Status::Data } else { Status::Empty };
         Ok(())
     }
 
@@ -476,8 +506,13 @@ impl Data {
         let mask = scope.mask(self);
         let mut inputs = [None; KINDS];
         let mut touched = [false; KINDS];
-        let of_kind = |k: usize| -> Vec<&Sheet> { batch.files.iter().filter(|s| s.kind == TYPES[k]).collect() };
+        let last_year = self.ledger.year - 1;
+        let of_kind = |k: usize| -> Vec<&Sheet> {
+            let year = |s: &&Sheet| k != DAILY_KIND || s.payroll_year != last_year;
+            batch.files.iter().filter(|s| s.kind == TYPES[k]).filter(year).collect()
+        };
         let mut salary = [false; 13];
+        let mut prior_daily = None;
         for &k in batch.empty_types {
             if !(1..KINDS).contains(&k) || touched[k] {
                 return Err("자료 없음 유형을 확인하세요.".into());
@@ -487,13 +522,23 @@ impl Data {
         for s in batch.files {
             let k = TYPES.iter().position(|kind| *kind == s.kind).ok_or("원천 유형을 확인하세요.")?;
             let prior = k == 0 && self.ledger.deferred && s.month == 12 && s.payroll_year == self.ledger.year - 1;
+            let daily = k == DAILY_KIND && self.ledger.daily_follows_pay() && s.payroll_year == self.ledger.year - 1;
             if (!s.employer.is_empty()
                 && s.employer != self.ledger.employer
                 && !(batch.mapped && s.employer == safe_name(&self.ledger.employer)))
-                || (!prior && s.payroll_year != self.ledger.year && s.payroll_year != 0)
+                || (!prior && !daily && s.payroll_year != self.ledger.year && s.payroll_year != 0)
                 || ((s.employer.is_empty() || s.payroll_year == 0) && (!batch.mapped || k == 0))
             {
                 return Err("원천 파일의 업체·연도가 다르거나 확인되지 않았습니다.".into());
+            }
+            if daily {
+                if prior_daily.replace(s).is_some() || batch.empty_prior_daily {
+                    return Err("전년도 12월 일용직 자료를 한 번만 선택하세요.".into());
+                }
+                if !self.sources.contains(&s.path) {
+                    self.sources.push(s.path.clone());
+                }
+                continue;
             }
             if k == 0 {
                 if !(1..=12).contains(&s.month) {
@@ -553,6 +598,12 @@ impl Data {
                 self.annual(k, &of_kind(k), scope)?;
             }
         }
+        if prior_daily.is_some() || batch.empty_prior_daily {
+            if !mask[DAILY_KIND][0] {
+                return Err("전년도 12월 일용직을 넣을 수 없는 기간입니다. 상반기나 전체를 선택하세요.".into());
+            }
+            self.prior_daily(prior_daily)?;
+        }
         if touched[INTEREST_KIND] {
             self.interest(&of_kind(INTEREST_KIND), &mask)?;
         }
@@ -585,7 +636,10 @@ impl Scope {
         std::array::from_fn(|k| {
             std::array::from_fn(|m| {
                 let p = data.column_month(k, m);
-                (m != 0 || (k == 0 && data.ledger.deferred) || (k == 2 || k == 3))
+                (m != 0
+                    || (k == 0 && data.ledger.deferred)
+                    || (k == DAILY_KIND && data.ledger.daily_follows_pay())
+                    || (k == 2 || k == 3))
                     && self.period.contains(p)
                     && self.locked[p] == self.correcting
                     && (!self.correcting || p <= 12)
@@ -601,6 +655,8 @@ pub struct Batch<'a> {
     pub files: &'a [Sheet],
     pub empty_pay: &'a [u32],
     pub empty_types: &'a [usize],
+    /// 전년도 12월 일용직이 없다고 사용자가 확인함 [PAY-D19]
+    pub empty_prior_daily: bool,
     pub mapped: bool,
 }
 
@@ -640,6 +696,9 @@ pub struct Book {
     /// 각 기간을 처음 마감한 시점의 연말정산 집계 재구성용. 열린 기간은 현재 자료와 합친다.
     frozen_salary: BTreeMap<usize, Salary>,
     carry_bound: bool,
+    /// 전년도 12월 일용직을 전년도 장부에서 이어받음
+    #[serde(default)]
+    daily_bound: bool,
     draft: Option<Draft>,
     locked: [bool; 14],
     // 신고와 정정본 확정은 별개. 신고 기록은 해당 확정본의 버전을 참조한다.
@@ -770,6 +829,25 @@ impl Book {
         let mask = self.scope(p)?.mask(self.active());
         Ok((1..=12).filter(|&m| mask[0][m as usize]).collect())
     }
+    /// 위하고에 요청할 급여 귀속월. 0은 전년도 12월(익월지급)이며, 전년도 장부에서 이어받은 이월은 다시 받지 않는다.
+    pub fn fetch_months(&self, p: Period) -> Result<Vec<u32>> {
+        let mask = self.scope(p)?.mask(self.active());
+        Ok((0..=12).filter(|&m| mask[0][m] && (m != 0 || !self.carry_bound)).map(|m| m as u32).collect())
+    }
+    /// 일용직 신고 기준을 바꿀 수 있는지. 마감·정정 중인 기간이 하나라도 있으면 신고한 묶음이 달라지므로 막는다. [PAY-D19]
+    pub fn can_change_daily(&self) -> bool {
+        self.ledger().semiannual && self.ledger().deferred && self.draft.is_none() && !self.locked.contains(&true)
+    }
+    fn opens_prior_daily(&self, p: Period) -> bool {
+        self.scope(p).is_ok_and(|s| s.mask(self.active())[DAILY_KIND][0])
+    }
+    /// 위하고에 전년도 12월 일용직을 요청할지. 전년도 장부에서 이어받았으면 다시 받지 않는다. [PAY-D19]
+    pub fn fetch_prior_daily(&self, p: Period) -> bool {
+        !self.daily_bound && self.opens_prior_daily(p)
+    }
+    pub fn prior_daily_missing(&self, p: Period) -> bool {
+        self.opens_prior_daily(p) && self.status()[DAILY_KIND][0] == Status::Missing
+    }
     pub fn unfilled(&self, p: Period, k: usize) -> bool {
         k < KINDS
             && self
@@ -873,8 +951,32 @@ impl Book {
                 {
                     return Err("전년도에서 이미 연결한 12월입니다. 전년도 장부에서 먼저 갱신하세요.".into());
                 }
+                if self.daily_bound
+                    && !scope.correcting
+                    && (batch.empty_prior_daily
+                        || batch
+                            .files
+                            .iter()
+                            .any(|s| s.kind == TYPES[DAILY_KIND] && s.payroll_year == target.ledger.year - 1))
+                {
+                    return Err("전년도에서 이미 연결한 12월 일용직입니다. 전년도 장부에서 먼저 갱신하세요.".into());
+                }
                 target.import(&scope, batch)?;
                 ("import", p)
+            }
+            Change::DailyFollows(on) => {
+                if !self.can_change_daily() || on == self.ledger().daily_follows {
+                    return Err(
+                        "일용직 신고 기준은 마감한 기간이 없는 반기·익월지급 장부에서만 바꿀 수 있습니다.".into()
+                    );
+                }
+                let data = &mut self.current;
+                data.ledger.daily_follows = on;
+                data.ledger.v[0][13..=16].fill(None);
+                data.ledger.notes.retain(|n| !n.starts_with(PRIOR_DAILY));
+                data.status[DAILY_KIND][0] = Status::Missing;
+                self.daily_bound = false;
+                ("daily_basis", Period::All)
             }
             Change::Close(p, version) => {
                 self.reviewed(version)?;
@@ -883,6 +985,9 @@ impl Book {
                 }
                 if !self.missing(p)?.is_empty() {
                     return Err("미입력된 급여가 있습니다. 원천을 넣거나 급여 없음을 확인하세요.".into());
+                }
+                if self.prior_daily_missing(p) {
+                    return Err("전년도 12월 일용직이 미입력입니다. 자료를 넣거나 없음을 확인하세요.".into());
                 }
                 self.check_exits(p)?;
                 let mask = self.scope(p)?.mask(&self.current);
@@ -957,6 +1062,8 @@ impl Book {
 
 pub enum Change<'a> {
     Import(Period, Batch<'a>),
+    /// 일용직을 급여 귀속월에 맞춰 신고할지(열린 장부에서 바꿈)
+    DailyFollows(bool),
     Close(Period, &'a Review),
     Correct(Period),
     Reopen(Period),
@@ -1135,8 +1242,44 @@ impl Store {
         if b.locked[1] || b.draft.is_some() {
             return Ok(());
         }
-        let prev = Self::read(c, code, y - 1)?
-            .filter(|p| p.current.ledger.deferred && p.current.status[0][12] != Status::Missing);
+        let prev = Self::read(c, code, y - 1)?.filter(|p| p.current.ledger.deferred);
+        let salary = Self::carry_salary(b, prev.as_ref())?;
+        let daily = Self::carry_daily(b, prev.as_ref());
+        if salary || daily {
+            Self::persist(c, b, "rollover", Period::First, None)?;
+        }
+        Ok(())
+    }
+
+    /// 전년도 장부도 같은 방식으로 묶었을 때만 12월을 이어받는다. 지급월대로 신고한 해의 12월은 그해 하반기에 이미 들어갔다.
+    /// 12월이 비어 있으면 아직 안 받은 것일 수 있어 이어받지 않고 따로 확인하게 둔다. [PAY-D19]
+    fn carry_daily(b: &mut Book, prev: Option<&Book>) -> bool {
+        if !b.current.ledger.daily_follows_pay() {
+            return false;
+        }
+        let prev = prev
+            .map(|p| &p.current)
+            .filter(|p| p.ledger.daily_follows_pay() && p.status[DAILY_KIND][12] == Status::Data);
+        let data = &mut b.current;
+        let (values, status) = match prev {
+            Some(p) => (std::array::from_fn(|i| p.ledger.v[12][13 + i]), Status::Data),
+            None if b.daily_bound => ([None; 4], Status::Missing),
+            None => return false,
+        };
+        let bound = prev.is_some();
+        if b.daily_bound == bound && data.status[DAILY_KIND][0] == status && data.ledger.v[0][13..=16] == values {
+            return false;
+        }
+        b.daily_bound = bound;
+        data.status[DAILY_KIND][0] = status;
+        data.ledger.v[0][13..=16].copy_from_slice(&values);
+        data.ledger.notes.retain(|n| !n.starts_with(PRIOR_DAILY));
+        true
+    }
+
+    fn carry_salary(b: &mut Book, prev: Option<&Book>) -> Result<bool> {
+        let y = b.ledger().year;
+        let prev = prev.filter(|p| p.current.status[0][12] != Status::Missing);
         let data = &mut b.current;
         let mut mask = [[false; 13]; KINDS];
         mask[0][0] = true;
@@ -1148,9 +1291,9 @@ impl Store {
                 data.salary.remove(&0);
                 data.prior_exit_columns = None;
                 data.rebuild(&mask)?;
-                Self::persist(c, b, "rollover", Period::First, None)?;
+                return Ok(true);
             }
-            return Ok(());
+            return Ok(false);
         };
         let incoming = prev.current.status[0][12];
         let cols = (prev.current.status[4][12] != Status::Missing && prev.current.ledger.exits_given).then(|| {
@@ -1166,7 +1309,7 @@ impl Store {
             && data.salary.get(&0) == prev.current.salary.get(&12)
             && data.prior_exit_columns == cols
         {
-            return Ok(());
+            return Ok(false);
         }
         b.carry_bound = true;
         data.prior_exit_columns = cols;
@@ -1187,7 +1330,7 @@ impl Store {
             }
         }
         data.rebuild(&mask)?;
-        Self::persist(c, b, "rollover", Period::First, None)
+        Ok(true)
     }
 
     /// 파일 선택/인쇄 확인 도중 다른 창이 바꾼 장부나 전년 이월을 출력하지 않는다.
@@ -1203,6 +1346,18 @@ impl Store {
     }
 
     pub fn load(&mut self, office: Office, year: i32, semiannual: bool, deferred: bool) -> Result<Book> {
+        self.load_with(office, year, semiannual, deferred, false)
+    }
+
+    /// 신고 방식은 새 장부에만 쓴다. 이미 있는 장부는 저장된 방식 그대로 연다.
+    pub fn load_with(
+        &mut self,
+        office: Office,
+        year: i32,
+        semiannual: bool,
+        deferred: bool,
+        daily_follows: bool,
+    ) -> Result<Book> {
         if office.code.trim().is_empty() || office.name.trim().is_empty() || !(1900..=9999).contains(&year) {
             return Err("업체 코드, 업체명, 연도를 확인하세요.".into());
         }
@@ -1218,13 +1373,14 @@ impl Store {
             found
         } else {
             let mut b = Book {
-                current: Data::new(&name, year, semiannual, deferred),
+                current: Data::new(&name, year, semiannual, deferred, daily_follows),
                 office,
                 creation_id: tx.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0)).map_err(db_error)?,
                 version: 0,
                 original: None,
                 frozen_salary: BTreeMap::new(),
                 carry_bound: false,
+                daily_bound: false,
                 draft: None,
                 locked: [false; 14],
                 pending: BTreeMap::new(),
@@ -1245,8 +1401,12 @@ impl Store {
         if b.version() != book.version() || b.locked[13] != book.locked[13] {
             return Err("장부 또는 이월분이 변경됐습니다. 다시 불러오세요.".into());
         }
+        let carry = matches!(cmd, Change::DailyFollows(true));
         let (event, p, reference) = b.apply(cmd)?;
         Self::persist(&tx, &mut b, event, p, reference)?;
+        if carry {
+            Self::rollover(&tx, &mut b)?;
+        }
         tx.commit().map_err(db_error)?;
         *book = b;
         Ok(())

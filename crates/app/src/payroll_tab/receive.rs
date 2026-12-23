@@ -36,7 +36,13 @@ pub(super) enum Mark {
 impl Fetch {
     /// 도우미가 알린 진행을 표의 칸에 적는다. month 0(연간 자료)은 한 해 전체다.
     pub(super) fn mark(&mut self, kind: &str, month: u32, state: &str) {
-        let Some(i) = KEYS.iter().position(|k| *k == kind).filter(|i| (*i == 0) == (month > 0)) else { return };
+        let Some(i) = KEYS
+            .iter()
+            .position(|k| *k == kind)
+            .filter(|i| if *i == 0 { self.months.contains(&month) } else { month == 0 })
+        else {
+            return;
+        };
         let mark = match state {
             "now" => Mark::Now,
             "got" => Mark::Got,
@@ -181,7 +187,8 @@ impl PayrollTab {
         match (self.semiannual, self.deferred) {
             (false, _) => "월별",
             (true, false) => "반기 · 당월지급",
-            (true, true) => "반기 · 익월지급",
+            (true, true) if self.daily_follows => "반기 · 익월지급 · 일용직은 급여 귀속월에 맞춤",
+            (true, true) => "반기 · 익월지급 · 일용직은 지급월대로",
         }
     }
 
@@ -392,8 +399,8 @@ impl PayrollTab {
             }
         }
         let b = self.selected()?;
-        let prior = b.ledger().deferred;
-        let mut months = b.months(self.period)?;
+        let mut prior = crate::payroll_link::Prior { pay: b.ledger().deferred, daily: false };
+        let mut months = b.fetch_months(self.period)?;
         if let Some(only) = &self.fetch.only {
             months.retain(|m| only.contains(m));
         }
@@ -411,7 +418,11 @@ impl PayrollTab {
         if kinds.is_empty() {
             return Err("선택한 자료에 반영할 수 있는 열린 기간이 없습니다.".into());
         }
-        let names = kind_names(&kinds);
+        prior.daily = kinds.contains(&"daily") && b.fetch_prior_daily(self.period);
+        let mut names = kind_names(&kinds);
+        if prior.daily {
+            names.push_str(" (전년도 12월 일용직 포함)");
+        }
         let labels = if months.is_empty() {
             "급여대장 제외".into()
         } else {
@@ -436,6 +447,7 @@ impl PayrollTab {
         }
         self.fetch.kinds = kinds.clone();
         self.fetch.months = months.clone();
+        self.fetch.prior_daily = prior.daily;
         self.wehago().link.run_scoped(prior, kinds, company, year, tab_id, months)?;
         self.fetch.target = Some((version, self.period));
         self.fetch.wait = Some(Wait::page());
@@ -456,12 +468,28 @@ impl PayrollTab {
         }
         let requested = self.fetch.kinds.clone();
         let want = self.fetch.months.clone();
-        let list = read(paths, None)?.sheets;
+        let mut list = read(paths, None)?.sheets;
+        // 전년도 12월 일용직은 올해 일용직과 따로 판단한다. 한쪽을 못 받아도 다른 쪽은 반영한다. [PAY-D19]
+        let want_daily = self.fetch.prior_daily;
+        let mut prior_daily: Vec<Sheet> = list
+            .extract_if(.., |s| want_daily && s.kind == TYPES[1] && s.payroll_year == b.ledger().year - 1)
+            .collect();
+        if prior_daily.iter().any(|s| s.employer.is_empty()) || prior_daily.len() > 1 {
+            return Err("다운로드 업체·연도 확인 실패".into());
+        }
+        let daily_state = results.get("dailyPrior").map(String::as_str);
+        if daily_state != Some("got") {
+            prior_daily.clear();
+        }
+        let daily_none = want_daily && daily_state == Some("none");
+        let daily_failed = want_daily && !daily_none && prior_daily.is_empty();
         let kind_of = |s: &Sheet| TYPES.iter().position(|t| *t == s.kind).map(|i| KEYS[i]);
         let mut supplied: Vec<&str> = vec![];
         for s in &list {
             let k = kind_of(s).ok_or("지원하지 않는 유형")?;
-            if s.payroll_year != b.ledger().year || s.employer.is_empty() {
+            let prior =
+                s.kind == MONTHLY && want.contains(&0) && s.month == 12 && s.payroll_year == b.ledger().year - 1;
+            if (s.payroll_year != b.ledger().year && !prior) || s.employer.is_empty() {
                 return Err("다운로드 업체·연도 확인 실패".into());
             }
             supplied.push(k);
@@ -469,13 +497,15 @@ impl PayrollTab {
         let mut types = Vec::new();
         let state = |k: &str| results.get(k).map(String::as_str);
         let filed = supplied.clone();
-        for k in results.keys().filter(|k| *k != "monthly" && state(k) == Some("none")) {
+        for k in results.keys().filter(|k| *k != "monthly" && *k != "dailyPrior" && state(k) == Some("none")) {
             let i = KEYS.iter().position(|t| *t == k).ok_or("자료 없음 유형을 확인하세요.")?;
             types.push(i);
             supplied.push(KEYS[i]);
         }
+        let year = b.ledger().year;
+        let attributed = |s: &Sheet| if s.payroll_year == year { s.month } else { 0 };
         let mut pay: Vec<_> =
-            list.iter().filter(|s| s.kind == MONTHLY).map(|s| s.month).chain(empty.iter().copied()).collect();
+            list.iter().filter(|s| s.kind == MONTHLY).map(attributed).chain(empty.iter().copied()).collect();
         pay.sort_unstable();
         if supplied.iter().any(|k| !requested.contains(k))
             || pay.iter().any(|m| !want.contains(m))
@@ -501,35 +531,52 @@ impl PayrollTab {
         // 급여대장은 달마다 파일과 빈 달로 따로 확인하므로 check·failed여도 받은 달은 쓴다. 모르는 값이면 한 달도 쓰지 않는다.
         let pay_known = matches!(state("monthly"), None | Some("got" | "none" | "check" | "failed"));
         let missing: Vec<u32> = want.iter().copied().filter(|m| !pay_known || !pay.contains(m)).collect();
-        let (year, now) = (b.ledger().year, today());
+        let now = today();
+        // 전년도 12월이 비었다는 답은 0으로 넣지 않고 사람이 확인하게 둔다. 결과 4행이 조용히 빠지는 것을 막는다. [EXT-D03]
         let (waiting, empty): (Vec<u32>, Vec<u32>) =
-            empty.iter().filter(|_| pay_known).partition(|m| unfinished(year, **m, now));
+            empty.iter().filter(|_| pay_known).partition(|m| **m == 0 || unfinished(year, **m, now));
+        let (prior_empty, later): (Vec<u32>, Vec<u32>) = waiting.iter().partition(|m| **m == 0);
         let keep = |k: &str| if k == "monthly" { pay_known } else { !failed.contains(&k) };
-        let files: Vec<Sheet> = list.into_iter().filter(|s| kind_of(s).is_some_and(keep)).collect();
+        let mut files: Vec<Sheet> = list.into_iter().filter(|s| kind_of(s).is_some_and(keep)).collect();
+        files.append(&mut prior_daily);
         types.retain(|i| keep(KEYS[*i]));
-        let retry = (!failed.is_empty() || !missing.is_empty()).then(|| Retry {
+        let retry = (!failed.is_empty() || !missing.is_empty() || daily_failed).then(|| Retry {
             code: b.office().code.clone(),
             year: b.ledger().year,
             period: self.period,
             kinds: KEYS
                 .iter()
                 .copied()
-                .filter(|k| failed.contains(k) || (*k == "monthly" && !missing.is_empty()))
+                .filter(|k| {
+                    failed.contains(k) || (*k == "monthly" && !missing.is_empty()) || (*k == "daily" && daily_failed)
+                })
                 .collect(),
             months: missing,
         });
-        if !waiting.is_empty() {
+        if !prior_empty.is_empty() {
+            self.fetch.log.push((
+                "위하고에 전년도 12월 급여대장이 없거나 금액이 모두 0입니다. 위하고를 전년도로 바꿔 확인하세요. 실제로 급여가 없었으면 ‘빠진 달은 급여 없음으로 확인’을 누르세요.".into(),
+                true,
+            ));
+        }
+        if daily_none {
+            self.fetch.log.push((
+                "위하고에 전년도 12월 일용직이 없거나 금액이 모두 0입니다. 위하고를 전년도로 바꿔 확인하세요. 실제로 없었으면 ‘전년도 12월 일용직 없음으로 확인’을 누르세요.".into(),
+                true,
+            ));
+        }
+        if !later.is_empty() {
             self.fetch.log.push((
                 format!(
                     "{}월은 아직 끝나지 않았고 급여대장이 없어 반영하지 않았습니다. 이미 넣은 값은 그대로 두고 빈 달은 미입력으로 남깁니다. 급여가 없는 달이면 ‘빠진 달은 급여 없음으로 확인’을 누르세요.",
-                    month_list(&waiting)
+                    month_list(&later)
                 ),
                 false,
             ));
         }
         if files.is_empty() && empty.is_empty() && types.is_empty() {
             self.retry = retry;
-            if self.retry.is_none() && !waiting.is_empty() {
+            if self.retry.is_none() && (!waiting.is_empty() || daily_none) {
                 return Ok(());
             }
             return Err(match &self.retry {
@@ -539,7 +586,7 @@ impl PayrollTab {
         }
         self.change(Change::Import(
             self.period,
-            Batch { files: &files, empty_pay: &empty, empty_types: &types, mapped: true },
+            Batch { files: &files, empty_pay: &empty, empty_types: &types, mapped: true, ..Default::default() },
         ))?;
         self.fetch.log.push((format!("원천 {}개와 확인된 자료 없음을 반영했습니다.", files.len()), false));
         if let Some(r) = &retry {
@@ -552,11 +599,18 @@ impl PayrollTab {
         if self.retry.is_none() {
             let b = self.selected()?;
             let missing = b.missing(self.period).unwrap_or_default();
-            let tail = if missing.is_empty() {
-                "빠진 달 없음".into()
+            let mut tail = if missing.is_empty() {
+                String::new()
             } else {
                 format!("급여대장이 아직 없는 달 {}월", month_list(&missing))
             };
+            if b.prior_daily_missing(self.period) {
+                tail.push_str(if tail.is_empty() { "" } else { " · " });
+                tail.push_str("전년도 12월 일용직 확인 필요");
+            }
+            if tail.is_empty() {
+                tail = "빠진 달 없음".into();
+            }
             let version = b.version();
             self.received =
                 Some((version, format!("✓ {}가지를 모두 받아 장부에 넣었습니다.  {tail}", requested.len())));

@@ -206,6 +206,9 @@ pub struct Ledger {
     /// 급여를 다음 달에 지급(귀속월 ≠ 지급월)하면 true. 반기 신고에서만 쓴다. 급여 열은 귀속월 기준으로 두고
     /// 맨 위에 전년도 12월(귀속) 한 줄(`v[0]`)을 더하며, 반기 계는 1~5월·6~11월이 된다.
     pub deferred: bool,
+    /// 일용직(귀속 = 지급)을 익월지급 급여의 귀속월과 같은 달로 묶어 신고한다. 익월지급일 때만 뜻이 있다. [PAY-D19]
+    #[serde(default)]
+    pub daily_follows: bool,
     pub year: i32,
     pub day_records: i64,
     pub biz_records: i64,
@@ -306,6 +309,7 @@ impl Ledger {
             retirement_unmatched: Vec::new(),
             semiannual: true,
             deferred: false,
+            daily_follows: false,
             year: 0,
             day_records: 0,
             biz_records: 0,
@@ -612,6 +616,11 @@ impl Ledger {
     /// 급여 전용 아래 행(22~27)을 숨기고, 전년도 12월 줄도 요구하지 않는다.
     pub fn has_salary(&self) -> bool {
         (0..=12).any(|m| self.v[m][3].is_some()) || !self.exits.is_empty()
+    }
+
+    /// 일용직도 전년도 12월, 1~5월, 6~11월, 12월로 묶는지 [PAY-D19]
+    pub fn daily_follows_pay(&self) -> bool {
+        self.semiannual && self.deferred && self.daily_follows
     }
 
     pub fn needs_prior_december(&self) -> bool {
