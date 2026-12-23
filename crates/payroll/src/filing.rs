@@ -12,7 +12,8 @@ type Result<T> = std::result::Result<T, String>;
 
 /// 원천 유형 수(`TYPES` 순서)
 const KINDS: usize = TYPES.len();
-/// `TYPES`에서 이자배당소득의 자리
+/// `TYPES`에서 기타소득·이자배당소득의 자리
+const OTHER_KIND: usize = 3;
 const INTEREST_KIND: usize = 6;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,25 +227,40 @@ impl Data {
     }
 
     /// 연간 파일은 한 번 검산하고 허용한 월만 교체한다. 인적 식별번호는 이 함수 밖에 남지 않는다.
-    fn annual(&mut self, k: usize, sheet: Option<&Sheet>, scope: &Scope) -> Result<()> {
+    fn annual(&mut self, k: usize, sheets: &[&Sheet], scope: &Scope) -> Result<()> {
         let mut fresh = Ledger::empty();
         fresh.year = self.ledger.year;
-        let counts = match sheet {
-            Some(s) if k == 1 => fresh.daily(s)?,
-            Some(s) => fresh.income(s, k == 3)?,
-            None => [0; 13],
+        let counts = match sheets {
+            [] => [0; 13],
+            [s] if k == 1 => fresh.daily(s)?,
+            _ => fresh.income(sheets, k == OTHER_KIND)?,
         };
+        // 장부에는 월별 합계만 있어 거주·비거주 한쪽만 바꿀 수 없다. 한쪽 파일만 넣으면 그 파일로 모두 바뀌므로 알린다.
+        if let [s] = sheets
+            && k == OTHER_KIND
+            && !s.has_residence()
+        {
+            let (now, rest, code) = if s.is_nonresident() {
+                ("비거주자", "거주자", "1.거주")
+            } else {
+                ("거주자", "비거주자", "2.비거주")
+            };
+            fresh.notes.push(format!(
+                "{0}은 이번에 넣은 {now} 파일의 금액만 들어 있습니다. {rest}에게 지급한 것이 있으면 위하고 {0}조회에서 구분 ‘{code}’로 받은 파일까지 두 파일을 함께 넣으세요. 비거주 파일은 이름을 ‘업체-{0}(비거주)-연도.xlsx’로 합니다.",
+                TYPES[k]
+            ));
+        }
         if k >= 2 {
             let old = &self.ledger.paid_later[k - 2];
             let new = &fresh.paid_later[k - 2];
             let boundary = |d: &Option<crate::PaidLater>| d.as_ref().map_or(Halves::SAME_MONTH, |v| v.halves);
-            if sheet.is_some() && boundary(old) != boundary(new) && scope.locked.iter().any(|x| *x) {
+            if !sheets.is_empty() && boundary(old) != boundary(new) && scope.locked.iter().any(|x| *x) {
                 return Err(format!(
                     "{}의 지급 반기 경계가 마감 당시와 다릅니다. 원천의 지급일을 확인하세요.",
                     TYPES[k]
                 ));
             }
-            if sheet.is_some() {
+            if !sheets.is_empty() {
                 self.ledger.paid_later[k - 2] = new.clone();
             }
         }
@@ -460,7 +476,7 @@ impl Data {
         let mask = scope.mask(self);
         let mut inputs = [None; KINDS];
         let mut touched = [false; KINDS];
-        let interest: Vec<&Sheet> = batch.files.iter().filter(|s| s.kind == INTEREST).collect();
+        let of_kind = |k: usize| -> Vec<&Sheet> { batch.files.iter().filter(|s| s.kind == TYPES[k]).collect() };
         let mut salary = [false; 13];
         for &k in batch.empty_types {
             if !(1..KINDS).contains(&k) || touched[k] {
@@ -492,8 +508,8 @@ impl Data {
                 self.salary.insert(m, Salary::extract(s));
                 self.status[0][m] = Status::Data;
                 salary[m] = true;
-            } else if k == INTEREST_KIND {
-                // 화면에서 받은 거주·비거주 파일은 둘일 수 있다(`read_interest`가 짝을 확인한다).
+            } else if k == OTHER_KIND || k == INTEREST_KIND {
+                // 화면에서 받은 거주·비거주 파일은 둘일 수 있다(`Sheet::check_pair`가 짝을 확인한다).
                 if batch.empty_types.contains(&k) {
                     return Err("같은 유형의 자료를 한 번씩만 선택하세요.".into());
                 }
@@ -534,11 +550,11 @@ impl Data {
         }
         for k in 1..=3 {
             if touched[k] {
-                self.annual(k, inputs[k], scope)?;
+                self.annual(k, &of_kind(k), scope)?;
             }
         }
         if touched[INTEREST_KIND] {
-            self.interest(&interest, &mask)?;
+            self.interest(&of_kind(INTEREST_KIND), &mask)?;
         }
         if touched[4] || touched[5] {
             self.leavers(&mask, &inputs, &touched)?;

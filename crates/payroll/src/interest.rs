@@ -114,12 +114,7 @@ struct Row {
 impl Ledger {
     /// 이자배당소득 파일(도우미 파일 하나, 또는 화면에서 거주·비거주를 따로 받은 두 파일)을 읽어 `payouts`에 넣는다.
     pub(crate) fn read_interest(&mut self, sheets: &[&Sheet]) -> Result<(), String> {
-        // 거주구분이 적힌 파일은 혼자 둘 다 담고 있어 다른 파일과 함께 넣으면 두 번 더해진다.
-        if let [a, b, rest @ ..] = sheets
-            && (!rest.is_empty() || a.has_residence() || b.has_residence() || a.is_nonresident() == b.is_nonresident())
-        {
-            return Err("이자배당소득은 거주·비거주 파일을 하나씩만 넣으세요.".into());
-        }
+        Sheet::check_pair(sheets)?;
         let mut rows: Vec<Row> = Vec::new();
         for s in sheets {
             self.interest_rows(s, &mut rows)?;

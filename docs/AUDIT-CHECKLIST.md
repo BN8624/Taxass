@@ -84,7 +84,10 @@
 | 급여-C9-03 | 받은 자료를 반영하지 않음 | 기존 장부 유지 | 같음 | 창 | `download_checks_annual_type_employer_and_year_before_replacing`. 시험 없음: 원천 파일 보존 |
 | 급여-이자-01 | 이자배당소득 합계 줄이 상세와 다름, 귀속월이 지급일보다 늦음, 거주 구분이 빔 | 막힘 | 같음 | 창 | `a_file_whose_total_disagrees_is_refused` |
 | 급여-이자-02 | 모르는 소득구분 코드, 법인인지 모르는 소득자 | 짐작하지 않고 확인 사항으로 알림 | 같음 | 파일 | `an_unknown_income_code_is_reported_instead_of_guessed`, `the_corporate_tax_total_settles_unclear_recipients` |
-| 급여-이자-03 | 비거주만 있음, 비거주 조회만 막힘, 거주·비거주 파일을 따로 또는 겹쳐 넣음 | 비거주를 빠뜨리거나 두 번 더하지 않음 | 같음 | 파일·창 | ext `이자배당소득`, `files_received_from_the_screen_keep_residents_and_nonresidents_apart` |
+| 급여-이자-03 | 비거주만 있음, 비거주 조회만 막힘, 거주·비거주 파일을 따로 또는 겹쳐 넣음 | 비거주를 빠뜨리거나 두 번 더하지 않음 | 같음 | 파일·창 | ext `이자배당소득`, ext `기타·이자배당소득 화면 방식`, `files_received_from_the_screen_keep_residents_and_nonresidents_apart` |
+| 급여-기타-01 | 기타소득이 거주만·비거주만·둘 다 있음, 비거주 조회만 막힘 | 둘을 더하고 비거주자 건수·금액·소득구분을 확인 사항으로 알림. 한쪽이 막히면 화면 방식으로 받음 | 같음 | 파일·로그 | ext `기타소득: 거주만`, ext `기타·이자배당소득 화면 방식`, `nonresidents_in_the_helper_file_are_added_and_reported` |
+| 급여-기타-02 | 기타소득 거주·비거주 파일을 함께, 겹쳐, 또는 한쪽만 손으로 넣음 | 두 번 더하지 않음. 겹치면 막힘, 한쪽만이면 그 파일로 바꾸고 확인 사항으로 알림 | 같음 | 파일·창 | `files_received_from_the_screen_are_added_together_once` |
+| 급여-기타-03 | 기타소득에 법인 소득자가 있음 | 세액 합계가 상세와 같으면 통과, 다르면 막힘. 실제 위하고 응답은 `미확인` | 같음 | 창 | ext `기타소득: 거주만`, `a_corporate_recipient_passes_only_when_the_tax_total_covers_it` |
 | 급여-이자-04 | 이자배당 유형이 없던 때의 장부 | 열리고 이자배당만 미입력 | 같음 | 창 | `books_saved_before_interest_was_added_still_open` |
 
 ## 부가세 — `crates/vat`, `vat_tab`, 확장 부가세 받기

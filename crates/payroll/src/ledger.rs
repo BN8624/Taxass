@@ -385,7 +385,7 @@ impl Ledger {
             || distinct.len() + empty.len() != 12
             || count(DAILY) > 1
             || count(BUSINESS) > 1
-            || count(OTHER) > 1
+            || count(OTHER) > 2
             || count(EXITS) > 1
             || count(RETIREMENT) > 1
             || count(INTEREST) > 2
@@ -457,11 +457,12 @@ impl Ledger {
         }
         if let Some(business) = sources.iter().find(|s| s.kind == BUSINESS) {
             data.has_business = true;
-            data.income(business, false)?;
+            data.income(&[business], false)?;
         }
-        if let Some(other) = sources.iter().find(|s| s.kind == OTHER) {
+        let other: Vec<&Sheet> = sources.iter().filter(|s| s.kind == OTHER).collect();
+        if !other.is_empty() {
             data.has_other = true;
-            data.income(other, true)?;
+            data.income(&other, true)?;
         }
         if let Some(exits) = sources.iter().find(|s| s.kind == EXITS) {
             data.read_exits(exits)?;
@@ -949,15 +950,11 @@ impl Ledger {
         Ok(a)
     }
 
-    pub(crate) fn income(&mut self, s: &Sheet, other: bool) -> Result<[i64; 13], String> {
+    /// 사업소득 또는 기타소득. 기타소득은 도우미 파일 하나이거나 화면에서 거주·비거주를 따로 받은 두 파일이다.
+    pub(crate) fn income(&mut self, sheets: &[&Sheet], other: bool) -> Result<[i64; 13], String> {
+        Sheet::check_pair(sheets)?;
+        let kind = if other { OTHER } else { BUSINESS };
         let mut records = [0; 13];
-        let name = s.need(1, "소득자명")?;
-        let id = s.need(1, if other { "주민(사업자)등록번호" } else { "주민(외국인)등록번호" })? + 1;
-        let date = s.need(1, "지급년월일")?;
-        let gross = s.need(1, if other { "지급금액" } else { "지급액" })?;
-        let tax = s.need(1, if other { "소득/법인세" } else { "소득세" })?;
-        let local = s.need(1, "지방소득세")?;
-        let attribution = s.header(1, "귀속년월");
         let dest = if other { 21 } else { 17 };
         for m in 1..=12 {
             for c in dest..dest + 4 {
@@ -965,90 +962,127 @@ impl Ledger {
             }
         }
         let mut people: HashSet<String> = HashSet::new();
-        let mut total_row = 0u32;
-        // 모든 행의 [지급액, 소득세, 지방세](연간소득계 검산용)
-        let mut all = [0i64; 3];
         let mut skipped = 0i64;
         // 이 해 귀속분: (귀속월(0은 전년도 이전), 지급 반기(1 상반기, 2 하반기, 3 다음 해 1월), 건)
         let mut items: Vec<(usize, u8, Moved)> = Vec::new();
-        for row in s.rows_after(1) {
-            let category = s.at(row, id);
-            if s.at(row, name).is_empty() && ["연간소득계", "소액징수계", "소액제외계"].contains(&category)
-            {
-                if category == "연간소득계" {
-                    total_row = row;
-                }
-                continue;
-            }
-            let day = parse_pay_date(s.at(row, date), s.date1904).ok_or_else(|| s.err(row, "지급일을 확인하세요."))?;
-            // 귀속과 지급이 다르면 자료를 1월~다음 해 1월 지급분으로 내려받는다(12월 귀속분을 다음 해 1월에 지급).
-            let next_january = day.year() == self.year + 1 && day.month() == 1;
-            if day.year() != self.year && !next_january {
-                return Err(s.err(row, "지급연도가 섞여 있습니다. 한 연도씩 내보내세요."));
-            }
-            let key = self.person_key(s, row, id, name)?;
-            let g = s.money(row, gross, true)?;
-            let t = s.money(row, tax, false)?;
-            let l = s.money(row, local, false)?;
-            for (sum, x) in all.iter_mut().zip([g, t, l]) {
-                *sum = sum.checked_add(x).ok_or("금액 합계가 너무 큽니다.")?;
-            }
-            let raw = if attribution > 0 { s.at(row, attribution) } else { "" };
-            let (ay, am) = match parse_year_month(raw, s.date1904) {
-                Some(ym) => ym,
-                None => {
-                    if !raw.is_empty() {
-                        let message = format!("{}의 귀속년월을 읽지 못한 행은 지급월을 귀속월로 보았습니다.", s.kind);
-                        self.note(message);
+        // 비거주자 지급의 건수·금액·소득구분
+        let mut nonresident = (0, 0i64, Vec::<String>::new());
+        for s in sheets {
+            let name = s.need(1, "소득자명")?;
+            let id = s.need(1, if other { "주민(사업자)등록번호" } else { "주민(외국인)등록번호" })? + 1;
+            let date = s.need(1, "지급년월일")?;
+            let gross = s.need(1, if other { "지급금액" } else { "지급액" })?;
+            let tax = s.need(1, if other { "소득/법인세" } else { "소득세" })?;
+            let local = s.need(1, "지방소득세")?;
+            let attribution = s.header(1, "귀속년월");
+            let income = if other { s.header(1, "소득구분") } else { 0 };
+            let residence = s.header(1, "거주구분");
+            let mut total_row = 0u32;
+            // 모든 행의 [지급액, 소득세, 지방세](연간소득계 검산용)
+            let mut all = [0i64; 3];
+            for row in s.rows_after(1) {
+                let category = s.at(row, id);
+                if s.at(row, name).is_empty() && ["연간소득계", "소액징수계", "소액제외계"].contains(&category)
+                {
+                    if category == "연간소득계" {
+                        total_row = row;
                     }
-                    (day.year(), day.month())
+                    continue;
                 }
-            };
-            if (ay, am) > (day.year(), day.month()) {
-                return Err(s.err(row, "귀속년월이 지급일보다 늦습니다."));
+                let day =
+                    parse_pay_date(s.at(row, date), s.date1904).ok_or_else(|| s.err(row, "지급일을 확인하세요."))?;
+                // 귀속과 지급이 다르면 자료를 1월~다음 해 1월 지급분으로 내려받는다(12월 귀속분을 다음 해 1월에 지급).
+                let next_january = day.year() == self.year + 1 && day.month() == 1;
+                if day.year() != self.year && !next_january {
+                    return Err(s.err(row, "지급연도가 섞여 있습니다. 한 연도씩 내보내세요."));
+                }
+                let key = self.person_key(s, row, id, name)?;
+                let g = s.money(row, gross, true)?;
+                let t = s.money(row, tax, false)?;
+                let l = s.money(row, local, false)?;
+                for (sum, x) in all.iter_mut().zip([g, t, l]) {
+                    *sum = sum.checked_add(x).ok_or("금액 합계가 너무 큽니다.")?;
+                }
+                let abroad = match if residence > 0 { s.at(row, residence) } else { "" } {
+                    "거주" => false,
+                    "비거주" => true,
+                    "" if residence == 0 => s.is_nonresident(),
+                    _ => return Err(s.err(row, "거주 구분을 확인하세요.")),
+                };
+                let raw = if attribution > 0 { s.at(row, attribution) } else { "" };
+                let (ay, am) = match parse_year_month(raw, s.date1904) {
+                    Some(ym) => ym,
+                    None => {
+                        if !raw.is_empty() {
+                            let message =
+                                format!("{}의 귀속년월을 읽지 못한 행은 지급월을 귀속월로 보았습니다.", s.kind);
+                            self.note(message);
+                        }
+                        (day.year(), day.month())
+                    }
+                };
+                if (ay, am) > (day.year(), day.month()) {
+                    return Err(s.err(row, "귀속년월이 지급일보다 늦습니다."));
+                }
+                if other {
+                    self.other_records += 1;
+                } else {
+                    self.biz_records += 1;
+                }
+                if ay > self.year {
+                    // 귀속도 다음 해인 건은 이 해 자료가 아니다.
+                    skipped += 1;
+                    continue;
+                }
+                if abroad {
+                    nonresident.0 += 1;
+                    nonresident.1 = nonresident.1.checked_add(g).ok_or("금액 합계가 너무 큽니다.")?;
+                    let income = if income > 0 { s.at(row, income).to_string() } else { String::new() };
+                    if !income.is_empty() && !nonresident.2.contains(&income) {
+                        nonresident.2.push(income);
+                    }
+                }
+                // 표는 귀속월 기준이다. 0행은 전년도 이전 귀속분(반기 신고 표의 맨 위 줄).
+                let ar = if ay == self.year { am as usize } else { 0 };
+                records[ar] += 1;
+                if people.insert(format!("{ar}/{key}")) {
+                    self.add(ar, dest, 1)?;
+                }
+                self.add(ar, dest + 1, g)?;
+                self.add(ar, dest + 2, t)?;
+                self.add(ar, dest + 3, l)?;
+                let half = if next_january {
+                    3
+                } else if day.month() <= 6 {
+                    1
+                } else {
+                    2
+                };
+                items.push((ar, half, Moved { year: ay, month: am, paid: day, amount: g }));
             }
-            if other {
-                self.other_records += 1;
-            } else {
-                self.biz_records += 1;
+            if total_row != 0
+                && (all[0] != s.money(total_row, gross, false)?
+                    || all[1] != s.money(total_row, tax, false)?
+                    || all[2] != s.money(total_row, local, false)?)
+            {
+                return Err(s.err(total_row, "지급 상세와 연간소득계의 금액 또는 세액이 다릅니다."));
             }
-            if ay > self.year {
-                // 귀속도 다음 해인 건은 이 해 자료가 아니다.
-                skipped += 1;
-                continue;
+            let read = s.rows_after(1).into_iter().filter(|&row| !s.at(row, name).is_empty()).count();
+            if total_row == 0 && read > 0 {
+                self.note(format!(
+                    "{} 파일에 ‘연간소득계’ 줄이 없어 빠진 건이 있는지 확인하지 못했습니다. 읽은 {}건, 지급액 합계 {}원을 위하고 화면과 대조하세요.",
+                    s.kind,
+                    read,
+                    num(all[0])
+                ));
             }
-            // 표는 귀속월 기준이다. 0행은 전년도 이전 귀속분(반기 신고 표의 맨 위 줄).
-            let ar = if ay == self.year { am as usize } else { 0 };
-            records[ar] += 1;
-            if people.insert(format!("{ar}/{key}")) {
-                self.add(ar, dest, 1)?;
-            }
-            self.add(ar, dest + 1, g)?;
-            self.add(ar, dest + 2, t)?;
-            self.add(ar, dest + 3, l)?;
-            let half = if next_january {
-                3
-            } else if day.month() <= 6 {
-                1
-            } else {
-                2
-            };
-            items.push((ar, half, Moved { year: ay, month: am, paid: day, amount: g }));
         }
-        if total_row != 0
-            && (all[0] != s.money(total_row, gross, false)?
-                || all[1] != s.money(total_row, tax, false)?
-                || all[2] != s.money(total_row, local, false)?)
-        {
-            return Err(s.err(total_row, "지급 상세와 연간소득계의 금액 또는 세액이 다릅니다."));
-        }
-        let read = s.rows_after(1).into_iter().filter(|&row| !s.at(row, name).is_empty()).count();
-        if total_row == 0 && read > 0 {
+        if nonresident.0 > 0 {
+            let (n, sum, incomes) = nonresident;
             self.note(format!(
-                "{} 파일에 ‘연간소득계’ 줄이 없어 빠진 건이 있는지 확인하지 못했습니다. 읽은 {}건, 지급액 합계 {}원을 위하고 화면과 대조하세요.",
-                s.kind,
-                read,
-                num(all[0])
+                "{kind}에 비거주자 지급 {n}건, {}원을 더했습니다(소득구분 {}). 기타소득이 아닌 소득이 섞여 있으면 신고서에서 나누어 적으세요.",
+                num(sum),
+                if incomes.is_empty() { "없음".to_string() } else { incomes.join(", ") }
             ));
         }
         let differing = items.iter().filter(|(_, _, x)| (x.year, x.month) != (x.paid.year(), x.paid.month())).count();
@@ -1058,9 +1092,9 @@ impl Ledger {
                 items.iter().filter(|(ar, half, _)| halves.half(*ar) != *half).map(|(_, _, x)| x.clone()).collect();
             self.notes.push(format!(
                 "{}에 귀속년월과 지급월이 다른 건이 {}건 있습니다. 결과 표에서는 {}을 귀속월 기준으로 놓습니다(원천징수이행상황신고서는 지급월 기준).",
-                s.kind,
+                kind,
                 differing,
-                if other { "기타소득" } else { "사업소득" }
+                kind
             ));
             let next_january = items.iter().filter(|(_, half, _)| *half == 3).count();
             self.paid_later[usize::from(other)] = Some(PaidLater { halves, differing, next_january, crossing });
@@ -1068,7 +1102,7 @@ impl Ledger {
         if skipped > 0 {
             self.notes.push(format!(
                 "{}에서 귀속년월이 {}년인 다음 해 1월 지급분 {}건은 이 해 자료가 아니어서 뺐습니다.",
-                s.kind,
+                kind,
                 self.year + 1,
                 skipped
             ));

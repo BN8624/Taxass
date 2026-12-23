@@ -22,8 +22,8 @@ pub const EXITS: &str = "중도퇴사자";
 pub const RETIREMENT: &str = "퇴직소득";
 /// 이자배당소득(거주·비거주). 원본 Payroll에는 없는 유형이다. [PAY-D18]
 pub const INTEREST: &str = "이자배당소득";
-/// 화면에서 비거주만 조회해 받은 이자배당소득 파일의 이름 가운데 말
-const INTEREST_NONRESIDENT: &str = "이자배당소득(비거주)";
+/// 화면에서 비거주만 조회해 받은 기타소득·이자배당소득 파일은 이름의 유형 뒤에 이 말이 붙는다.
+const NONRESIDENT: &str = "(비거주)";
 /// 신고 마감 장부의 상태 배열이 이 순서로 저장된다. 뒤에만 더한다.
 pub const TYPES: [&str; 7] = [MONTHLY, DAILY, BUSINESS, OTHER, EXITS, RETIREMENT, INTEREST];
 
@@ -256,7 +256,7 @@ impl Sheet {
             if !s.kind.is_empty() && s.kind != MONTHLY {
                 let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 if let Some(m) = RE_NAMED.captures(&stem)
-                    && (&m[2] == s.kind || (s.kind == INTEREST && &m[2] == INTEREST_NONRESIDENT))
+                    && (&m[2] == s.kind || (s.by_residence() && m[2] == format!("{}{NONRESIDENT}", s.kind)))
                 {
                     s.employer = m[1].trim().to_string();
                     s.payroll_year = m[3].parse().expect("네 자리 연도");
@@ -281,16 +281,35 @@ impl Sheet {
         if self.kind == MONTHLY {
             format!("{}{:04}{:02}", self.kind, self.payroll_year, self.month)
         } else if self.is_nonresident() {
-            INTEREST_NONRESIDENT.to_string()
+            format!("{}{NONRESIDENT}", self.kind)
         } else {
             self.kind.to_string()
         }
     }
 
-    /// 화면에서 비거주만 조회해 받은 이자배당소득 파일인지(파일 이름으로만 안다)
+    /// 위하고가 거주·비거주를 따로 조회하게 하는 유형인지
+    fn by_residence(&self) -> bool {
+        matches!(self.kind, OTHER | INTEREST)
+    }
+
+    /// 화면에서 비거주만 조회해 받은 파일인지(파일 이름으로만 안다)
     pub(crate) fn is_nonresident(&self) -> bool {
-        self.kind == INTEREST
-            && self.path.file_stem().is_some_and(|n| n.to_string_lossy().contains(INTEREST_NONRESIDENT))
+        self.by_residence()
+            && self
+                .path
+                .file_stem()
+                .is_some_and(|n| n.to_string_lossy().contains(&format!("{}{NONRESIDENT}", self.kind)))
+    }
+
+    /// 한 유형의 파일은 하나, 또는 화면에서 따로 받은 거주·비거주 짝이어야 한다.
+    /// 거주구분이 적힌 파일은 혼자 둘 다 담고 있어 다른 파일과 함께 넣으면 두 번 더해진다.
+    pub(crate) fn check_pair(sheets: &[&Sheet]) -> Result<(), String> {
+        if let [a, b, rest @ ..] = sheets
+            && (!rest.is_empty() || a.has_residence() || b.has_residence() || a.is_nonresident() == b.is_nonresident())
+        {
+            return Err(format!("{}은 거주·비거주 파일을 하나씩만 넣으세요.", a.kind));
+        }
+        Ok(())
     }
 
     /// 줄마다 거주·비거주가 적힌 도우미 파일인지. 이 파일 하나에 둘 다 들어 있다.
