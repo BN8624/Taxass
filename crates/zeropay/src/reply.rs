@@ -73,6 +73,7 @@ fn minus(text: String) -> String {
     if text.is_empty() || text == "0" { text } else { format!("-{text}") }
 }
 
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 impl Reply {
     pub fn parse(json: &str) -> Result<Self> {
         let reply: Self = serde_json::from_str(json).context("제로페이 서버 응답을 읽지 못했습니다.")?;
