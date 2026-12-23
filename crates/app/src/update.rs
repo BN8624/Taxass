@@ -18,6 +18,13 @@ use crate::style;
 
 /// 업데이트 직후의 첫 실행: `--after-update <이전 프로세스 번호>`. 이전 창이 끝난 뒤에 시작한다(연결 통로를 하나만 열 수 있다).
 pub const AFTER_UPDATE: &str = "--after-update";
+/// 쓰던 버전(`Taxass.exe.old`)이 화면 없이 남아 새 버전의 창이 뜨는지 지켜보는 실행. [APP-D05]
+const WATCH: &str = "--watch-update";
+/// 새 버전이 켜지지 않아 되돌린 뒤의 첫 실행
+const UNDONE: &str = "--update-undone";
+static WAS_UNDONE: AtomicBool = AtomicBool::new(false);
+/// 이만큼 그렸으면 창이 떴다고 본다. 그래픽 드라이버는 첫 화면을 그리다 죽기도 한다.
+const SHOWN_FRAMES: u32 = 3;
 const RELEASES: &str = "https://github.com/BN8624/taxass/releases";
 /// 켜 둔 채로 며칠 쓰는 PC도 있어 다시 확인한다.
 const RECHECK: Duration = Duration::from_secs(6 * 3600);
@@ -162,6 +169,188 @@ fn swap(exe: &Path, start: impl FnOnce(&Path) -> std::io::Result<()>) -> Outcome
     Ok(())
 }
 
+/// 새 버전을 켜고 지켜볼 프로세스를 남긴다. 새 버전은 이 프로세스가 끝나기를 기다리므로, 그 전에 꺼졌으면 고장이다.
+fn launch(exe: &Path) -> std::io::Result<()> {
+    let mut new = Command::new(exe).arg(AFTER_UPDATE).arg(std::process::id().to_string()).spawn()?;
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(100));
+        if let Some(code) = new.try_wait()? {
+            return Err(std::io::Error::other(format!("새 버전이 바로 꺼졌습니다. {code}")));
+        }
+    }
+    // 지켜볼 프로세스를 못 띄워도 새 버전은 켜져 있으므로 업데이트는 끝낸다.
+    if let Ok(mut watcher) = Command::new(beside(exe, ".old")).arg(WATCH).spawn() {
+        let ready = (0..50).any(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            signal::watched()
+        });
+        if !ready {
+            let _ = watcher.kill();
+        }
+    }
+    Ok(())
+}
+
+/// 돌고 있는 실행 파일은 쓰기로 열 수 없다. 그래픽 방식을 바꿔 다시 켠 프로세스도 같은 파일이라 함께 잡힌다.
+fn in_use(exe: &Path) -> bool {
+    match std::fs::OpenOptions::new().write(true).open(exe) {
+        Ok(_) => false,
+        // 백신이 새 파일을 치웠다.
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// 새 버전의 창이 뜨면 None. 뜨기 전에 꺼지면 쓰던 버전으로 되돌린 결과. 켜진 채 `patience`가 지나면 `slow`로 알리고 계속 기다린다.
+fn watch(
+    exe: &Path,
+    shown: impl Fn() -> bool,
+    step: Duration,
+    patience: Duration,
+    slow: impl FnOnce(),
+) -> Option<std::io::Result<()>> {
+    let (began, mut slow, mut quiet) = (Instant::now(), Some(slow), 0);
+    loop {
+        if shown() {
+            return None;
+        }
+        quiet = if in_use(exe) { 0 } else { quiet + 1 };
+        if quiet >= 3 {
+            if shown() {
+                return None;
+            }
+            let _ = std::fs::remove_file(exe);
+            return Some(rename(&beside(exe, ".old"), exe));
+        }
+        if began.elapsed() > patience
+            && let Some(slow) = slow.take()
+        {
+            slow();
+        }
+        std::thread::sleep(step);
+    }
+}
+
+fn tell(text: &str) {
+    rfd::MessageDialog::new().set_title("Taxass 업데이트").set_description(text).show();
+}
+
+/// 지켜보는 실행이면 끝까지 지켜보고 true. [APP-D05]
+pub fn watcher() -> bool {
+    if std::env::args_os().nth(1).is_none_or(|a| a != WATCH) {
+        return false;
+    }
+    let Ok(me) = std::env::current_exe() else { return true };
+    if me.extension().is_none_or(|e| e != "old") {
+        return true;
+    }
+    let exe = me.with_extension("");
+    let Some(signal) = signal::Signal::new() else { return true };
+    let slow = || {
+        std::thread::spawn(|| {
+            tell(
+                "새 버전이 아직 켜지지 않았습니다. PC가 느리면 조금 더 걸릴 수 있습니다.\n\n계속 켜지지 않으면 작업 관리자에서 Taxass.exe를 끝내 주세요. 쓰던 버전으로 되돌립니다.",
+            )
+        });
+    };
+    match watch(&exe, || signal.is_set(), Duration::from_millis(500), Duration::from_secs(60), slow) {
+        None => {}
+        Some(Ok(())) => {
+            if Command::new(&exe).arg(UNDONE).spawn().is_err() {
+                tell("새 버전이 켜지지 않아 쓰던 버전으로 되돌렸습니다. Taxass를 다시 켜 주세요.");
+            }
+        }
+        Some(Err(e)) => tell(&format!(
+            "새 버전이 켜지지 않았는데 쓰던 버전으로 되돌리지 못했습니다. {} 의 이름에서 .old를 지우고 켜 주세요. ({e})",
+            me.display()
+        )),
+    }
+    true
+}
+
+/// 이 버전이 제대로 켜졌다고 지켜보는 프로세스에 알린다. 지켜보는 프로세스가 없으면 아무 일도 하지 않는다.
+pub fn shown() {
+    signal::set();
+}
+
+/// 창은 한 번에 하나만 켜지므로(`single.rs`) 이름 하나를 같이 쓴다.
+#[cfg(windows)]
+mod signal {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
+    };
+
+    fn name() -> Vec<u16> {
+        "Local\\Taxass.UpdateShown".encode_utf16().chain([0]).collect()
+    }
+
+    pub struct Signal(HANDLE);
+
+    impl Signal {
+        pub fn new() -> Option<Self> {
+            // SAFETY: 이름은 널로 끝난다. 한 번 켜지면 꺼지지 않는 이벤트다.
+            let h = unsafe { CreateEventW(std::ptr::null(), 1, 0, name().as_ptr()) };
+            (!h.is_null()).then_some(Self(h))
+        }
+
+        pub fn is_set(&self) -> bool {
+            // SAFETY: 핸들은 null이 아니고 Drop까지 살아 있다.
+            unsafe { WaitForSingleObject(self.0, 0) == WAIT_OBJECT_0 }
+        }
+    }
+
+    impl Drop for Signal {
+        fn drop(&mut self) {
+            // SAFETY: 만든 핸들을 한 번 닫는다.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    fn open(set: bool) -> bool {
+        // SAFETY: 이름은 널로 끝나고, 핸들은 null이 아닐 때만 쓰고 한 번 닫는다.
+        unsafe {
+            let h = OpenEventW(EVENT_MODIFY_STATE, 0, name().as_ptr());
+            if h.is_null() {
+                return false;
+            }
+            if set {
+                SetEvent(h);
+            }
+            CloseHandle(h);
+            true
+        }
+    }
+
+    pub fn watched() -> bool {
+        open(false)
+    }
+
+    pub fn set() {
+        open(true);
+    }
+}
+
+#[cfg(not(windows))]
+mod signal {
+    pub struct Signal;
+
+    impl Signal {
+        pub fn new() -> Option<Self> {
+            None
+        }
+
+        pub fn is_set(&self) -> bool {
+            true
+        }
+    }
+
+    pub fn watched() -> bool {
+        false
+    }
+
+    pub fn set() {}
+}
+
 fn install(base: &str, r: &Release, got: &AtomicU64, stop: &AtomicBool) -> Outcome<()> {
     let exe = std::env::current_exe().map_err(|e| format!("실행 파일 위치를 알 수 없습니다. ({e})"))?;
     // latest가 아니라 확인한 태그에서 받는다. 그 사이 다음 버전이 올라와도 확인값이 어긋나지 않는다.
@@ -171,7 +360,7 @@ fn install(base: &str, r: &Release, got: &AtomicU64, stop: &AtomicBool) -> Outco
         .call()
         .map_err(|e| format!("새 버전을 받지 못했습니다. 인터넷 연결을 확인해 주세요. ({e})"))?;
     save(res.into_body().into_reader(), &beside(&exe, ".new"), r, got, stop)?;
-    swap(&exe, |exe| Command::new(exe).arg(AFTER_UPDATE).arg(std::process::id().to_string()).spawn().map(drop))
+    swap(&exe, launch)
 }
 
 /// 업데이트 직후의 실행이면 이전 프로세스가 끝나기를 기다린다. 남은 인자(열 파일)만 돌려준다.
@@ -182,6 +371,9 @@ pub fn begin(mut args: Vec<OsString>) -> Vec<OsString> {
         if let Some(pid) = pid {
             wait_exit(pid);
         }
+    } else if args.first().is_some_and(|a| a == UNDONE) {
+        args.remove(0);
+        WAS_UNDONE.store(true, Ordering::Relaxed);
     }
     args
 }
@@ -234,11 +426,20 @@ pub struct Updater {
     state: State,
     checking: Option<Receiver<Option<Release>>>,
     checked: Option<Instant>,
+    frames: u32,
+    /// 새 버전이 켜지지 않아 되돌렸다는 빨간 줄. 닫을 때까지 남긴다.
+    undone: bool,
 }
 
 impl Default for Updater {
     fn default() -> Self {
-        Self { state: State::Idle, checking: None, checked: None }
+        Self {
+            state: State::Idle,
+            checking: None,
+            checked: None,
+            frames: 0,
+            undone: WAS_UNDONE.load(Ordering::Relaxed),
+        }
     }
 }
 
@@ -293,7 +494,21 @@ impl Updater {
     /// 새 버전 띠와 창. `working`이면 받기·저장이 끝날 때까지 시작하지 못한다. 새 버전을 켰으면 true(이 창을 닫는다).
     pub fn ui(&mut self, ui: &mut egui::Ui, working: bool) -> bool {
         let ctx = ui.ctx().clone();
+        if self.frames < SHOWN_FRAMES {
+            self.frames += 1;
+            if self.frames == SHOWN_FRAMES {
+                shown();
+            }
+            ctx.request_repaint();
+        }
         self.poll_check(&ctx);
+        if self.undone {
+            let frame = egui::Frame::new().fill(style::APP_BG).inner_margin(egui::Margin::symmetric(32, 8));
+            egui::Panel::top("update-undone").frame(frame).show_separator_line(false).show(ui, |ui| {
+                let text = "새 버전이 켜지지 않아 쓰던 버전으로 되돌렸습니다. 이 버전은 그대로 쓸 수 있습니다.";
+                self.undone = !crate::widgets::strip(ui, Some(false), text, Some("닫기"));
+            });
+        }
         if let State::Found(r) = &self.state {
             let r = r.clone();
             let frame = egui::Frame::new().fill(style::ACCENT_SOFT).inner_margin(egui::Margin::symmetric(32, 8));
@@ -443,10 +658,61 @@ mod tests {
         assert_eq!(std::fs::read_to_string(beside(&exe, ".old")).unwrap(), "old");
     }
 
+    /// [APP-D05]
+    #[test]
+    fn a_new_version_that_ends_before_its_window_is_replaced_by_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("Taxass.exe");
+        let old = beside(&exe, ".old");
+        let run = |shown: bool, patience: u64, slow: &dyn Fn()| {
+            watch(&exe, || shown, Duration::from_millis(5), Duration::from_millis(patience), slow)
+        };
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+        let never = || panic!("오래 걸리지 않았다");
+        let place = || {
+            std::fs::write(&exe, "new").unwrap();
+            std::fs::write(&old, "old").unwrap();
+        };
+        place();
+        assert!(run(true, 60_000, &never).is_none());
+        assert_eq!((read(&exe), read(&old)), ("new".into(), "old".into()), "창이 떴으면 그대로 둔다");
+        assert!(run(false, 60_000, &never).unwrap().is_ok());
+        assert_eq!(read(&exe), "old");
+        place();
+        std::fs::remove_file(&exe).unwrap();
+        assert!(run(false, 60_000, &never).unwrap().is_ok());
+        assert_eq!(read(&exe), "old", "백신이 새 파일을 치워도 되돌린다");
+    }
+
+    /// [APP-D05]
+    #[cfg(windows)]
+    #[test]
+    fn a_new_version_still_running_is_waited_for_and_not_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("Taxass.exe");
+        std::fs::write(&exe, "new").unwrap();
+        std::fs::write(beside(&exe, ".old"), "old").unwrap();
+        // 돌고 있는 실행 파일처럼 쓰기를 막는다.
+        let running =
+            std::cell::RefCell::new(Some(std::fs::OpenOptions::new().read(true).share_mode(1).open(&exe).unwrap()));
+        let told = std::cell::Cell::new(0);
+        let slow = || {
+            told.set(told.get() + 1);
+            assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new");
+            running.take();
+        };
+        let result = watch(&exe, || false, Duration::from_millis(5), Duration::from_millis(100), slow);
+        assert!(result.unwrap().is_ok());
+        assert_eq!(told.get(), 1);
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old", "끝낸 뒤에 되돌린다");
+    }
+
     #[test]
     fn the_restart_argument_is_not_opened_as_a_file() {
         let args = |a: &[&str]| begin(a.iter().map(Into::into).collect());
         assert_eq!(args(&[AFTER_UPDATE, "4294967295"]), Vec::<OsString>::new());
         assert_eq!(args(&["a.xlsx"]), ["a.xlsx"]);
+        assert_eq!(args(&[UNDONE]), Vec::<OsString>::new());
     }
 }

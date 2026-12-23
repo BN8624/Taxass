@@ -229,7 +229,7 @@ impl eframe::App for Taxass {
 }
 
 fn main() {
-    if vat_review::worker() {
+    if vat_review::worker() || update::watcher() {
         return;
     }
     // 크롬·엣지가 확장 프로그램(Taxass 도우미 또는 예전 카드매출 도우미)의 연결 도우미로 띄운 경우에는
@@ -249,6 +249,7 @@ fn main() {
     let files: Vec<std::path::PathBuf> = update::begin(args).into_iter().map(Into::into).collect();
     let title = format!("Taxass {VERSION}");
     if !single::acquire(&title, !files.is_empty()) {
+        update::shown();
         return;
     }
     received::clear(&paths::received_dir());
@@ -261,7 +262,8 @@ fn main() {
         renderer: startup::renderer(),
         ..Default::default()
     };
-    if let Err(e) = eframe::run_native("Taxass", options, Box::new(|cc| Ok(Box::new(Taxass::new(cc, files))))) {
-        startup::handle_failure(&e.to_string());
+    match eframe::run_native("Taxass", options, Box::new(|cc| Ok(Box::new(Taxass::new(cc, files))))) {
+        Ok(()) => update::shown(),
+        Err(e) => startup::handle_failure(&e.to_string()),
     }
 }
