@@ -75,7 +75,16 @@
   const same = (a,b) => a && b && Boolean(a.business && a.store) && a.business === b.business && a.store === b.store;
   const selected = () => { try {return JSON.parse(currentStore());} catch {return null;} };
   let offer = null;
-  // 사업장·매장이 하나뿐이면 미리 골라 둔다. 연결은 사용자가 단추를 눌러야만 한다.
+  // [ZERO-D03] 이 로그인의 사업장과 매장이 하나씩뿐이면 고를 것이 없으므로 묻지 않고 연결한다.
+  // 목록을 못 읽거나 답이 늦으면 추측하지 않고 묻는다.
+  let sole = null;
+  async function soleStore() {
+    const businesses = await businessList();
+    if (businesses.length !== 1) return "choose";
+    const stores = await storeList(businesses[0]);
+    return stores.length === 1 ? "bound:" + JSON.stringify({ business: businesses[0], store: stores[0] }) : "choose";
+  }
+  // 사업장만 하나이면 그것은 미리 골라 둔다. 여럿 가운데 고르는 것은 사용자다.
   function preselect(picked) {
     if (window.jQuery?.active > 0) return;
     const businessSelect = document.getElementById("biz_no"), storeSelect = document.getElementById("aflt_nm");
@@ -98,6 +107,16 @@
     const page = access();
     if (page === "login" || page === "signed") return page;
     if (page !== "report") return "pending";
+    if (!sole) {
+      const current = sole = { value: "pending", since: Date.now() };
+      soleStore().then(value => { current.value = value; }, error => { current.value = error === "login" ? "login" : "choose"; });
+    }
+    if (sole.value === "pending" && Date.now() - sole.since > 15000) sole.value = "choose";
+    if (sole.value !== "choose") {
+      const value = sole.value;
+      if (value !== "pending") sole = null;
+      return value;
+    }
     if (!offer) {
       const box = document.createElement("section"), title = document.createElement("div"), detail = document.createElement("div");
       const accept = document.createElement("button"), cancel = document.createElement("button");
@@ -135,7 +154,7 @@
     }
     offer.accept.disabled = !live;
     offer.accept.style.opacity = live ? "1" : "0.4";
-    return "pending";
+    return "choose";
   }
   function selectStore(binding) {
     const page = access();
@@ -183,11 +202,14 @@
       ? "제로페이 서버 안내. " + data.COMMON_HEAD.MESSAGE : "제로페이 서버 응답을 읽지 못했습니다.");
     return data;
   }
+  const list = value => Array.isArray(value) ? value : [];
+  const ownerOf = business => ({ BIZ_NO: business.slice(0, 10), SER_BIZ_NO: business.slice(10) });
+  const businessList = async () => list((await lookup("01", {})).BIZNO_LIST).map(row => row.BIZ_NO + row.SER_BIZ_NO);
+  const storeList = async business => list((await lookup("02", ownerOf(business))).AFLT_LIST).map(row => row.AFLT_MANAGEMENT_NO);
   async function collect(from, to, binding) {
-    const owner = { BIZ_NO: binding.business.slice(0, 10), SER_BIZ_NO: binding.business.slice(10) };
-    const list = value => Array.isArray(value) ? value : [];
-    const businesses = list((await lookup("01", {})).BIZNO_LIST).map(row => row.BIZ_NO + row.SER_BIZ_NO);
-    const stores = list((await lookup("02", owner)).AFLT_LIST).map(row => row.AFLT_MANAGEMENT_NO);
+    const owner = ownerOf(binding.business);
+    const businesses = await businessList();
+    const stores = await storeList(binding.business);
     const body = { STR_DT: from.replaceAll("-", ""), END_DT: to.replaceAll("-", ""), ...owner,
       AFLT_MANAGEMENT_NO: binding.store, TRAN_GUBU_CD: "", TRAN_ID: "", SEARCH_CD: "", ZPP_ORG: "" };
     const count = async () => pick(await lookup("03", { ...body, PAGE_NO: 1, PAGE_SIZE: 20 }), ["TOTAL_CNT", "TOT_TRAN_AMT"]);

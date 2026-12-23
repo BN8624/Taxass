@@ -173,8 +173,8 @@
 | ID | 입력 | 현재 | 목표 | 위치 | 시험 |
 |---|---|---|---|---|---|
 | 제로-C1-01 | 받는 중 가맹점 선택 변경 | 결과 무효 | 같음 | 로그 | zp `actual rows render for a new query and changing stores` |
-| 제로-C1-02 | 신규·기존 등록의 첫 사용, 매장 불일치·별칭 | 사용자가 포털 사업장·매장 식별값을 처음 한 번 연결. 유일한 매장도 자동 연결 금지. 이후 별칭 허용, 식별값 불일치는 차단 | 같음 | 창·로그 | `old_registration_needs_confirmation_and_keeps_the_portal_pair_after_reload`, zp `first portal binding requires`, zp `a confirmed portal pair`, zp `manual export requires` |
-| 제로-C1-03 | 첫 연결을 기다리는 동안 | 앱 화면에 노란 안내와 `연결을 기다리는 중`·`연결 확인 필요`. 제로페이 창에는 업체·사업자번호·매장과 `연결`·`취소` 단추. 사업장·매장이 하나뿐이면 미리 골라 두되 누르기 전에는 연결하지 않음 | 같음 | 창 | `waiting_for_the_first_connection_says_what_to_press`, zp `the only business and store are chosen in advance`, zp `several stores are never chosen in advance` |
+| 제로-C1-02 | 신규·기존 등록의 첫 사용, 매장 불일치·별칭 | 사업장·매장이 하나씩뿐이면 묻지 않고 연결(`[ZERO-D03]`), 여럿이거나 목록을 못 읽으면 사용자가 처음 한 번 연결. 이후 별칭 허용, 식별값 불일치는 차단 | 같음 | 창·로그 | `old_registration_needs_confirmation_and_keeps_the_portal_pair_after_reload`, zp `the only business and store connect without asking`, zp `several businesses or stores, none, or an unreadable list`, zp `first portal binding requires`, zp `a confirmed portal pair`, zp `manual export requires` |
+| 제로-C1-03 | 사업장·매장이 여럿이라 첫 연결을 기다리는 동안 | 앱 화면에 노란 안내와 `연결을 기다리는 중`·`연결 확인 필요`. 제로페이 창에 업체·사업자번호·매장과 `연결`·`취소` 단추 | 미정(Taxass 화면 안에서 고르기, 시안 승인 대기) | 창 | `waiting_for_the_first_connection_says_what_to_press`, zp `several stores are never chosen in advance` |
 | 제로-C2-01 | 새 조회 실패 | 대기 | 같음 | 로그 | zp `failed new query leaves previous empty result` |
 | 제로-C2-02 | 다른 기간 요청, 응답 전 다시 그림 | 대기 | 같음 | 로그 | zp `unrelated request with matching dates`, zp `a redraw before the response`, zp `redrawn rows do not enable download` |
 | 제로-C2-03 | 응답 `COMMON_HEAD.ERROR`가 true | 대기 | 같음 | 로그 | zp `an empty reply to this period`, zp `redrawn rows do not enable download` |
@@ -266,9 +266,9 @@
 | 도우미의 사이트 액세스를 끄고 받기 | 허용 화면이 뜨고, 허용하면 받아짐 | 확장-09 | 기록 없음 |
 | 오래 쓰지 않아 잠든 카드매출 탭으로 받기(한 번만) | 탭이 다시 열리고 받아짐 | 카드-C2-02 | 기록 없음 |
 | 카드매출 받기(한 번만) | 앱의 건수와 엑셀이 같고 매출-수수료=지급금액 | 카드-C2-01 | 2026-12-23 v0.1.11 (깨어 있는 탭, 5개월) |
-| 제로페이 첫 연결 뒤 받기, 다시 받기 | 처음 한 번만 연결을 묻고 두 번째는 묻지 않음. 엑셀이 원본과 같음 | 제로-C1-02, 제로-C1-03 | 2026-12-23 배포 전 빌드 (첫 연결 안내 고친 뒤) |
+| 제로페이 첫 연결 뒤 받기, 다시 받기 | 매장이 하나면 묻지 않고, 여럿이면 처음 한 번만 물음. 엑셀이 원본과 같음 | 제로-C1-02, 제로-C1-03 | 2026-12-23 배포 전 빌드 (매장이 하나인 업체만) |
 | 제로페이 `직접 다운로드` | 직접 로그인해 조회하고 다운로드를 누르면 구간이 완료됨 | 제로-C2-05 | 아직 안 해 봄 |
 
 ## 고칠 것 (현재 ≠ 목표)
 
-- 목표 미정: 부가세-C6-04, 원장-C5-03, 카드-C7-03
+- 목표 미정: 부가세-C6-04, 원장-C5-03, 카드-C7-03, 제로-C1-03

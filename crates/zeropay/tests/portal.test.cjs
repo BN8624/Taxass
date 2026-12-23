@@ -126,38 +126,48 @@ test("a confirmed portal pair survives a display alias but not a changed store",
   assert.equal(p.save(),"pending"); assert.equal(p.downloads(),1);
 });
 
-test("first portal binding requires a trusted decision on the displayed live pair",()=>{
-  const p=setup();
-  assert.equal(p.confirm(),"pending"); assert.equal(p.confirm(),"pending");
+// 매장 목록을 물어본 뒤 고르는 창이 뜬 상태까지 간다.
+async function asked(options={}) {
+  const p=setup(options);
+  assert.equal(p.confirm(),"pending");assert.equal(p.panel(),undefined);
+  await new Promise(r=>setTimeout(r,5));return p;
+}
+test("the only business and store connect without asking",async()=>{
+  const p=await asked({server:site().server});
+  assert.deepEqual(JSON.parse(p.confirm().slice(6)),{business:"00000000000000",store:"S"});
+  assert.equal(p.panel(),undefined);assert.equal(p.downloads(),0);
+});
+test("several businesses or stores, none, or an unreadable list are asked instead of guessed",async()=>{
+  const ok={COMMON_HEAD:{ERROR:false}}, biz=n=>({BIZ_NO:"000000000"+n,SER_BIZ_NO:"0000"});
+  for(const change of [
+    {"01":{...ok,BIZNO_LIST:[biz(0),biz(1)]}}, {"01":{...ok,BIZNO_LIST:[]}}, {"01":{...ok}}, {"01":{status:500}},
+    {"02":{...ok,AFLT_LIST:[{AFLT_MANAGEMENT_NO:"S"},{AFLT_MANAGEMENT_NO:"T"}]}}, {"02":{...ok,AFLT_LIST:[]}}, {"02":"<html></html>"},
+  ]) { const p=await asked({server:site(change).server});assert.equal(p.confirm(),"choose");assert.ok(p.panel()); }
+  const expired=await asked({server:site({"01":{COMMON_HEAD:{ERROR:true,CODE:"SESS_001"}}}).server});
+  assert.equal(expired.confirm(),"login");assert.equal(expired.panel(),undefined);
+});
+test("first portal binding requires a trusted decision on the displayed live pair",async()=>{
+  const p=await asked();
+  assert.equal(p.confirm(),"choose"); assert.equal(p.confirm(),"choose");
   let [title,detail,accept]=p.panel().children;
   assert.equal(title.textContent,"이 매장이 alias이(가) 맞나요?"); assert.equal(detail.textContent,"사업자번호 가상상사\n매장 가상매장");
-  accept.onclick({isTrusted:false}); assert.equal(p.confirm(),"pending");
+  accept.onclick({isTrusted:false}); assert.equal(p.confirm(),"choose");
   p.fields.aflt_nm.options[0].value="T";p.fields.aflt_nm.value="T";
-  accept.onclick({isTrusted:true}); assert.equal(p.confirm(),"pending");
+  accept.onclick({isTrusted:true}); assert.equal(p.confirm(),"choose");
   accept.onclick({isTrusted:true}); p.fields.aflt_nm.options[0].value="S";p.fields.aflt_nm.value="S";
-  assert.equal(p.confirm(),"pending");
+  assert.equal(p.confirm(),"choose");
   accept.onclick({isTrusted:true}); assert.deepEqual(JSON.parse(p.confirm().slice(6)),p.bound);
   assert.equal(p.panel(),null);assert.equal(p.downloads(),0);
-  const c=setup();assert.equal(c.confirm(),"pending");c.panel().children[3].onclick({isTrusted:true});
+  const c=await asked();assert.equal(c.confirm(),"choose");c.panel().children[3].onclick({isTrusted:true});
   assert.equal(c.confirm(),"cancel");assert.equal(c.downloads(),0);
 });
-test("the only business and store are chosen in advance but still wait for the button",()=>{
-  const p=setup(), all={value:"",innerText:"전체"}, shop=p.fields.aflt_nm.options[0];
+test("several stores are never chosen in advance and equal names show their numbers",async()=>{
+  const p=await asked(), all={value:"",innerText:"전체"}, shop=p.fields.aflt_nm.options[0];
   p.fields.biz_no.options.unshift(all);p.fields.biz_no.value="";
-  p.fields.aflt_nm.options=[all];p.fields.aflt_nm.value="";
-  assert.equal(p.confirm(),"pending");assert.equal(p.fields.biz_no.value,"A");
-  assert.match(p.panel().children[0].textContent,/골라 주세요/);assert.equal(p.panel().children[2].disabled,true);
-  p.fields.aflt_nm.options=[all,shop];
-  assert.equal(p.confirm(),"pending");assert.equal(p.fields.aflt_nm.value,"S");
-  assert.equal(p.panel().children[2].disabled,false);
-  for(let i=0;i<3;i++)assert.equal(p.confirm(),"pending");
-  p.fields.aflt_nm.value="";assert.equal(p.confirm(),"pending");assert.equal(p.fields.aflt_nm.value,"");
-});
-test("several stores are never chosen in advance and equal names show their numbers",()=>{
-  const p=setup(), all={value:"",innerText:"전체"}, shop=p.fields.aflt_nm.options[0];
   p.fields.aflt_nm.options=[all,shop,{value:"T",innerText:shop.innerText}];p.fields.aflt_nm.value="";
-  assert.equal(p.confirm(),"pending");assert.equal(p.fields.aflt_nm.value,"");
-  p.fields.aflt_nm.value="T";p.confirm();assert.match(p.panel().children[1].textContent,/\(T\)$/);
+  assert.equal(p.confirm(),"choose");assert.equal(p.fields.biz_no.value,"A");assert.equal(p.fields.aflt_nm.value,"");
+  assert.match(p.panel().children[0].textContent,/골라 주세요/);assert.equal(p.panel().children[2].disabled,true);
+  p.fields.aflt_nm.value="T";p.confirm();assert.match(p.panel().children[1].textContent,/\(T\)$/);assert.equal(p.panel().children[2].disabled,false);
 });
 
 // [ZERO-D02]

@@ -202,15 +202,8 @@ impl App {
         emit(&Update::Model(Box::new(model)));
     }
 
-    /// 첫 연결을 사용자가 확인할 때까지 기다리는 중인지. 이미 연결한 업체는 창이 스스로 고른다.
     fn binding(&self) -> bool {
-        self.portal.as_ref().is_some_and(|portal| {
-            portal.phase == Phase::Binding
-                && match &portal.mode {
-                    Mode::Register { shop } => shop.portal_key.is_none(),
-                    _ => self.state.shops.iter().any(|s| s.id == portal.shop_id && s.portal_key.is_none()),
-                }
-        })
+        self.portal.as_ref().is_some_and(|portal| portal.choosing)
     }
 
     fn save(&mut self, state: State) -> Result<()> {
@@ -534,7 +527,17 @@ impl App {
         portal.evaluating = false;
         if portal.phase == Phase::Binding {
             match value {
-                "pending" => return Ok(()),
+                // 창을 숨긴 채 끝없이 기다리지 않도록, 연결이 늦어지면 창을 보인다.
+                "pending" if portal.choosing || Instant::now() < portal.deadline => return Ok(()),
+                "pending" | "choose" => {
+                    if !portal.choosing {
+                        portal.choosing = true;
+                        portal.window.set_visible(true);
+                        portal.window.set_focus();
+                        self.render();
+                    }
+                    return Ok(());
+                }
                 "signed" => {
                     portal.view.load_url(REPORT_URL)?;
                     portal.enter(Phase::Access, 30);
@@ -601,7 +604,7 @@ impl App {
             }
             if register {
                 self.close_portal();
-                self.say("확인한 포털 사업장·매장 연결을 저장했습니다.");
+                self.say("업체 연결을 저장했습니다.");
                 self.show();
             }
             self.render();
@@ -610,10 +613,7 @@ impl App {
         if matches!(portal.mode, Mode::Manual { .. } | Mode::Register { .. }) {
             match value {
                 "signed" => portal.view.load_url(REPORT_URL)?,
-                "report" => {
-                    portal.enter(Phase::Binding, 180);
-                    self.render();
-                }
+                "report" => portal.enter(Phase::Binding, 30),
                 "manual-download" if portal.phase == Phase::Manual => {
                     self.prepare_file()?;
                     let portal = self.portal.as_mut().unwrap();
@@ -637,10 +637,7 @@ impl App {
                 if shop.portal_key.is_some() {
                     portal.enter(Phase::Query, 35);
                 } else {
-                    portal.window.set_visible(true);
-                    portal.window.set_focus();
-                    portal.enter(Phase::Binding, 180);
-                    self.render();
+                    portal.enter(Phase::Binding, 30);
                 }
             }
             (Phase::Access | Phase::SigningIn, "signed") => {
