@@ -248,6 +248,8 @@ fn parse(v: &Value) -> Option<Result<Event, Hello>> {
 pub struct Prior {
     pub pay: bool,
     pub daily: bool,
+    /// 전년도 연말정산현황 [PAY-D21]
+    pub settlement: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -686,6 +688,7 @@ impl Link {
     }
 
     /// prior.daily면 일용직을 받을 때 전년도 12월분도 따로 받는다. 결과는 results의 dailyPrior다. [PAY-D19]
+    /// prior.settlement면 중도퇴사자를 받을 때 전년도 연말정산현황도 받는다. 결과는 results의 settlement다. [PAY-D21]
     /// months는 급여대장을 받을 귀속월만 담는다. 빈 목록은 전체가 아니라 급여 받기 생략이다.
     /// 0은 전년도 12월이며 익월지급(prior.pay)일 때만 넣는다.
     /// 옛 확장은 run을 12개월 전체 받기로 해석하므로 다른 이름을 써서 구버전에서 안전하게 거절되도록 한다.
@@ -717,7 +720,7 @@ impl Link {
         self.request(
             Request::Run,
             json!({"type":"runScoped", "company":company, "year":year, "tabId":tab_id,
-                "prior":prior.pay, "priorDaily":prior.daily, "kinds":kinds, "months":months}),
+                "prior":prior.pay, "priorDaily":prior.daily, "settlement":prior.settlement, "kinds":kinds, "months":months}),
         )
     }
 
@@ -1379,7 +1382,7 @@ mod tests {
             assert!(link.run_scoped(Prior::default(), vec!["monthly"], "가상상사".into(), 2024, 7, months).is_err());
         }
         link.run_scoped(
-            Prior { pay: true, daily: true },
+            Prior { pay: true, daily: true, settlement: true },
             vec!["monthly", "exits"],
             "가상상사".into(),
             2024,
@@ -1395,6 +1398,7 @@ mod tests {
         assert_eq!(sent["months"], json!([0, 6, 7, 9]));
         assert_eq!(sent["prior"], true);
         assert_eq!(sent["priorDaily"], true);
+        assert_eq!(sent["settlement"], true);
         assert_eq!(sent["kinds"], json!(["monthly", "exits"]));
         w.write_all(format!("{{\"id\":{},\"type\":\"started\"}}\n", sent["id"]).as_bytes()).await.unwrap();
         for msg in [

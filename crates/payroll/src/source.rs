@@ -20,6 +20,9 @@ pub const OTHER: &str = "기타소득";
 pub const EXITS: &str = "중도퇴사자";
 /// 퇴직소득 지급 내역(Code·사원명·퇴직금·소득세·지방소득세). 원본 Payroll에는 없는 유형이다.
 pub const RETIREMENT: &str = "퇴직소득";
+/// 전년도 연말정산현황(계속근무자). 머리글이 중도퇴사자 현황과 같아 파일 이름(`업체-연말정산-연도`)으로만 가린다.
+/// 달마다 받는 자료가 아니라 `TYPES`에 넣지 않는다. [PAY-D21]
+pub const SETTLEMENT: &str = "연말정산";
 /// 이자배당소득(거주·비거주). 원본 Payroll에는 없는 유형이다. [PAY-D18]
 pub const INTEREST: &str = "이자배당소득";
 /// 화면에서 비거주만 조회해 받은 기타소득·이자배당소득 파일은 이름의 유형 뒤에 이 말이 붙는다.
@@ -255,6 +258,9 @@ impl Sheet {
             // 급여대장 외 자료는 파일 이름이 `업체-유형-연도`일 때만 업체·연도를 안다(급여대장이 없는 업체의 집계에 쓴다).
             if !s.kind.is_empty() && s.kind != MONTHLY {
                 let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if s.kind == EXITS && RE_NAMED.captures(&stem).is_some_and(|m| &m[2] == SETTLEMENT) {
+                    s.kind = SETTLEMENT;
+                }
                 if let Some(m) = RE_NAMED.captures(&stem)
                     && (&m[2] == s.kind || (s.by_residence() && m[2] == format!("{}{NONRESIDENT}", s.kind)))
                 {

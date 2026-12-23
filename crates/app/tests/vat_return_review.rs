@@ -25,6 +25,17 @@ fn shipped_worker_accepts_real_files_and_rejects_wrong_company() {
     }
 }
 
+// 원천세 신고서 작업 프로세스. 실제 신고서는 저장소에 두지 않아 다른 서식을 거절하는지로 길만 확인한다.
+#[test]
+fn shipped_withholding_worker_refuses_another_form() {
+    let pdf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../vat/tests/review-fixtures/return.pdf");
+    let out =
+        Command::new(env!("CARGO_BIN_EXE_Taxass")).arg("--withholding-return-review-worker").arg(pdf).output().unwrap();
+    assert!(out.status.success());
+    let read: Result<vat::review::withholding::Withholding, String> = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(read.unwrap_err().contains("원천징수이행상황신고서 PDF가 아닙니다"));
+}
+
 // Drive the review corpus through the very same executable protocol the dialog uses.
 // Test-only synthetic documents are isolated; verify that the process never rewrites them.
 fn prepare_bytes(x: &[u8], p: &[u8]) -> Result<Preview, String> {

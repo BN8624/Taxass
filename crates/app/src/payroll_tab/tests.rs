@@ -852,3 +852,91 @@ fn an_open_deferred_book_shows_the_daily_choice_and_switching_asks_for_last_dece
     assert!(t.status.contains("전년도 12월 일용직"));
     assert!(texts(&mut t).iter().any(|s| s == "전년도 12월 일용직 확인 필요"));
 }
+
+// [PAY-D21]
+#[test]
+fn last_years_settlement_comes_with_the_leavers_and_never_blocks_them() {
+    let dir = std::env::temp_dir().join(format!("taxass-settlement-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let last = dir.join("가상상사-연말정산-2023.xlsx");
+    // 위하고의 두 현황은 표 모양이 같아 중도퇴사자 고정 자료를 이름만 바꿔 쓴다.
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct/가상상사-중도퇴사자-2024.xlsx");
+    std::fs::copy(source, &last).unwrap();
+    let run = |files: Vec<PathBuf>, results: &[(&str, &str)]| {
+        let mut t = tab();
+        let b = t.selected().unwrap();
+        assert!(b.fetch_settlement(t.period));
+        t.fetch = Fetch {
+            wait: Some(Wait::page()),
+            kinds: vec!["exits"],
+            target: Some((b.version(), t.period)),
+            settlement: true,
+            ..Fetch::default()
+        };
+        poll(&mut t, vec![Event::Started, done(files, &[], results)]);
+        assert!(t.error.is_empty(), "{}", t.error);
+        t
+    };
+    let t = run(vec![last], &[("exits", "none"), ("settlement", "got")]);
+    let s = t.selected().unwrap().ledger().settlement.unwrap();
+    assert_eq!((s.people, s.tax), (5, -50_000));
+    assert!(!t.received_text().unwrap().contains("연말정산현황"));
+    // 옛 도우미는 답하지 않는다.
+    for results in [&[("exits", "none"), ("settlement", "check")][..], &[("exits", "none")]] {
+        let t = run(vec![], results);
+        assert!(t.selected().unwrap().ledger().settlement.is_none() && t.retry.is_none());
+        assert!(t.received_text().unwrap().contains("전년도 연말정산현황 받지 못함"));
+    }
+    let t = run(vec![], &[("exits", "none"), ("settlement", "none")]);
+    assert!(!t.received_text().unwrap().contains("연말정산현황"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// [PAY-D20]
+#[test]
+fn the_return_window_compares_without_touching_the_book_or_the_checkbox() {
+    use vat::review::withholding::{Row, Withholding};
+    let row = |code: &str, pay: i64, tax: i64| Row { code: code.into(), people: Ok(77), pay: Ok(pay), tax: Ok(tax) };
+    let mut r = Withholding {
+        name: "가상상사".into(),
+        representative: None,
+        semiannual: true,
+        earned: (2024, 7),
+        paid: (2024, 12),
+        rows: vec![],
+    };
+    let mut t = tab();
+    t.import((1..=12).map(sal).collect(), None);
+    assert!(t.error.is_empty(), "{}", t.error);
+    t.view = View::Summary;
+    assert!(texts(&mut t).iter().any(|s| s == "신고서 PDF로 대조"));
+    let v = t.selected().unwrap().ledger().v;
+    let sum = |c: usize| (7..=12).map(|m| v[m][c].unwrap_or(0)).sum::<i64>();
+    let pay = [sum(3) - sum(12), sum(8)];
+    let tax = [sum(5), sum(9)];
+    let all = (pay[0] + pay[1], tax[0] + tax[1]);
+    r.rows = vec![
+        row("A01", pay[0], tax[0]),
+        row("A02", pay[1], tax[1]),
+        row("A10", all.0, all.1),
+        row("A99", all.0, all.1),
+    ];
+    let version = t.selected().unwrap().version();
+    let shown = |t: &mut PayrollTab, r: &Withholding| {
+        t.return_check = return_check::Dialog::with(r.clone());
+        texts(t)
+    };
+    let seen = shown(&mut t, &r);
+    assert!(seen.iter().any(|s| s.contains("장부와 모두 같습니다")), "{seen:?}");
+    r.rows[0].tax = Ok(tax[0] + 7);
+    let seen = shown(&mut t, &r);
+    assert!(seen.iter().any(|s| s == "-7") && !seen.iter().any(|s| s.contains("모두 같습니다")), "{seen:?}");
+    assert_eq!(t.selected().unwrap().version(), version);
+    assert!(!t.preview.as_ref().unwrap().checked);
+
+    t.period = Period::First;
+    assert!(shown(&mut t, &r).iter().any(|s| s.contains("지금 고른 기간은 상반기")));
+    t.period = Period::All;
+    r.name = "다른상사".into();
+    assert!(shown(&mut t, &r).iter().any(|s| s.contains("신고서의 업체는 ‘다른상사’")));
+}

@@ -2,7 +2,7 @@
 //! 신고기간은 지급 기준, 화면·엑셀의 행은 귀속 기준이다. 두 기준은 여기에서만 변환한다.
 
 use crate::source::Row;
-use crate::{Halves, INTEREST, Ledger, MONTHLY, Sheet, TYPES};
+use crate::{Halves, INTEREST, Ledger, MONTHLY, SETTLEMENT, Settlement, Sheet, TYPES};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -16,6 +16,8 @@ const KINDS: usize = TYPES.len();
 const OTHER_KIND: usize = 3;
 const INTEREST_KIND: usize = 6;
 const DAILY_KIND: usize = 1;
+/// 전년도 연말정산은 이 해 2월 급여와 함께 신고한다. [PAY-D21]
+pub(crate) const SETTLEMENT_MONTH: usize = 2;
 /// 전년도 12월 일용직에서 온 확인 사항의 머리말. 올해 일용직을 다시 받아도 지우지 않는다.
 const PRIOR_DAILY: &str = "일용직 전년도 12월";
 
@@ -46,7 +48,7 @@ impl Period {
         }
     }
 
-    fn contains(self, month: usize) -> bool {
+    pub(crate) fn contains(self, month: usize) -> bool {
         match self {
             Self::All => true,
             Self::First => month <= 6,
@@ -519,7 +521,26 @@ impl Data {
             }
             touched[k] = true;
         }
+        let mut settlement = None;
         for s in batch.files {
+            if s.kind == SETTLEMENT {
+                if (s.employer != self.ledger.employer
+                    && !(batch.mapped && s.employer == safe_name(&self.ledger.employer)))
+                    || s.payroll_year != last_year
+                {
+                    return Err("연말정산현황의 업체가 다르거나 전년도 자료가 아닙니다.".into());
+                }
+                if !mask[0][SETTLEMENT_MONTH] {
+                    return Err("2월 급여를 신고한 기간이 마감되어 연말정산현황을 바꿀 수 없습니다.".into());
+                }
+                if settlement.replace(Settlement::read(s)?).is_some() {
+                    return Err("연말정산현황을 한 번만 선택하세요.".into());
+                }
+                if !self.sources.contains(&s.path) {
+                    self.sources.push(s.path.clone());
+                }
+                continue;
+            }
             let k = TYPES.iter().position(|kind| *kind == s.kind).ok_or("원천 유형을 확인하세요.")?;
             let prior = k == 0 && self.ledger.deferred && s.month == 12 && s.payroll_year == self.ledger.year - 1;
             let daily = k == DAILY_KIND && self.ledger.daily_follows_pay() && s.payroll_year == self.ledger.year - 1;
@@ -568,6 +589,9 @@ impl Data {
             if !self.sources.contains(&s.path) {
                 self.sources.push(s.path.clone());
             }
+        }
+        if settlement.is_some() {
+            self.ledger.settlement = settlement;
         }
         for &m in batch.empty_pay {
             let m = m as usize;
@@ -845,6 +869,13 @@ impl Book {
     pub fn fetch_prior_daily(&self, p: Period) -> bool {
         !self.daily_bound && self.opens_prior_daily(p)
     }
+    /// 위하고에 전년도 연말정산현황을 요청할지: 2월 급여를 신고하는 기간이 열려 있을 때 [PAY-D21]
+    pub fn fetch_settlement(&self, p: Period) -> bool {
+        self.scope(p).is_ok_and(|s| s.mask(self.active())[0][SETTLEMENT_MONTH])
+    }
+    pub(crate) fn column_month(&self, k: usize, m: usize) -> usize {
+        self.active().column_month(k, m)
+    }
     pub fn prior_daily_missing(&self, p: Period) -> bool {
         self.opens_prior_daily(p) && self.status()[DAILY_KIND][0] == Status::Missing
     }
@@ -886,6 +917,9 @@ impl Book {
             out.payouts.retain(|p| !is_locked(p));
             out.payouts.extend(old.payouts.iter().filter(|p| is_locked(p)).cloned());
             out.payouts.sort_by_key(|p| (p.year, p.month));
+            if mask[0][SETTLEMENT_MONTH] {
+                out.settlement = old.settlement.or(out.settlement);
+            }
         }
         if self.original.is_some() {
             let mut yearly = self.active().clone();
@@ -912,6 +946,10 @@ impl Book {
     pub fn output_pair(&self, display_name: &str) -> Result<(Ledger, Ledger)> {
         let mut current = self.ledger().clone();
         let mut original = self.original()?;
+        // 결과표의 `연말` 칸은 전년도 연말정산현황의 총급여다. [PAY-D21]
+        for l in [&mut current, &mut original] {
+            l.set_extra("D1", l.settlement.map(|s| s.pay));
+        }
         if !display_name.trim().is_empty() {
             current.employer = display_name.trim().to_string();
             original.employer = current.employer.clone();

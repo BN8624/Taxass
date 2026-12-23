@@ -1305,6 +1305,24 @@
     return saveYearly(ctx, "중도퇴사자", exitsGrid(rows));
   }
 
+  // 전년도 연말정산현황(계속근무자). 올해 2월분 신고서의 연말정산이다. priorDaily처럼 못 받아도 올해 자료는 그대로 쓴다. [PAY-D21]
+  async function settlement(ctx) {
+    ctx.status("중도퇴사자 · 전년도 연말정산");
+    const year = String(Number(ctx.year) - 1);
+    try {
+      const rows = list(await wehago({ ...companyKeys(ctx.year), ym_insa: year }, "/smarta/swym0102/", {
+        ty_gubn: "1", dt_from: year + "01", dt_to: ctx.year + "02",
+      }), "전년도 연말정산현황");
+      if (rows.every((r) => !words(r.cd_emp) || !amount(r.am_totpay))) return "none";
+      await saveYearly({ ...ctx, year }, "연말정산", exitsGrid(rows));
+      return "got";
+    } catch (e) {
+      if (stopped) throw e;
+      ctx.log(`전년도 연말정산현황을 받지 못했습니다: ${e.message}`, true);
+      return "check";
+    }
+  }
+
   async function businessDirect(ctx) {
     recentForm(ctx, "사업소득");
     const keys = companyKeys(ctx.year);
@@ -1371,8 +1389,12 @@
     return { ...done, prior, text: `${done.text}; 전년도 12월 ${{ got: "받음", none: "자료 없음", check: "확인 필요" }[prior]}` };
   }
   // 중도퇴사자는 급여가 있을 때만 필요하다(사용자). 12개월 모두 급여가 없으면 받지 않는다.
-  function exits(ctx) {
-    return ctx.empty.filter((m) => m).length === 12 ? result("none", "급여가 없어 받지 않음") : viaServer(ctx, "중도퇴사자", exitsDirect, exitsScreen);
+  async function exits(ctx) {
+    if (ctx.empty.filter((m) => m).length === 12) return result("none", "급여가 없어 받지 않음");
+    const done = await viaServer(ctx, "중도퇴사자", exitsDirect, exitsScreen);
+    if (!ctx.settlement) return done;
+    const year = await settlement(ctx);
+    return { ...done, settlement: year, text: `${done.text}; 전년도 연말정산 ${{ got: "받음", none: "자료 없음", check: "확인 필요" }[year]}` };
   }
   function business(ctx) {
     return viaServer(ctx, "사업소득", businessDirect, businessScreen);
@@ -1565,7 +1587,7 @@
     stopped = false;
     stopReason = DISCONNECTED;
     mainHref = location.href;
-    const ctx = { year: m[1], company: safe(m[2]), status: ui.status, log: ui.log, progress: ui.progress, months, empty: [], deferred: !!ui.prior?.(), priorDaily: !!ui.priorDaily?.() };
+    const ctx = { year: m[1], company: safe(m[2]), status: ui.status, log: ui.log, progress: ui.progress, months, empty: [], deferred: !!ui.prior?.(), priorDaily: !!ui.priorDaily?.(), settlement: !!ui.settlement?.() };
     ctx.folder = `Taxass 급여자료/${ctx.company} ${ctx.year}`;
     ui.log(`${m[2].trim()} ${ctx.year}년 자료를 받습니다. 끝날 때까지 이 탭을 누르지 마세요.`);
     ui.log(`(크롬 창 ${document.hasFocus() ? "앞" : "뒤"} · 화면 ${document.visibilityState === "visible" ? "보임" : "가려짐"})`);
@@ -1611,6 +1633,8 @@
           results[kind] = state;
           if (done?.prior) results.dailyPrior = done.prior;
           if (done?.prior === "check") todo.push("전년도 12월 일용직");
+          if (done?.settlement) results.settlement = done.settlement;
+          if (done?.settlement === "check") todo.push("전년도 연말정산현황");
           if (kind !== "monthly") ui.progress?.(kind, 0, bad ? "check" : state);
           if (bad) todo.push(label);
           ui.log(`${label}: ${text} (${sec(t)})`, bad);
@@ -2055,7 +2079,7 @@
   }
 
   // 받는 동안 진행을 이 탭의 창과 Taxass(배경 스크립트를 거쳐)에 함께 알린다.
-  function start({ prior, priorDaily, kinds, nonce }, job = run, heading = undefined) {
+  function start({ prior, priorDaily, settlement, kinds, nonce }, job = run, heading = undefined) {
     const old = document.getElementById("taxass-payroll");
     if (old) old.remove();
     const panel = makePanel(heading);
@@ -2073,6 +2097,7 @@
       progress: (kind, month, state) => inform({ type: "progress", kind, month, state }),
       prior: () => prior,
       priorDaily: () => priorDaily,
+      settlement: () => settlement,
       kinds: () => kinds,
     };
     job(ui).then(

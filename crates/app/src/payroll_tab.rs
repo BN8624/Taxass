@@ -7,11 +7,12 @@ use crate::{paths, style, widgets};
 use eframe::egui::{self, Color32, RichText};
 use payroll::filing::{Batch, Book, Change, Entry, Office, Period, Status, Store, Version};
 use payroll::output::{Preview, Sheets, save_review};
-use payroll::{Ledger, MONTHLY, Sheet, TYPES};
+use payroll::{Ledger, MONTHLY, SETTLEMENT, Sheet, TYPES};
 use std::path::PathBuf;
 use std::time::Duration;
 
 mod receive;
+mod return_check;
 
 /// 위하고에서 받을 수 있는 자료: (확장 프로그램의 키, 화면 이름). 업체마다 있는 자료가 달라 고르게 한다.
 /// 중도퇴사자는 급여가 있을 때만 필요하므로 급여대장을 고르면 함께 받는다(`fetch_kinds`).
@@ -58,6 +59,7 @@ struct Fetch {
     months: Vec<u32>,
     only: Option<Vec<u32>>,
     prior_daily: bool,
+    settlement: bool,
     /// 받는 동안 표에 보일 진행. 열쇠는 (TYPES 순서, 달), 연간 자료의 달은 0
     marks: std::collections::BTreeMap<(usize, u32), receive::Mark>,
 }
@@ -149,6 +151,7 @@ pub struct PayrollTab {
     retry: Option<Retry>,
     /// 다 받은 뒤 위에 보일 결과. 장부가 그 뒤 바뀌면 보이지 않는다.
     received: Option<(Version, String)>,
+    return_check: return_check::Dialog,
 }
 
 impl Default for PayrollTab {
@@ -185,6 +188,7 @@ impl Default for PayrollTab {
             fetch: Fetch::default(),
             retry: None,
             received: None,
+            return_check: Default::default(),
         }
     }
 }
@@ -521,7 +525,10 @@ impl PayrollTab {
         let busy = self.fetch.wait.is_some();
         ui.ctx().request_repaint_after(Duration::from_millis(if busy { 300 } else { 1000 }));
         let drop: Vec<_> = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        if !drop.is_empty() {
+        if let Some(b) = &self.book {
+            self.return_check.show(ui.ctx(), b, &self.employer, self.period, &drop);
+        }
+        if !drop.is_empty() && !self.return_check.open {
             self.import(drop, None);
         }
         if !self.error.is_empty() {
@@ -1159,6 +1166,9 @@ impl PayrollTab {
                     ui.label(RichText::new("신고를 마친 뒤에만 누릅니다. 마감하면 값이 잠깁니다.").color(style::MUTED));
                 });
                 ui.horizontal_wrapped(|ui| {
+                    if ui.button("신고서 PDF로 대조").clicked() {
+                        self.return_check.start();
+                    }
                     ui.checkbox(&mut rendered.checked, "표를 실제 신고값과 대조했습니다");
                     if !rendered.checked && (b.draft().is_some() || b.periods().iter().any(|p| !b.locked(*p))) {
                         ui.label(RichText::new("← 먼저 표시하면 마감 단추가 켜집니다").small().color(style::MUTED));

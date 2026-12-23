@@ -63,6 +63,8 @@ pub(super) struct Paint {
     pub shapes: Vec<Rect>,
     pub rules: Vec<Rect>,
     pub layers: Vec<Rect>,
+    /// Light filled rectangles: (index in `shapes`, text objects painted before it).
+    pub grounds: Vec<(usize, usize)>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Color {
@@ -467,7 +469,7 @@ impl Paint {
                 "n" | "s" | "S" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
                     finish(&mut pts, &mut paths, &mut curved);
                     if code != "n" {
-                        for &(r, _) in &paths {
+                        for &(r, rectangle) in &paths {
                             // Only unfilled, dark, axis-aligned lines can serve as printed cell edges.
                             if conditional {
                                 let stroked = matches!(code, "s" | "S" | "B" | "B*" | "b" | "b*");
@@ -481,6 +483,9 @@ impl Paint {
                                 && ((r.r - r.x).abs() < 0.03 || (r.b - r.y).abs() < 0.03)
                             {
                                 o.rules.push(r.intersect(s.clip));
+                            }
+                            if !conditional && rectangle && matches!(code, "f" | "F" | "f*") && !s.dark && s.opaque() {
+                                o.grounds.push((o.shapes.len(), group));
                             }
                             o.shapes.push(r.intersect(s.clip));
                         }

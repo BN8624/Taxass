@@ -16,12 +16,12 @@ pub(super) struct Return {
     pub values: BTreeMap<u8, [Result<i64, String>; 2]>,
     pub pages: usize,
 }
-struct Line<'a> {
-    y: f64,
-    g: Vec<&'a Glyph>,
-    text: String,
+pub(super) struct Line<'a> {
+    pub y: f64,
+    pub g: Vec<&'a Glyph>,
+    pub text: String,
 }
-fn lines(p: &Page) -> Vec<Line<'_>> {
+pub(super) fn lines(p: &Page) -> Vec<Line<'_>> {
     let mut all: Vec<_> = p.chars.iter().collect();
     all.sort_by(|a, b| a.y.total_cmp(&b.y));
     let mut all = all.as_slice();
@@ -39,7 +39,7 @@ fn lines(p: &Page) -> Vec<Line<'_>> {
     out
 }
 impl Line<'_> {
-    fn span(&self, needle: &str) -> Option<(f64, f64)> {
+    pub(super) fn span(&self, needle: &str) -> Option<(f64, f64)> {
         let idx = self.text.find(needle)?;
         let mut pos = 0;
         let mut l = None;
@@ -60,16 +60,16 @@ pub(super) fn printed_period_origin(p: &Page) -> Option<(f64, f64)> {
     let x = line.span("신고기간")?.0;
     Some((x, line.g.iter().find(|g| g.x == x && g.text.starts_with('신'))?.y))
 }
-fn region(p: &Page, min: f64, max: f64, y: f64, dy: f64) -> Vec<&Glyph> {
+pub(super) fn region(p: &Page, min: f64, max: f64, y: f64, dy: f64) -> Vec<&Glyph> {
     let mut g: Vec<_> = p.chars.iter().filter(|g| g.x >= min && g.x < max && (g.y - y).abs() < dy).collect();
     g.sort_by(|a, b| a.x.total_cmp(&b.x));
     g
 }
-fn joined(g: &[&Glyph]) -> String {
+pub(super) fn joined(g: &[&Glyph]) -> String {
     g.iter().map(|c| c.text.as_str()).collect()
 }
 static WON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)$").unwrap());
-fn money(g: Vec<&Glyph>, one_glyph_per_object: bool) -> Result<i64, String> {
+pub(super) fn money(g: Vec<&Glyph>, one_glyph_per_object: bool) -> Result<i64, String> {
     if g.is_empty() {
         return Ok(0);
     }
@@ -98,17 +98,17 @@ fn money(g: Vec<&Glyph>, one_glyph_per_object: bool) -> Result<i64, String> {
     }
     s.replace(',', "").parse::<i64>().map_err(|_| "금액 범위 초과".into())
 }
-fn interior(r: Rect) -> Rect {
+pub(super) fn interior(r: Rect) -> Rect {
     Rect::new(r.x + 0.32, r.y + 0.32, r.r - 0.32, r.b - 0.32)
 }
-fn within(g: &Glyph, r: Rect) -> bool {
+pub(super) fn within(g: &Glyph, r: Rect) -> bool {
     let center = g.y - g.em * 0.35;
     g.x < r.r && g.end > r.x && center >= r.y && center <= r.b
 }
-fn clear_layer(p: &Page, rect: Rect) -> Result<(), String> {
+pub(super) fn clear_layer(p: &Page, rect: Rect) -> Result<(), String> {
     if p.layer_at(rect) { Err(FLATTEN.into()) } else { Ok(()) }
 }
-fn text_bounds(g: &[&Glyph]) -> Option<Rect> {
+pub(super) fn text_bounds(g: &[&Glyph]) -> Option<Rect> {
     let (first, rest) = g.split_first()?;
     let mut r = Rect::new(first.x, first.y - first.em, first.end, first.y + first.em * 0.25);
     for c in rest {
@@ -119,7 +119,7 @@ fn text_bounds(g: &[&Glyph]) -> Option<Rect> {
     }
     Some(r)
 }
-fn cell_amount(p: &Page, x: f64, y: f64) -> Result<i64, String> {
+pub(super) fn cell_amount(p: &Page, x: f64, y: f64) -> Result<i64, String> {
     let r = p.bounds(x, y).ok_or("금액 칸 테두리 확인 불가")?;
     clear_layer(p, r)?;
     if p.marked(interior(r)) {
@@ -179,7 +179,7 @@ fn checked(p: &Page, ls: &[Line<'_>], at: f64, k: &str) -> Result<bool, String> 
         _ => Err("모호한 신고종류 체크 표시입니다.".into()),
     }
 }
-fn compact(s: &str) -> String {
+pub(super) fn compact(s: &str) -> String {
     s.replace(['ㆍ', '·', '･', '.', ' ', '’'], "")
 }
 fn representative(p: &Page, ls: &[Line<'_>], header_y: f64) -> Option<String> {
@@ -417,7 +417,8 @@ fn check_annotations(d: &Document, dict: &pdf_extract::Dictionary) -> Result<(),
     }
     Ok(())
 }
-pub(super) fn read(bytes: &[u8]) -> Result<Return, String> {
+/// Load the document and extract only its first page; later pages are never positioned.
+pub(super) fn first_page(bytes: &[u8]) -> Result<(Document, Page), String> {
     let mut d = Document::load_mem(bytes).map_err(|_| "PDF를 열 수 없습니다(손상·암호 여부 확인).")?;
     if d.is_encrypted() {
         return Err("암호화된 PDF는 지원하지 않습니다.".into());
@@ -469,6 +470,12 @@ pub(super) fn read(bytes: &[u8]) -> Result<Return, String> {
     if p.chars.is_empty() {
         return Err("1쪽에 읽을 수 있는 텍스트가 없습니다. 스캔본은 지원하지 않습니다.".into());
     }
+    Ok((d, p))
+}
+pub(super) fn read(bytes: &[u8]) -> Result<Return, String> {
+    let (d, p) = first_page(bytes)?;
+    let pages = d.get_pages();
+    let id = pages[&1];
     let first = parse_body(&p, pages.len()).map_err(|e| {
         if p.paint.as_ref().is_some_and(|paint| !paint.layers.is_empty()) && !e.contains("평면화") {
             format!("{e} {FLATTEN}")

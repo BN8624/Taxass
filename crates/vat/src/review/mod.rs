@@ -6,6 +6,7 @@ mod glyph;
 mod package;
 mod paint;
 mod pdf;
+pub mod withholding;
 mod workbook;
 
 use pdf::Return;

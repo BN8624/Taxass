@@ -1215,6 +1215,39 @@ test("중도퇴사자는 익월지급이면 다음 해 1월까지 묻고, 12개�
   assert.equal(s.calls.length, 1);
 });
 
+test("전년도 연말정산현황은 계속근무자로 전년도부터 올해 2월까지 묻고, 못 받아도 중도퇴사자는 남긴다", async () => {
+  const [person] = ANSWERS["/smarta/swym0102/"];
+  const run = async (answer, extra = { settlement: true }) => {
+    const b = await browser2024();
+    const s = yearlyServer(b, (c) => c.form.get("ty_gubn") === "0" ? yearlyAnswer(c) : answer(c));
+    b.env.window.direct.screens(async () => assert.fail("전년도 연말정산은 화면으로 받지 않는다"));
+    const { state, settlement } = await b.env.window.direct.yearly.exits(year2024(extra));
+    return { state, settlement, saved: s.saved, asked: s.calls.slice(1).map((c) => c.form) };
+  };
+  const YEAR = "가상상사-중도퇴사자-2024.xlsx", LAST = "가상상사-연말정산-2023.xlsx";
+  const ok = await run(() => [{ ...person, am_totpay: 100 }]);
+  assert.deepEqual([ok.state, ok.settlement, ok.saved], ["got", "got", [YEAR, LAST]]);
+  assert.deepEqual(["ty_gubn", "dt_from", "dt_to", "ym_insa"].map((k) => ok.asked[0].get(k)), ["1", "202301", "202402", "2023"]);
+  const none = await run(() => []);
+  assert.deepEqual([none.state, none.settlement, none.saved], ["got", "none", [YEAR]]);
+  const bad = await run(() => 400);
+  assert.deepEqual([bad.state, bad.settlement, bad.saved], ["got", "check", [YEAR]]);
+  const plain = await run(() => assert.fail("요청하지 않으면 묻지 않는다"), {});
+  assert.deepEqual([plain.settlement, plain.asked.length], [undefined, 0]);
+});
+
+test("전년도 연말정산 결과는 중도퇴사자와 따로 앱에 알린다", async () => {
+  for (const settlement of ["got", "none", "check"]) {
+    const b = await browser(true);
+    b.env.window.answers({ exits: { state: "got", text: "받음", settlement } });
+    await b.send({ type: "probe", id: 1 });
+    await b.send({ ...scoped, settlement: true, kinds: ["exits"], months: [] });
+    const done = await settled(b);
+    assert.deepEqual({ ...done.results }, { exits: "got", settlement });
+    assert.deepEqual([...done.todo], settlement === "check" ? ["전년도 연말정산현황"] : []);
+  }
+});
+
 // ---------- Taxass가 푼 새 확장 파일로 바꾸기 ----------
 test("Taxass가 다시 불러오라고 하면 쉬는 중엔 바로, 받는 중엔 끝난 뒤 확장을 다시 불러온다", async () => {
   const idle = await browser(true);

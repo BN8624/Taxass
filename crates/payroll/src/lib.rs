@@ -6,6 +6,7 @@
 // 월·열 번호를 원본과 같은 첨자로 다루므로 번호 반복문을 그대로 둔다.
 #![allow(clippy::needless_range_loop)]
 
+pub mod compare;
 pub mod extension;
 pub mod filing;
 pub mod interest;
@@ -16,7 +17,9 @@ pub mod source;
 pub mod xml;
 
 pub use interest::{Payout, PayoutKind};
-pub use ledger::{Exit, Halves, LABELS, Ledger, Moved, PaidLater};
+pub use ledger::{Exit, Halves, LABELS, Ledger, Moved, PaidLater, Settlement};
 pub use output::{CHECK_KEY, REVIEW_KEY, guide_lines, prior_december_missing, save, workbook_bytes};
 pub use review::{Employee, EmployeeMonth, Flag};
-pub use source::{BUSINESS, DAILY, EXITS, INTEREST, MONTHLY, OTHER, RETIREMENT, Sheet, TYPES, num, num_opt};
+pub use source::{
+    BUSINESS, DAILY, EXITS, INTEREST, MONTHLY, OTHER, RETIREMENT, SETTLEMENT, Sheet, TYPES, num, num_opt,
+};

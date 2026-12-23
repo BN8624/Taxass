@@ -399,7 +399,7 @@ impl PayrollTab {
             }
         }
         let b = self.selected()?;
-        let mut prior = crate::payroll_link::Prior { pay: b.ledger().deferred, daily: false };
+        let mut prior = crate::payroll_link::Prior { pay: b.ledger().deferred, ..Default::default() };
         let mut months = b.fetch_months(self.period)?;
         if let Some(only) = &self.fetch.only {
             months.retain(|m| only.contains(m));
@@ -419,9 +419,13 @@ impl PayrollTab {
             return Err("선택한 자료에 반영할 수 있는 열린 기간이 없습니다.".into());
         }
         prior.daily = kinds.contains(&"daily") && b.fetch_prior_daily(self.period);
+        prior.settlement = kinds.contains(&"exits") && b.fetch_settlement(self.period);
         let mut names = kind_names(&kinds);
         if prior.daily {
             names.push_str(" (전년도 12월 일용직 포함)");
+        }
+        if prior.settlement {
+            names.push_str(" (전년도 연말정산현황 포함)");
         }
         let labels = if months.is_empty() {
             "급여대장 제외".into()
@@ -448,6 +452,7 @@ impl PayrollTab {
         self.fetch.kinds = kinds.clone();
         self.fetch.months = months.clone();
         self.fetch.prior_daily = prior.daily;
+        self.fetch.settlement = prior.settlement;
         self.wehago().link.run_scoped(prior, kinds, company, year, tab_id, months)?;
         self.fetch.target = Some((version, self.period));
         self.fetch.wait = Some(Wait::page());
@@ -483,6 +488,16 @@ impl PayrollTab {
         }
         let daily_none = want_daily && daily_state == Some("none");
         let daily_failed = want_daily && !daily_none && prior_daily.is_empty();
+        // 옛 도우미는 답하지 않는다. 못 받아도 나머지는 그대로 반영하고 알리기만 한다. [PAY-D21]
+        let want_settlement = self.fetch.settlement;
+        let mut settlement: Vec<Sheet> = list
+            .extract_if(.., |s| want_settlement && s.kind == SETTLEMENT && s.payroll_year == b.ledger().year - 1)
+            .collect();
+        let settlement_state = results.get("settlement").map(String::as_str);
+        if settlement_state != Some("got") {
+            settlement.clear();
+        }
+        let settlement_failed = want_settlement && settlement_state != Some("none") && settlement.is_empty();
         let kind_of = |s: &Sheet| TYPES.iter().position(|t| *t == s.kind).map(|i| KEYS[i]);
         let mut supplied: Vec<&str> = vec![];
         for s in &list {
@@ -497,7 +512,10 @@ impl PayrollTab {
         let mut types = Vec::new();
         let state = |k: &str| results.get(k).map(String::as_str);
         let filed = supplied.clone();
-        for k in results.keys().filter(|k| *k != "monthly" && *k != "dailyPrior" && state(k) == Some("none")) {
+        for k in results
+            .keys()
+            .filter(|k| !matches!(k.as_str(), "monthly" | "dailyPrior" | "settlement") && state(k) == Some("none"))
+        {
             let i = KEYS.iter().position(|t| *t == k).ok_or("자료 없음 유형을 확인하세요.")?;
             types.push(i);
             supplied.push(KEYS[i]);
@@ -539,6 +557,7 @@ impl PayrollTab {
         let keep = |k: &str| if k == "monthly" { pay_known } else { !failed.contains(&k) };
         let mut files: Vec<Sheet> = list.into_iter().filter(|s| kind_of(s).is_some_and(keep)).collect();
         files.append(&mut prior_daily);
+        files.append(&mut settlement);
         types.retain(|i| keep(KEYS[*i]));
         let retry = (!failed.is_empty() || !missing.is_empty() || daily_failed).then(|| Retry {
             code: b.office().code.clone(),
@@ -607,6 +626,10 @@ impl PayrollTab {
             if b.prior_daily_missing(self.period) {
                 tail.push_str(if tail.is_empty() { "" } else { " · " });
                 tail.push_str("전년도 12월 일용직 확인 필요");
+            }
+            if settlement_failed {
+                tail.push_str(if tail.is_empty() { "" } else { " · " });
+                tail.push_str("전년도 연말정산현황 받지 못함");
             }
             if tail.is_empty() {
                 tail = "빠진 달 없음".into();

@@ -173,6 +173,59 @@ fn halves_of(items: &[(usize, u8, Moved)]) -> Halves {
     Halves { first: end(6, 1), second: end(12, 2) }
 }
 
+/// 전년도 연말정산현황(계속근무자)의 합계. 이 해 2월 신고분 연말정산(신고서 A04)이다. [PAY-D21]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Settlement {
+    pub people: i64,
+    /// 총급여(종전 근무지 포함)
+    pub pay: i64,
+    /// 제출비과세(현 + 종전). 신고서 총지급액에 더하는지는 확인하지 못해 비교에 넣지 않고 알리기만 한다.
+    pub untaxed: i64,
+    /// 차감소득세·차감지방소득세
+    pub tax: i64,
+    pub local: i64,
+}
+
+impl Settlement {
+    pub(crate) fn read(s: &Sheet) -> Result<Self, String> {
+        let (no, code) = (s.need(1, "No")?, s.need(1, "사원코드")?);
+        let (pay, tax, local) = (s.need(1, "총급여")?, s.need(1, "차감소득세")?, s.need(2, "차감지방소득세")?);
+        let untaxed = [(0, s.need(1, "제출비과세(현)")?), (2, s.need(3, "제출비과세(종전+납세)")?)];
+        let of = |row: u32, people: i64| -> Result<Self, String> {
+            let mut sum = 0;
+            for (line, col) in untaxed {
+                sum += s.money(row + line, col, false)?;
+            }
+            // 위하고는 0인 합계를 빈칸으로 쓴다. 빠진 값은 총계와 어긋나 드러난다.
+            Ok(Self {
+                people,
+                pay: s.money(row, pay, false)?,
+                untaxed: sum,
+                tax: s.money(row, tax, false)?,
+                local: s.money(row + 1, local, false)?,
+            })
+        };
+        let (mut out, mut total) = (Self::default(), None);
+        for row in s.rows_after(3) {
+            let id = s.at(row, code).split_whitespace().collect::<String>();
+            if id == "총계" {
+                total = Some(of(row, 0)?);
+            } else if !id.is_empty() && s.at(row, no).parse::<u32>().is_ok() {
+                let one = of(row, 1)?;
+                out.people += 1;
+                out.pay += one.pay;
+                out.untaxed += one.untaxed;
+                out.tax += one.tax;
+                out.local += one.local;
+            }
+        }
+        if total != Some(Self { people: 0, ..out }) {
+            return Err("연말정산현황의 사원별 금액과 총계가 다릅니다. 원천을 확인하세요.".into());
+        }
+        Ok(out)
+    }
+}
+
 /// 같은 사원코드인지(앞의 0은 보지 않는다)
 fn same_code(a: &str, b: &str) -> bool {
     !a.is_empty() && !b.is_empty() && a.trim_start_matches('0') == b.trim_start_matches('0')
@@ -229,6 +282,9 @@ pub struct Ledger {
     /// 이자배당소득(귀속월 순). 예전 장부에는 없다.
     #[serde(default)]
     pub payouts: Vec<Payout>,
+    /// 전년도 연말정산. 받지 않았으면 None [PAY-D21]
+    #[serde(default)]
+    pub settlement: Option<Settlement>,
 }
 
 static RE_ID_SEPARATORS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s-]").unwrap());
@@ -324,6 +380,7 @@ impl Ledger {
             employees: Vec::new(),
             no_pay: Vec::new(),
             payouts: Vec::new(),
+            settlement: None,
         }
     }
 

@@ -91,6 +91,9 @@
 | 급여-기타-02 | 기타소득 거주·비거주 파일을 함께, 겹쳐, 또는 한쪽만 손으로 넣음 | 두 번 더하지 않음. 겹치면 막힘, 한쪽만이면 그 파일로 바꾸고 확인 사항으로 알림 | 같음 | 파일·창 | `files_received_from_the_screen_are_added_together_once` |
 | 급여-기타-03 | 기타소득에 법인 소득자가 있음 | 세액 합계가 상세와 같으면 통과, 다르면 막힘. 실제 위하고 응답은 `미확인` | 같음 | 창 | ext `기타소득: 거주만`, `a_corporate_recipient_passes_only_when_the_tax_total_covers_it` |
 | 급여-이자-04 | 이자배당 유형이 없던 때의 장부 | 열리고 이자배당만 미입력 | 같음 | 창 | `books_saved_before_interest_was_added_still_open` |
+| 급여-대조-01 | 신고서 PDF: 정상, 인원만 다름, 금액 다름, 못 읽는 칸, 장부에 없는 자료 | 같음 / 같음 / 차이 / 비교 불가 / 비교 불가. 장부는 그대로 | 같음 | 창 | `the_return_window_compares_without_touching_the_book_or_the_checkbox`, `a_deferred_half_matches_the_return_and_people_never_count_as_a_difference`, `unknown_values_are_never_shown_as_equal` |
+| 급여-대조-02 | 다른 업체·연도·매월/반기·기간, 수정신고서, 다른 서식 | 이유를 알리고 대조하지 않음 | 같음 | 창 | `another_cycle_or_year_is_not_compared`, `unclear_or_amended_returns_are_refused`, `shipped_withholding_worker_refuses_another_form` |
+| 급여-대조-03 | 전년도 연말정산현황: 정상, 총계 다름, 다른 연도, 마감 뒤, 못 받음(옛 도우미 포함) | D1과 대조에 씀 / 막힘 / 막힘 / 막힘 / 나머지만 반영하고 알림 | 같음 | 창·파일 | `the_year_end_report_is_kept_once_and_fills_the_result_cell`, `last_years_settlement_comes_with_the_leavers_and_never_blocks_them`, ext `전년도 연말정산현황은` |
 
 ## 부가세 — `crates/vat`, `vat_tab`, 확장 부가세 받기
 

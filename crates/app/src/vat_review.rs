@@ -12,28 +12,49 @@ use vat::review::{Preview, Report};
 mod budget;
 
 const FLAG: &str = "--vat-return-review-worker";
+/// 원천징수이행상황신고서 읽기. 급여 화면의 대조 창이 쓴다. [PAY-D20]
+const WITHHOLDING: &str = "--withholding-return-review-worker";
+const UNREADABLE: &str = "파일 판독 결과를 확인할 수 없습니다.";
 pub(crate) fn worker() -> bool {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new(FLAG)) {
+    let flag = args.next();
+    let bytes = if flag.as_deref() == Some(std::ffi::OsStr::new(FLAG)) {
+        serde_json::to_vec(&match (args.next(), args.next(), args.next()) {
+            (Some(x), Some(p), None) => {
+                budget::install().and_then(|()| vat::review::prepare(Path::new(&x), Path::new(&p)))
+            }
+            _ => Err("두 입력 파일이 필요합니다.".into()),
+        })
+    } else if flag.as_deref() == Some(std::ffi::OsStr::new(WITHHOLDING)) {
+        serde_json::to_vec(&match (args.next(), args.next()) {
+            (Some(p), None) => budget::install().and_then(|()| vat::review::withholding::read(Path::new(&p))),
+            _ => Err("신고서 PDF 하나가 필요합니다.".into()),
+        })
+    } else {
         return false;
-    }
-    let result = match (args.next(), args.next(), args.next()) {
-        (Some(x), Some(p), None) => budget::install().and_then(|()| vat::review::prepare(Path::new(&x), Path::new(&p))),
-        _ => Err("두 입력 파일이 필요합니다.".into()),
     };
-    if let Ok(bytes) = serde_json::to_vec(&result) {
+    if let Ok(bytes) = bytes {
         let _ = std::io::stdout().lock().write_all(&bytes);
     }
     true
+}
+pub(crate) fn withholding(p: &Path) -> Result<vat::review::withholding::Withholding, String> {
+    if cfg!(test) {
+        return vat::review::withholding::read(p);
+    }
+    serde_json::from_slice(&isolated(WITHHOLDING, &[p])?).map_err(|_| UNREADABLE)?
 }
 fn load(x: &Path, p: &Path) -> Result<Preview, String> {
     // 시험 실행 파일에는 작업 프로세스가 없어 같은 판독을 바로 부른다. 프로세스 경로는 tests/vat_return_review.rs가 본다.
     if cfg!(test) {
         return vat::review::prepare(x, p);
     }
+    serde_json::from_slice(&isolated(FLAG, &[x, p])?).map_err(|_| UNREADABLE)?
+}
+fn isolated(flag: &str, files: &[&Path]) -> Result<Vec<u8>, String> {
     let exe = std::env::current_exe().map_err(|_| "프로그램 경로 조회 실패")?;
     let mut cmd = Command::new(exe);
-    cmd.arg(FLAG).arg(x).arg(p).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.arg(flag).args(files).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -62,8 +83,7 @@ fn load(x: &Path, p: &Path) -> Result<Preview, String> {
             }
         }
     }
-    let bytes = read.join().map_err(|_| "결과 수신 실패")?.map_err(|_| "결과 읽기 실패")?;
-    serde_json::from_slice(&bytes).map_err(|_| "파일 판독 결과를 확인할 수 없습니다.")?
+    read.join().map_err(|_| "결과 수신 실패")?.map_err(|_| "결과 읽기 실패".into())
 }
 enum State {
     Pick,

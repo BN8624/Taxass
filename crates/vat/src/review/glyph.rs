@@ -72,6 +72,21 @@ impl Page {
             p.rules.iter().any(|s| s.r - s.x < 0.05 && s.b - s.y > 6. && s.x > x + 0.5 && s.y <= y && y <= s.b)
         })
     }
+    /// Forget light cell backgrounds painted under the text. One painted after a glyph it touches stays a mark.
+    pub fn drop_grounds(&mut self) {
+        let Some(p) = &mut self.paint else { return };
+        let mut under = vec![false; p.shapes.len()];
+        for &(i, before) in &p.grounds {
+            let r = p.shapes[i];
+            under[i] = !self
+                .chars
+                .iter()
+                .any(|g| g.group <= before && Rect::new(g.x, g.y - g.em, g.end, g.y + 0.25 * g.em).touches(r));
+        }
+        let mut under = under.into_iter();
+        p.shapes.retain(|_| !under.next().unwrap_or(false));
+        p.grounds.clear();
+    }
     pub fn marked(&self, rect: Rect) -> bool {
         self.paint.as_ref().is_none_or(|p| p.shapes.iter().any(|s| s.touches(rect)))
     }

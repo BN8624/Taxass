@@ -1149,6 +1149,17 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
             line("급여 세액", "퇴사 추정월에 발생한 일반 소득세·지방소득세의 음수분을 I·J열에 배분합니다. E·F열과 더하면 급여대장 월별 세목 합계와 같습니다.".into());
         }
         line("연말정산", "급여대장의 별도 연말정산 세액은 E1:F2에 양수·음수로 나누며 E3:F3에 합산합니다.".into());
+        if let Some(s) = &ledger.settlement {
+            line(
+                "전년도 연말정산",
+                format!(
+                    "D1은 전년도 연말정산현황(계속근무자 {}명)의 총급여입니다. 차감소득세 {}원, 차감지방소득세 {}원.",
+                    s.people,
+                    num(s.tax),
+                    num(s.local)
+                ),
+            );
+        }
     }
     line(
         "일용직·사업소득",
