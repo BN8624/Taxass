@@ -406,11 +406,19 @@ pub fn merge(job: &Job) -> Result<Merged> {
             }
         }
     }
-    let path = output_path(job);
-    let temp = tempfile::NamedTempFile::new_in(&job.folder)?;
+    let mut temp = tempfile::NamedTempFile::new_in(&job.folder)?;
     book.save(temp.path())?;
     temp.as_file().sync_all()?;
-    temp.persist(&path)?;
+    let mut copy = 1;
+    let path = loop {
+        let path = output_path(job, copy);
+        match temp.persist_noclobber(&path) {
+            Ok(_) => break path,
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => temp = error.file,
+            Err(error) => return Err(error.into()),
+        }
+        copy += 1;
+    };
     let mut all = BTreeMap::new();
     for (status, count) in unknown.into_iter().flatten() {
         *all.entry(status).or_insert(0) += count;
@@ -611,6 +619,30 @@ mod tests {
         Ok(())
     }
 
+    /// [ZERO-D04]
+    #[test]
+    fn receiving_the_same_shop_and_period_again_keeps_the_earlier_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let period = Period::from_months("2026-01", "2026-01")?;
+        let shop = Shop { id: Uuid::new_v4(), name: "가상 상점".into(), secret: None, portal_key: None };
+        let mut saved = Vec::new();
+        for amount in [10, 20, 30] {
+            let mut job = Job::new(period, dir.path().into(), std::slice::from_ref(&shop))?;
+            let path = dir.path().join("segment.csv");
+            fs::write(&path, format!("거래일,결제금액\n2026-01-02,{amount}\n"))?;
+            witness(&mut job, 0, &path)?;
+            saved.push((merge(&job)?.path, f64::from(amount)));
+        }
+        let names: Vec<_> = saved.iter().map(|(path, _)| path.file_name().unwrap().to_str().unwrap()).collect();
+        assert_eq!(names, ["", " (2)", " (3)"].map(|n| format!("제로페이_2026-01-01_2026-01-31_가상 상점{n}.xlsx")));
+        for (path, amount) in &saved {
+            let rows = calamine::open_workbook_auto(path)?.worksheet_range("결제내역")?;
+            assert_eq!(rows[(1, 2)], Data::Float(*amount));
+        }
+        assert_eq!(fs::read_dir(dir.path())?.count(), 4);
+        Ok(())
+    }
+
     #[test]
     fn replaced_segment_with_same_period_cannot_overwrite_output() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -678,12 +710,13 @@ mod tests {
             wb.save(&path)?;
             witness(&mut job, 0, &path)?;
             if name == "매출A" {
-                assert!(merge(&job).is_ok());
+                assert_eq!(merge(&job)?.path, output_path(&job, 1));
             } else {
-                let old = fs::read(output_path(&job))?;
+                let old = fs::read(output_path(&job, 1))?;
                 let err = merge(&job).expect_err("여러 거래표를 확인하지 않고 다운로드 완료");
                 assert!(format!("{err:#}").contains("매출B"));
-                assert_eq!(fs::read(output_path(&job))?, old);
+                assert_eq!(fs::read(output_path(&job, 1))?, old);
+                assert!(!output_path(&job, 2).exists());
             }
         }
         Ok(())

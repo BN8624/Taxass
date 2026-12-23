@@ -256,13 +256,15 @@ impl Store {
     }
 }
 
-pub fn output_path(job: &Job) -> PathBuf {
-    job.folder.join(format!(
-        "제로페이_결제내역_{}_{}_{}.xlsx",
-        job.period.from,
-        job.period.to,
-        &job.id.simple().to_string()[..8]
-    ))
+/// [ZERO-D04] `copy`가 2 이상이면 이미 있는 같은 이름의 파일을 두고 ` (2)`처럼 번호를 붙인다.
+pub fn output_path(job: &Job, copy: usize) -> PathBuf {
+    let shops: std::collections::BTreeSet<_> = job.segments.iter().map(|segment| segment.shop_id).collect();
+    let first = job.segments.first().map_or("", |segment| segment.shop_name.as_str());
+    let name: String =
+        first.chars().map(|c| if c.is_control() || r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect();
+    let others = if shops.len() > 1 { format!(" 외 {}곳", shops.len() - 1) } else { String::new() };
+    let number = if copy > 1 { format!(" ({copy})") } else { String::new() };
+    job.folder.join(format!("제로페이_{}_{}_{name}{others}{number}.xlsx", job.period.from, job.period.to))
 }
 
 pub fn open_folder(path: &Path) -> Result<()> {
@@ -305,6 +307,25 @@ mod tests {
         }
         assert!(periods.iter().all(|p| p.to < p.from.checked_add_months(Months::new(3)).unwrap()));
         assert!(Period { from: date("2026-02-01"), to: date("2026-01-01") }.split().is_err());
+    }
+
+    /// [ZERO-D04]
+    #[test]
+    fn output_name_shows_the_period_and_the_shop() -> Result<()> {
+        let shop = |name: &str| Shop { id: Uuid::new_v4(), name: name.into(), secret: None, portal_key: None };
+        let name = |shops: &[Shop], copy| -> Result<String> {
+            let period = Period { from: date("2026-01-01"), to: date("2026-12-31") };
+            let path = output_path(&Job::new(period, "out".into(), shops)?, copy);
+            assert_eq!(path.parent(), Some(Path::new("out")));
+            Ok(path.file_name().unwrap().to_string_lossy().into_owned())
+        };
+        let one = [shop("가상상점춘천점")];
+        assert_eq!(name(&one, 1)?, "제로페이_2026-01-01_2026-12-31_가상상점춘천점.xlsx");
+        assert_eq!(name(&one, 2)?, "제로페이_2026-01-01_2026-12-31_가상상점춘천점 (2).xlsx");
+        assert_eq!(name(&[shop("(주)가/나:다")], 1)?, "제로페이_2026-01-01_2026-12-31_(주)가_나_다.xlsx");
+        let three = [shop("첫째"), shop("둘째"), shop("셋째")];
+        assert_eq!(name(&three, 1)?, "제로페이_2026-01-01_2026-12-31_첫째 외 2곳.xlsx");
+        Ok(())
     }
 
     #[test]

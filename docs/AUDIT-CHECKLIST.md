@@ -193,6 +193,7 @@
 | 제로-C6-01 | 금액 칸이 숫자로 안 읽힘 | 필수 결제금액이 없거나 숫자가 아니면 차단. 0·음수는 통과 | 같음 | 로그·파일 | `required_payment_amount_is_numeric_or_export_is_refused` |
 | 제로-C7-01 | 거래일 칸이 날짜형 | 같은 날짜 | 같음 | 파일 | 시험 없음 |
 | 제로-C8-01 | 결제내역 시트 둘, HTML 결제 표 둘 | 막힘, 이전 결과 보존 | 같음 | 로그 | `merge_does_not_lose_or_double_count_a_second_transaction_sheet`, `html_merge_requires_one_transaction_table_and_preserves_previous_output` |
+| 제로-C8-02 | 같은 업체와 기간을 다시 받음, 여러 업체를 함께 받음, 상호에 `/` 같은 글자 | 앞 파일을 두고 ` (2)`, `첫 상호 외 N곳`, `_`로 바꿈 | 같음 | 파일 | `output_name_shows_the_period_and_the_shop`, `receiving_the_same_shop_and_period_again_keeps_the_earlier_file` |
 | 제로-C9-01 | 받은 구간 파일을 같은 기간의 다른 파일로 교체 | 받은 파일과 다르면 합치지 않음. 지문 없는 옛 파일 구간만 다시 받음 | 같음 | 로그·파일 | `replaced_segment_with_same_period_cannot_overwrite_output`, `legacy_resume_requeues_only_files_without_receipts` |
 | 제로-C10-01 | 결제상태 `환불` 행 | 빼고 조회 범위 시트에 건수 | 같음 | 파일 | `leaves_refund_rows_out_of_the_merged_sheet` |
 | 제로-C10-02 | 결제상태가 `결제완료`도 `환불`도 아닌 행(부분환불, 빈칸, 상태 열 없음) | 금액을 그대로 남기고, 화면 빨간 줄과 조회 범위 시트에 상태별 건수를 `확인 필요`로 알림 | 같음(부분환불의 실제 표기와 금액 뜻은 `미확인`) | 파일·창 | `rows_neither_paid_nor_refunded_stay_and_are_reported`. 시험 없음: 작업 쪽이 붙이는 화면 문구(2026-12-23 배포용 빌드로 확인) |
