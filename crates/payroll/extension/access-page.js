@@ -7,7 +7,7 @@ function show(granted) {
   byId("settings").hidden = granted;
   byId("result").textContent = granted
     ? "허용됐습니다. 이 탭을 닫고 Taxass에서 다시 눌러 주세요."
-    : "아직 허용되지 않았습니다. [허용]을 다시 누르거나, [확장 설정 열기]에서 '사이트 액세스'의 두 사이트를 허용해 주세요.";
+    : "아직 허용되지 않았습니다. [허용]을 다시 누르거나, [확장 설정 열기]에서 '사이트 액세스'의 사이트를 모두 허용해 주세요.";
 }
 
 byId("allow").addEventListener("click", () => {

@@ -92,7 +92,7 @@
   async function handle(msg) {
     const tab = await siteTab(msg.base, msg.tabId);
     if (!tab) {
-      await taxassNeedAccess(msg.base + "/*", "카드매출");
+      await taxassNeedAccess([msg.base + "/*"], "카드매출");
       return { type: "no_tab" };
     }
     await wake(tab);

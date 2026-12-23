@@ -42,7 +42,7 @@ async function browser(manual = false, start = scoped) {
       reload: () => reloads.push(Date.now()),
     },
     tabs: {
-      query: async ({ url }) => (url ? tabs : [...tabs, { id: 50 }, { id: 51 }]), update: (id) => activated.push(id), onRemoved: event(), onUpdated: event(),
+      query: async ({ url }) => (url ? tabs.filter((t) => !t.url || [url].flat().some((p) => t.url.startsWith(p.slice(0, -1)))) : [...tabs, { id: 50 }, { id: 51 }]), update: (id) => activated.push(id), onRemoved: event(), onUpdated: event(),
       async sendMessage(id, m) {
         if (m.type === "runScoped" && !manual) { runs.push(m); return { started: true }; }
         let reply;
@@ -324,6 +324,54 @@ test("열린 화면 물음에는 탭 제목·주소만 읽어 업체·연도·�
   b.tabs[0].title = "급여자료입력";
   assert.deepEqual(await look(), { ...base, mains: 0, company: "" });
   assert.equal(b.sent.some((m) => m.type === "failed"), false);
+});
+
+const HOSTS = ["https://smarta.wehagot.com", "https://smarta.wehago.com"];
+test("확장 선언과 두 스크립트가 같은 위하고 주소를 쓴다", () => {
+  const manifest = JSON.parse(script("manifest.json"));
+  const sites = HOSTS.map((h) => h + "/*");
+  assert.deepEqual(manifest.host_permissions, [...sites, "https://www.cardsales.or.kr/*"]);
+  assert.deepEqual(manifest.content_scripts[0].matches, sites);
+  assert.ok(script("background.js").includes(`const SITES = ${JSON.stringify(sites).replace(",", ", ")};`));
+  assert.ok(script("content.js").includes(`const HOSTS = ${JSON.stringify(HOSTS).replace(",", ", ")};`));
+});
+
+for (const host of HOSTS) {
+  test(`위하고 T가 ${host}로 열려도 업체를 찾고 받는다`, async () => {
+    const pay = await browser(true);
+    server(pay, normal({}));
+    const hr = pay.env.location.href.replace(HOSTS[0], host);
+    pay.env.location = new URL(hr);
+    pay.tabs[0].url = hr;
+    pay.access.granted = false;
+    const screen = await pay.send({ type: "look" });
+    assert.deepEqual([screen.access, screen.tabs, screen.company, screen.gisu], [true, 1, "가상상사", 45], "보이는 탭이 있으면 다른 주소의 권한은 막지 않는다");
+    assert.equal((await pay.send({ type: "probe", id: 1 })).type, "site");
+    pay.env.window.answers({ daily: undefined });
+    await pay.send({ ...scoped, kinds: ["daily"], months: [] });
+    assert.equal(pay.runs.length, 1, "화면 스크립트가 받기를 시작한다");
+
+    const vat = await vatBrowser();
+    const s = vatServer(vat);
+    vat.env.location = new URL(vat.env.location.href.replace(HOSTS[0], host));
+    vat.tabs[0].url = vat.env.location.href;
+    assert.equal((await vat.send({ type: "probeVat", id: 1 })).year, 2026);
+    assert.equal((await vat.send(VAT_RUN)).type, "started");
+    assert.equal((await settled(vat)).files.length, 1);
+    assert.ok(s.calls.every((c) => c.u.origin === "https://api.wehago.com"));
+
+    const files = await browser();
+    await files.get("daily.xlsx", () => files.offer("export.xlsx", `blob:${host}/test`).complete());
+    assert.deepEqual(await files.finish(), ["daily.xlsx"]);
+  });
+}
+
+test("위하고와 비슷한 다른 주소의 탭은 위하고로 보지 않는다", async () => {
+  const b = await browser(true);
+  for (const url of ["https://www.wehago.com/#/main", "https://smarta.wehago.com.example/", "http://smarta.wehago.com/"]) {
+    b.tabs[0].url = url;
+    assert.equal((await b.send({ type: "probe", id: 1 })).elsewhere, "tab", url);
+  }
 });
 
 test("인사와 회계를 함께 열면 업체 표시와 진단은 업무별 탭만 확인한다", async () => {

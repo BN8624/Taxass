@@ -16,8 +16,8 @@ async function showAccessPage(last) {
 
 const denied = (message) => Object.assign(Error(message), { elsewhere: "access" });
 
-globalThis.taxassNeedAccess = async (origin, name) => {
-  if (await chrome.permissions.contains({ origins: [origin] })) return;
+globalThis.taxassNeedAccess = async (origins, name) => {
+  if (await chrome.permissions.contains({ origins })) return;
   try {
     accessTab = accessTab.catch(() => null).then(showAccessPage);
     await accessTab;

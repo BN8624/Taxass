@@ -592,6 +592,7 @@
 
   class ApiError extends Error {}
   const API = "https://api.wehago.com";
+  const HOSTS = ["https://smarta.wehagot.com", "https://smarta.wehago.com"];
   const PAY = "/smarta/swsa0101/";
   const utf8 = new TextEncoder();
   function cookie(name) {
@@ -1758,7 +1759,7 @@
   async function probeLedger({ company, gisu, companyCode }) {
     const m = VAT_TITLE.exec(document.title);
     const range = fiscalRange();
-    if (running || !m || location.origin !== "https://smarta.wehagot.com") throw Error(CHANGED);
+    if (running || !m || !HOSTS.includes(location.origin)) throw Error(CHANGED);
     if (!range || range.from > range.to) throw new ApiError("위하고 주소의 기수와 화면 기수가 다릅니다. 업체 메인화면을 새로 열어 주세요.");
     ledgerDate(range.from);
     ledgerDate(range.to);
@@ -2041,7 +2042,7 @@
     } else if (msg.type === "probe") {
       // DOM 변경·클릭·업체 정보 저장 없이 현재 문서만 확인한다.
       const m = MAIN_TITLE.exec(document.title);
-      if (running || !m || !m[2].trim() || location.origin !== "https://smarta.wehagot.com") {
+      if (running || !m || !m[2].trim() || !HOSTS.includes(location.origin)) {
         confirmed = null;
         return reply({ ok: false });
       }
@@ -2073,7 +2074,7 @@
         confirmed = null;
         return reply({ error: "위하고 주소의 기수와 화면 기수가 다릅니다. 업체 메인화면을 새로 열어 주세요." });
       }
-      if (running || !m || !m[2].trim() || !range || location.origin !== "https://smarta.wehagot.com") {
+      if (running || !m || !m[2].trim() || !range || !HOSTS.includes(location.origin)) {
         confirmed = null;
         return reply({ ok: false });
       }

@@ -7,7 +7,9 @@ try {
   console.error("카드매출 부분을 읽지 못했습니다", e);
 }
 const HOST = "com.taxass.payroll";
-const SITE = "https://smarta.wehagot.com/*";
+// 같은 위하고 T가 계정에 따라 두 주소로 열린다. manifest.json의 두 목록, content.js의 HOSTS와 같아야 한다.
+const SITES = ["https://smarta.wehagot.com/*", "https://smarta.wehago.com/*"];
+const ORIGINS = SITES.map((site) => new URL(site).origin);
 let port = null;
 // 지금 받는 일: 위하고 탭과 받은 파일(전체 경로)
 let job = null;
@@ -186,13 +188,18 @@ async function describeMains(tabs, describe) {
   return { payroll, accounting };
 }
 
+// 쓰는 주소의 탭이 이미 보이면 다른 주소의 권한이 꺼져 있어도 막힌 것이 아니다.
+async function canSee(origins, tabs) {
+  return tabs.length > 0 || chrome.permissions.contains({ origins });
+}
+
 // Taxass의 연결 진단. 받는 일과 확인 번호를 건드리지 않고 탭만 센다.
 // 결과를 사용자가 메신저로 보내므로 업체명이 든 제목·주소는 보내지 않고 개수와 화면 종류만 보낸다.
 async function diagnose() {
-  const look = async (origin) => ({
-    access: await chrome.permissions.contains({ origins: [origin] }),
-    tabs: await chrome.tabs.query({ url: origin }),
-  });
+  const look = async (origins) => {
+    const tabs = await chrome.tabs.query({ url: origins });
+    return { access: await canSee(origins, tabs), tabs };
+  };
   // 재워 둔 탭과, 오류 화면처럼 안을 읽을 수 없는 탭. 불러오는 중인 탭은 답이 늦으므로 세지 않는다.
   const health = async (tabs) => {
     const readable = (tab) => Promise.race([
@@ -203,7 +210,7 @@ async function diagnose() {
     const results = await Promise.all(awake.map(readable));
     return { asleep: tabs.length - awake.length, unreadable: results.filter((ok) => !ok).length };
   };
-  const wehago = await look(SITE), card = await look("https://www.cardsales.or.kr/*");
+  const wehago = await look(SITES), card = await look(["https://www.cardsales.or.kr/*"]);
   const describe = async (mains, relevant = mains) => {
     const title = mains.length === 1 ? mains[0].title : "";
     const screen = MAIN_TITLE.test(title) ? "year" : VAT_TITLE.test(title) ? "term" : null;
@@ -221,8 +228,8 @@ async function diagnose() {
 // Taxass 화면에 지금 열린 업체를 보여 주려고 몇 초마다 묻는다. 탭 제목·주소만 읽고 위하고에는 아무것도 보내지 않는다.
 // 업체명이 들어 있으므로 사용자가 복사해 보내는 연결 진단(diagnose)과 섞지 않는다.
 async function openScreen() {
-  const access = await chrome.permissions.contains({ origins: [SITE] });
-  const tabs = await chrome.tabs.query({ url: SITE });
+  const tabs = await chrome.tabs.query({ url: SITES });
+  const access = await canSee(SITES, tabs);
   return describeMains(tabs, (mains) => screenInfo(access, tabs.length, mains));
 }
 
@@ -248,10 +255,10 @@ async function prepare(msg, previous) {
     if (!validScope(msg)) throw Error("받을 자료와 급여 귀속월을 다시 선택해 주세요.");
   }
   if (vat && msg.type.startsWith("run") && (!sameSite(previous, msg) || !previous.vat || previous.ledger !== ledger)) throw Error(SITE_CHANGED);
-  const tabs = await chrome.tabs.query({ url: SITE });
+  const tabs = await chrome.tabs.query({ url: SITES });
   const groups = mainTabs(tabs);
   const mains = groups.mains ?? (vat ? groups.accounting : groups.payroll);
-  if (!tabs.length) await taxassNeedAccess(SITE, "위하고");
+  if (!tabs.length) await taxassNeedAccess(SITES, "위하고");
   if (!mains.length) {
     // elsewhere: 앱이 이 답을 보면 도우미가 연결된 다른 브라우저에 같은 확인을 부탁한다.
     throw Object.assign(Error(tabs.length
@@ -389,8 +396,8 @@ function fromWehago(item) {
   try {
     const url = new URL(item.finalUrl || item.url);
     // blob은 생성한 사이트를 확인한다. data 파일은 출처가 따로 확인될 때만 받는다.
-    if (url.protocol === "blob:") return url.origin === "https://smarta.wehagot.com";
-    if (url.protocol === "data:") return new URL(item.referrer).origin === "https://smarta.wehagot.com";
+    if (url.protocol === "blob:") return ORIGINS.includes(url.origin);
+    if (url.protocol === "data:") return ORIGINS.includes(new URL(item.referrer).origin);
     return url.protocol === "https:" && /(^|\.)wehagot?\.com$/.test(url.hostname);
   } catch {
     return false;
