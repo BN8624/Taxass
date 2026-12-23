@@ -477,6 +477,8 @@ fn job_ui(ui: &mut egui::Ui, model: &Model, job: &zeropay::state::Job, actions: 
             "엑셀 저장 완료"
         } else if model.merging {
             "엑셀을 만드는 중"
+        } else if model.binding {
+            "연결을 기다리는 중"
         } else if model.running {
             "다운로드 중"
         } else {
@@ -496,7 +498,7 @@ fn job_ui(ui: &mut egui::Ui, model: &Model, job: &zeropay::state::Job, actions: 
             fixed(ui, 200.0, egui::Label::new(RichText::new(&segment.shop_name).strong()).truncate());
             fixed(ui, 210.0, egui::Label::new(format!("{} ~ {}", segment.period.from, segment.period.to)));
             let state = if model.active == Some(index) {
-                "처리 중"
+                if model.binding { "연결 확인 필요" } else { "처리 중" }
             } else {
                 match &segment.status {
                     Status::Queued => "대기",
@@ -554,8 +556,14 @@ fn month_picker(ui: &mut egui::Ui, id: &str, m: &mut Ym, years: &[i32]) -> bool 
     *m != before
 }
 
+const CONNECT: &str =
+    "제로페이 창에서 사업장과 매장이 맞는지 보고 [연결]을 눌러 주세요. 이 업체는 처음 한 번만 묻습니다.";
+
 fn message_ui(ui: &mut egui::Ui, model: &Model) {
-    if !model.message.is_empty() {
+    if model.binding {
+        banner(ui, CONNECT, Color32::from_rgb(0xFD, 0xF3, 0xDC), Color32::from_rgb(0xEC, 0xD3, 0x9A), WAIT);
+        ui.add_space(8.0);
+    } else if !model.message.is_empty() {
         notice(ui, &model.message, model.trouble);
         ui.add_space(8.0);
     }
@@ -568,6 +576,10 @@ fn notice(ui: &mut egui::Ui, text: &str, error: bool) {
     } else {
         (Color32::from_rgb(0xE3, 0xF0, 0xE9), Color32::from_rgb(0xCF, 0xDF, 0xD4), Color32::from_rgb(0x25, 0x4E, 0x3D))
     };
+    banner(ui, text, fill, line, color);
+}
+
+fn banner(ui: &mut egui::Ui, text: &str, fill: Color32, line: Color32, color: Color32) {
     egui::Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, line))
@@ -600,6 +612,7 @@ mod tests {
                 running: false,
                 busy: false,
                 merging: false,
+                binding: false,
             };
             let ctx = egui::Context::default();
             style::install(&ctx);
@@ -612,6 +625,50 @@ mod tests {
                 _ => None,
             });
             assert_eq!(color.unwrap() == style::ERROR, red);
+        }
+    }
+
+    #[test]
+    fn waiting_for_the_first_connection_says_what_to_press() {
+        let shop =
+            zeropay::state::Shop { id: Uuid::nil(), name: "가상 상점".into(), secret: None, portal_key: None };
+        let period = zeropay::state::Period::from_months("2026-01", "2026-03").unwrap();
+        for binding in [true, false] {
+            let job = zeropay::state::Job::new(period, "out".into(), std::slice::from_ref(&shop)).unwrap();
+            let model = Model {
+                shops: vec![],
+                from: "2026-01".into(),
+                to: "2026-03".into(),
+                folder: "out".into(),
+                can_start: false,
+                job: Some(job),
+                message: String::new(),
+                trouble: false,
+                active: Some(0),
+                running: true,
+                busy: true,
+                merging: false,
+                binding,
+            };
+            let ctx = egui::Context::default();
+            style::install(&ctx);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                message_ui(ui, &model);
+                job_ui(ui, &model, model.job.as_ref().unwrap(), &mut vec![]);
+            });
+            out.textures_delta.clear();
+            let shown: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            let has = |text: &str| shown.iter().any(|s| s.contains(text));
+            assert_eq!(has("[연결]을 눌러 주세요"), binding);
+            assert_eq!(has("연결을 기다리는 중 · 0 / 1 구간") && has("연결 확인 필요"), binding);
+            assert_eq!(has("다운로드 중 · 0 / 1 구간") && has("처리 중"), !binding);
         }
     }
 

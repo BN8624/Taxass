@@ -174,12 +174,17 @@
 |---|---|---|---|---|---|
 | 제로-C1-01 | 받는 중 가맹점 선택 변경 | 결과 무효 | 같음 | 로그 | zp `actual rows render for a new query and changing stores` |
 | 제로-C1-02 | 신규·기존 등록의 첫 사용, 매장 불일치·별칭 | 사용자가 포털 사업장·매장 식별값을 처음 한 번 연결. 유일한 매장도 자동 연결 금지. 이후 별칭 허용, 식별값 불일치는 차단 | 같음 | 창·로그 | `old_registration_needs_confirmation_and_keeps_the_portal_pair_after_reload`, zp `first portal binding requires`, zp `a confirmed portal pair`, zp `manual export requires` |
-| 제로-C1-03 | 첫 연결 때 사업장·매장이 `전체`인 채로 기다림 | 앱 화면에는 `처리 중`만 보이고 끝없이 기다림. 제로페이 창의 연결·취소 단추는 테두리가 없어 글자처럼 붙어 보임. 사업장을 골라야 매장 목록이 채워짐 | 미정(할 일을 앱 화면에 알리고 단추를 단추처럼 보이게 할지 사용자 결정) | 창 | 시험 없음 |
+| 제로-C1-03 | 첫 연결을 기다리는 동안 | 앱 화면에 노란 안내와 `연결을 기다리는 중`·`연결 확인 필요`. 제로페이 창에는 업체·사업자번호·매장과 `연결`·`취소` 단추. 사업장·매장이 하나뿐이면 미리 골라 두되 누르기 전에는 연결하지 않음 | 같음 | 창 | `waiting_for_the_first_connection_says_what_to_press`, zp `the only business and store are chosen in advance`, zp `several stores are never chosen in advance` |
 | 제로-C2-01 | 새 조회 실패 | 대기 | 같음 | 로그 | zp `failed new query leaves previous empty result` |
 | 제로-C2-02 | 다른 기간 요청, 응답 전 다시 그림 | 대기 | 같음 | 로그 | zp `unrelated request with matching dates`, zp `a redraw before the response`, zp `redrawn rows do not enable download` |
 | 제로-C2-03 | 응답 `COMMON_HEAD.ERROR`가 true | 대기 | 같음 | 로그 | zp `an empty reply to this period`, zp `redrawn rows do not enable download` |
 | 제로-C2-04 | 로그인 HTML을 내려받음 | 막힘 | 같음 | 로그 | `does_not_treat_html_login_as_a_transaction_export` |
-| 제로-C3-01 | 이번 기간 요청의 성공 응답 `LIST` 0건, 빈 화면 | 빈 달 | 같음 | 파일 | zp `an empty reply to this period`(기간만). 시험 없음: 매장 일치 |
+| 제로-C2-05 | `직접 다운로드`에서 실제 클릭으로 조회 | 그 조회를 확인하고 다운로드를 허용 | 같음 | 창·파일 | zp `manual export requires`. 시험 없음: 파일 저장까지 |
+| 제로-C2-06 | 서버 받기 실패(HTTP 오류, 오류 응답, JSON 아님) 또는 로그인 끊김, 앞 구간의 늦은 응답 | `확인 필요`에 이유, 로그인 끊김은 로그인 요청. 늦은 응답은 버림 | 같음 | 로그·창 | zp `a failed or expired direct request`, zp `a late reply to the previous period` |
+| 제로-C2-07 | 서버 받기가 보내는 요청 | 목록·요약·거래 조회(`01`·`02`·`03`·`06`)만. 메모 저장(`04`)은 보내지 않음 | 같음 | 사이트 | zp `the direct request asks only`, zp `a payment arriving between` |
+| 제로-C3-01 | 서버 응답 0건 | 연결한 사업장·매장이 이 로그인의 목록에 있고 요약도 0건일 때만 빈 달. 아니면 `확인 필요` | 같음 | 파일 | `a_wrong_store_answering_zero_rows_is_not_an_empty_period` |
+| 제로-C3-02 | 받은 거래의 건수·금액이 사이트 요약과 다르거나 다른 매장·기간이 섞임 | `확인 필요`. 모르는 상태가 있으면 금액 합은 비교하지 않고 건수만 봄 | 같음 | 로그 | `rows_must_match_the_site_count_and_amount`, `a_reply_for_another_period_or_store_is_refused` |
+| 제로-C3-03 | 서버 응답을 엑셀 열로 바꿈 | 포털이 만드는 엑셀과 같음 | 같음 | 파일 | `columns_match_the_portal_workbook`, `a_direct_reply_merges_like_the_portal_workbook` |
 | 제로-C4-01 | 3개월 넘는 기간 | 구간마다 한 번 | 같음 | 파일 | `periods_cover_user_dates_once_with_three_month_limit` |
 | 제로-C4-02 | 끊긴 작업 재개 | 끝난 구간 건너뜀 | 같음 | 파일 | `saved_job_resumes_only_unfinished_periods`(상태 복원만). 시험 없음: 재개 뒤 합친 결과 |
 | 제로-C4-03 | 파일 조회기간·거래일이 요청 기간 밖 | 막힘 | 같음 | 로그 | `reads_portal_xls_and_rejects_the_wrong_export_period`, `checks_approval_and_use_dates`, `separates_export_columns_and_checks_transaction_dates` |
@@ -261,8 +266,9 @@
 | 도우미의 사이트 액세스를 끄고 받기 | 허용 화면이 뜨고, 허용하면 받아짐 | 확장-09 | 기록 없음 |
 | 오래 쓰지 않아 잠든 카드매출 탭으로 받기(한 번만) | 탭이 다시 열리고 받아짐 | 카드-C2-02 | 기록 없음 |
 | 카드매출 받기(한 번만) | 앱의 건수와 엑셀이 같고 매출-수수료=지급금액 | 카드-C2-01 | 2026-12-23 v0.1.11 (깨어 있는 탭, 5개월) |
-| 제로페이 첫 연결 뒤 받기, 다시 받기 | 처음 한 번만 연결을 묻고 두 번째는 묻지 않음. 엑셀이 원본과 같음 | 제로-C1-02, 제로-C1-03 | 2026-12-23 v0.1.11 (첫 연결은 안내가 부족해 막힘) |
+| 제로페이 첫 연결 뒤 받기, 다시 받기 | 처음 한 번만 연결을 묻고 두 번째는 묻지 않음. 엑셀이 원본과 같음 | 제로-C1-02, 제로-C1-03 | 2026-12-23 배포 전 빌드 (첫 연결 안내 고친 뒤) |
+| 제로페이 `직접 다운로드` | 직접 로그인해 조회하고 다운로드를 누르면 구간이 완료됨 | 제로-C2-05 | 아직 안 해 봄 |
 
 ## 고칠 것 (현재 ≠ 목표)
 
-- 목표 미정: 부가세-C6-04, 원장-C5-03, 카드-C7-03, 제로-C1-03
+- 목표 미정: 부가세-C6-04, 원장-C5-03, 카드-C7-03

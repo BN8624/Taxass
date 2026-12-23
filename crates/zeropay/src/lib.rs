@@ -7,6 +7,7 @@
 
 #[cfg(windows)]
 mod browser;
+mod reply;
 pub mod report;
 pub mod state;
 #[cfg(windows)]
@@ -75,6 +76,8 @@ pub struct Model {
     pub running: bool,
     pub busy: bool,
     pub merging: bool,
+    /// 제로페이 창에서 사용자가 사업장·매장을 연결하기를 기다린다.
+    pub binding: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -124,10 +127,11 @@ mod tests {
             running: true,
             busy: true,
             merging: false,
+            binding: true,
         };
         let line = serde_json::to_string(&Update::Model(Box::new(model))).unwrap();
         let Update::Model(back) = serde_json::from_str(&line).unwrap() else { panic!("model") };
-        assert!(back.trouble);
+        assert!(back.trouble && back.binding);
         let job = back.job.unwrap();
         assert_eq!(job.segments.len(), 2);
         assert!(matches!(job.segments[1].status, state::Status::Queued));

@@ -89,6 +89,9 @@ fn read_rows(bytes: &[u8]) -> Result<Vec<Vec<Data>>> {
     }
 
     let text = read_text(bytes)?;
+    if text.trim_start().starts_with('{') {
+        return crate::reply::Reply::parse(&text)?.table();
+    }
     if text.trim_start().starts_with('<') {
         let page = Html::parse_document(&text);
         let table = Selector::parse("table").expect("static selector");
@@ -424,6 +427,67 @@ mod tests {
     fn witness(job: &mut Job, index: usize, path: &Path) -> Result<()> {
         job.segments[index].source_digest = Some(Sha256::digest(fs::read(path)?).into());
         job.segments[index].status = Status::File(path.to_owned());
+        Ok(())
+    }
+
+    /// [ZERO-D02] 서버 응답 원본도 포털 엑셀과 같은 결과가 되고, 합치기 전에 건수·합계를 다시 본다.
+    #[test]
+    fn a_direct_reply_merges_like_the_portal_workbook() -> Result<()> {
+        use crate::reply::tests::{reply, row};
+        let dir = tempfile::tempdir()?;
+        let shop = Shop { id: Uuid::new_v4(), name: "가상 상점".into(), secret: None, portal_key: None };
+        let mut job =
+            Job::new(Period { from: "2026-04-01".parse()?, to: "2026-06-30".parse()? }, dir.path().into(), &[shop])?;
+        let period = job.segments[0].period;
+        let value = reply(vec![row("1", "결제완료", 14500), row("2", "환불", 300), row("3", "취소완료", 200)]);
+        let json = dir.path().join("source.json");
+        fs::write(&json, value.to_string())?;
+        let html = dir.path().join("source.xls");
+        let line = |id: &str, state: &str, amount: &str, fee: &str| {
+            format!(
+                "<tr><td>2026-04-15<span> 09:05:03</span></td><td>000-00-00000</td><td>가상 &amp; 매장</td><td>{id}</td><td>가상 상품권<br>(가상은행)</td><td>{state}</td><td>{amount}</td><td></td><td>{fee}</td><td>2026-04-16</td><td><button></button></td></tr>"
+            )
+        };
+        let heads = [
+            "거래일시",
+            "사업자등록번호",
+            "가맹점명",
+            "거래고유번호",
+            "결제구분(결제수단)",
+            "결제상태",
+            "결제(취소)금액",
+            "즉시환급금",
+            "수수료",
+            "정산일",
+            "비고",
+        ]
+        .map(|h| format!("<th>{h}</th>"))
+        .concat();
+        fs::write(
+            &html,
+            format!(
+                "<html><table><tr><th>2026-04-01 ~ 2026-06-30</th></tr><tr>{heads}</tr>{}{}{}</table></html>",
+                line("1", "결제완료", "14,500", "10"),
+                line("2", "환불", "300", "10"),
+                line("3", "취소완료", "-200", "-10")
+            ),
+        )?;
+        let mut results = Vec::new();
+        for source in [&html, &json] {
+            validate_period(source, period)?;
+            witness(&mut job, 0, source)?;
+            let merged = merge(&job)?;
+            assert_eq!(merged.unknown.as_deref(), Some("1건(취소완료 1건)"));
+            let mut book = calamine::open_workbook_auto(merged.path)?;
+            results.push(["결제내역", "조회 범위"].map(|name| book.worksheet_range(name).unwrap()));
+        }
+        assert_eq!(results[0][0][(1, 7)], Data::Float(14500.0));
+        assert_eq!(results[0], results[1]);
+        assert!(validate_period(&json, Period { from: period.from, to: "2026-05-31".parse()? }).is_err());
+        let mut short = value;
+        short["rows"].as_array_mut().unwrap().pop();
+        fs::write(&json, short.to_string())?;
+        assert!(validate_period(&json, period).unwrap_err().to_string().contains("받은 거래는 2건"));
         Ok(())
     }
 

@@ -75,34 +75,66 @@
   const same = (a,b) => a && b && Boolean(a.business && a.store) && a.business === b.business && a.store === b.store;
   const selected = () => { try {return JSON.parse(currentStore());} catch {return null;} };
   let offer = null;
+  // 사업장·매장이 하나뿐이면 미리 골라 둔다. 연결은 사용자가 단추를 눌러야만 한다.
+  function preselect(picked) {
+    if (window.jQuery?.active > 0) return;
+    const businessSelect = document.getElementById("biz_no"), storeSelect = document.getElementById("aflt_nm");
+    for (const [el, mark] of [[businessSelect, "business"], [storeSelect, "store:" + businessSelect?.value]]) {
+      if (!visible(el)) return;
+      if (el.value) continue;
+      const choices = optionsOf(el);
+      if (choices.length !== 1 || picked.has(mark)) return;
+      picked.add(mark);
+      setValue(el, choices[0].value);
+      if (window.jQuery?.active > 0) return;
+    }
+  }
+  const particle = (name) => {
+    const code = name.charCodeAt(name.length - 1) - 0xAC00;
+    return code < 0 || code > 11171 ? "이(가)" : code % 28 ? "이" : "가";
+  };
+  function show(el, value) { if (el.textContent !== value) el.textContent = value; }
   function confirmStore(alias) {
     const page = access();
     if (page === "login" || page === "signed") return page;
     if (page !== "report") return "pending";
     if (!offer) {
-      const box = document.createElement("section"), label = document.createElement("div");
+      const box = document.createElement("section"), title = document.createElement("div"), detail = document.createElement("div");
       const accept = document.createElement("button"), cancel = document.createElement("button");
-      box.style.cssText = "position:fixed;right:12px;top:12px;z-index:2147483647;padding:12px;background:white;color:black;border:2px solid #185c48";
+      const button = "all:initial;box-sizing:border-box;padding:9px 22px;margin-right:8px;border-radius:8px;cursor:pointer;font:600 15px sans-serif;";
+      box.style.cssText = "position:fixed;right:12px;top:12px;z-index:2147483647;width:360px;box-sizing:border-box;padding:16px 18px;background:white;color:#1a2433;border:2px solid #185c48;border-radius:12px;text-align:left";
+      title.style.cssText = "font:600 17px sans-serif;color:#1a2433;margin-bottom:8px";
+      detail.style.cssText = "font:14px/1.6 sans-serif;color:#5a6b85;margin-bottom:12px;white-space:pre-line";
+      accept.style.cssText = button + "background:#2b5bd7;color:white;border:1px solid #2b5bd7";
+      cancel.style.cssText = button + "background:white;color:#1a2433;border:1px solid #9aa7bb";
       accept.type = cancel.type = "button";
-      accept.textContent = "이 사업장·매장에 연결"; cancel.textContent = "취소";
-      box.append(label, accept, cancel); document.body.append(box);
-      const current = offer = {box,label,accept,shown:null,choice:null};
+      accept.textContent = "연결"; cancel.textContent = "취소";
+      box.append(title, detail, accept, cancel); document.body.append(box);
+      const current = offer = {box,title,detail,accept,shown:null,choice:null,picked:new Set()};
       accept.onclick = event => {
         const live = selected();
         if (event.isTrusted && same(current.shown?.key, live?.key)) current.choice = live.key;
       };
       cancel.onclick = event => { if (event.isTrusted) current.choice = "cancel"; };
     }
+    if (!offer.choice) preselect(offer.picked);
     const live = selected();
     if (offer.choice === "cancel" || same(offer.choice, live?.key)) {
       const result = offer.choice === "cancel" ? "cancel" : "bound:" + JSON.stringify(live.key);
       offer.box.remove(); offer = null; return result;
     }
     offer.choice = null; offer.shown = live;
-    offer.label.textContent = live ? "Taxass · " + alias + "와 연결할 사업장: " + live.businessLabel +
-      " (" + live.key.business + "), 매장: " + live.storeLabel + " (" + live.key.store + "). 다르면 포털에서 바꾸세요."
-      : "Taxass · 포털에서 연결할 사업장과 매장을 먼저 선택하세요.";
+    if (live) {
+      // 이름이 같은 매장이 여럿이면 관리번호로 가른다.
+      const twins = optionsOf(document.getElementById("aflt_nm")).filter(opt => text(opt) === normalize(live.storeLabel)).length > 1;
+      show(offer.title, "이 매장이 " + alias + particle(alias) + " 맞나요?");
+      show(offer.detail, "사업자번호 " + live.businessLabel + "\n매장 " + live.storeLabel + (twins ? " (" + live.key.store + ")" : ""));
+    } else {
+      show(offer.title, "사업장과 매장을 골라 주세요");
+      show(offer.detail, "이 화면의 ‘사업자 등록번호’를 고르면 ‘가맹점’ 목록이 나옵니다. 둘 다 고르면 연결할 수 있습니다.");
+    }
     offer.accept.disabled = !live;
+    offer.accept.style.opacity = live ? "1" : "0.4";
     return "pending";
   }
   function selectStore(binding) {
@@ -125,12 +157,67 @@
     return visible(empty) && /내역이없습니다/.test(text(empty));
   };
   let searchState = null;
+  const decode = (raw) => {
+    try { return JSON.parse(raw); } catch {}
+    try { return JSON.parse(decodeURIComponent(raw)); } catch { return null; }
+  };
+
+  // [ZERO-D02] TRAN_DIV 01 사업장 목록, 02 매장 목록, 03 건수·금액 요약, 06 엑셀에 쓰는 전체 거래.
+  // 04는 메모 저장이므로 보내지 않는다. 받은 값이 맞는지는 reply.rs가 확인한다.
+  const LOOKUPS = ["01", "02", "03", "06"];
+  const FIELDS = ["TRAN_OCC_DATE", "OTRAN_TIME", "BIZ_NO", "AFLT_MANAGEMENT_NO", "AFLT_NM", "TRAN_ID", "PAY_TYPE",
+    "OTRAN_BANK_NM", "OTRAN_BANK_CD", "TAX_REFUND", "TRAN_STATE", "TRAN_AMT", "AFLT_FEE", "DEPOSIT_SCH", "MEMO"];
+  const pick = (row, names) => Object.fromEntries(names.filter(name => row?.[name] !== undefined).map(name => [name, row[name]]));
+  async function lookup(division, body) {
+    if (!LOOKUPS.includes(division)) throw new Error("허용하지 않은 요청입니다.");
+    let response;
+    try {
+      response = await fetch("/UI_HP_002_03_01.jct", { method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8", "X-Requested-With": "XMLHttpRequest" },
+        body: "_JSON_=" + encodeURIComponent(encodeURIComponent(JSON.stringify({ ...body, TRAN_DIV: division }))) });
+    } catch { throw new Error("제로페이 서버에 연결하지 못했습니다."); }
+    if (!response.ok) throw new Error("제로페이 서버가 요청을 처리하지 못했습니다(HTTP " + response.status + ").");
+    const data = decode(await response.text());
+    if (data?.COMMON_HEAD?.CODE === "SESS_001") throw "login";
+    if (data?.COMMON_HEAD?.ERROR !== false) throw new Error(data?.COMMON_HEAD?.MESSAGE
+      ? "제로페이 서버 안내. " + data.COMMON_HEAD.MESSAGE : "제로페이 서버 응답을 읽지 못했습니다.");
+    return data;
+  }
+  async function collect(from, to, binding) {
+    const owner = { BIZ_NO: binding.business.slice(0, 10), SER_BIZ_NO: binding.business.slice(10) };
+    const list = value => Array.isArray(value) ? value : [];
+    const businesses = list((await lookup("01", {})).BIZNO_LIST).map(row => row.BIZ_NO + row.SER_BIZ_NO);
+    const stores = list((await lookup("02", owner)).AFLT_LIST).map(row => row.AFLT_MANAGEMENT_NO);
+    const body = { STR_DT: from.replaceAll("-", ""), END_DT: to.replaceAll("-", ""), ...owner,
+      AFLT_MANAGEMENT_NO: binding.store, TRAN_GUBU_CD: "", TRAN_ID: "", SEARCH_CD: "", ZPP_ORG: "" };
+    const count = async () => pick(await lookup("03", { ...body, PAGE_NO: 1, PAGE_SIZE: 20 }), ["TOTAL_CNT", "TOT_TRAN_AMT"]);
+    let summary = await count();
+    const rows = (await lookup("06", body)).LIST;
+    // 두 요청 사이에 새 결제가 들어왔을 수 있어 건수가 다르면 요약만 한 번 더 본다.
+    if (list(rows).length !== Number(summary.TOTAL_CNT)) summary = await count();
+    return JSON.stringify({ from, to, business: binding.business, store: binding.store, businesses, stores, summary,
+      rows: Array.isArray(rows) ? rows.map(row => pick(row, FIELDS)) : null });
+  }
+  let direct = null;
+  function request(from, to, binding) {
+    direct = null;
+    const page = access();
+    if (page === "login") return "login";
+    if (page !== "report") return "pending";
+    const current = direct = { value: "pending" };
+    collect(from, to, binding).then(
+      json => { current.value = "reply:" + json; },
+      error => { current.value = error === "login" ? "login" : "failed:" + (error?.message || "제로페이 서버 응답을 읽지 못했습니다."); });
+    return "requested";
+  }
+  const reply = () => direct?.value ?? "pending";
 
   function clearSearch() {
     searchState?.observer?.disconnect();
     searchState = null;
   }
-  function query(from, to, binding, trustedClick = false) {
+  // 직접 다운로드에서 사용자가 누른 조회만 지켜본다.
+  function query(from, to, binding) {
     clearSearch();
     const page = access();
     if (page === "login") return "login";
@@ -142,10 +229,6 @@
     if (![start, end, queryButton].every(visible) || !rows) return "controls";
     const store = selectStore(binding);
     if (store !== "selected") return store;
-    if (!trustedClick) {
-      setValue(start, from);
-      setValue(end, to);
-    }
     if (start.value !== from || end.value !== to) return "controls";
 
     const current = { rowsChanged: false, from, to, business: document.getElementById("biz_no").value,
@@ -161,10 +244,6 @@
     current.observer.observe(rows.parentElement, { childList: true, subtree: true, characterData: true });
 
     // 연속 빈 조회에서는 포털의 빈 결과 표시가 그대로일 수 있다.
-    const decode = (raw) => {
-      try { return JSON.parse(raw); } catch {}
-      try { return JSON.parse(decodeURIComponent(raw)); } catch { return null; }
-    };
     let submitting = true;
     const jq = window.jQuery;
     if (jq) jq(document).off(".zeroPayDesktopSearch").on("ajaxSend.zeroPayDesktopSearch", (_, xhr, settings) => {
@@ -186,8 +265,8 @@
         else if (reply.TOTAL_CNT === undefined || Number(reply.TOTAL_CNT) === 0) current.response = "empty";
       });
     });
-    if (trustedClick) queueMicrotask(() => { submitting = false; });
-    else try { queryButton.click(); } finally { submitting = false; }
+    // 실제 클릭에서는 microtask가 사이트의 클릭 처리기보다 먼저 돌아 조회 요청을 놓친다(2026-12-23 실제 확인).
+    setTimeout(() => { submitting = false; }, 0);
     return "requested";
   }
 
@@ -232,7 +311,7 @@
         window.alert("Taxass에서 확인한 사업장·매장과 요청 기간을 선택하세요."); return;
       }
       if (search) {
-        if (query(manual.from,manual.to,manual.binding,true) !== "requested") stop();
+        if (query(manual.from,manual.to,manual.binding) !== "requested") stop();
       } else {
         stop();
         if (result() === "ready") manual.requested = true;
@@ -240,5 +319,5 @@
       }
     }, true);
   }
-  Object.defineProperty(window, "__zeroPayDesktop", { value: { access, signIn, currentStore, confirmStore, selectStore, query, result, save, manualGuard } });
+  Object.defineProperty(window, "__zeroPayDesktop", { value: { access, signIn, currentStore, confirmStore, selectStore, request, reply, query, result, save, manualGuard } });
 })();

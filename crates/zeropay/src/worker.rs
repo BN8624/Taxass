@@ -18,6 +18,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::browser::{LOGIN_URL, Mode, Phase, Portal, REPORT_URL};
+use crate::reply::Reply;
 use crate::report;
 use crate::state::{Job, Login, Period, Shop, State, Status, Store, open_folder};
 use crate::{Action, Model, ShopView, Update};
@@ -196,8 +197,20 @@ impl App {
             running: self.running,
             busy: self.busy(),
             merging: self.merging,
+            binding: self.binding(),
         };
         emit(&Update::Model(Box::new(model)));
+    }
+
+    /// 첫 연결을 사용자가 확인할 때까지 기다리는 중인지. 이미 연결한 업체는 창이 스스로 고른다.
+    fn binding(&self) -> bool {
+        self.portal.as_ref().is_some_and(|portal| {
+            portal.phase == Phase::Binding
+                && match &portal.mode {
+                    Mode::Register { shop } => shop.portal_key.is_none(),
+                    _ => self.state.shops.iter().any(|s| s.id == portal.shop_id && s.portal_key.is_none()),
+                }
+        })
     }
 
     fn save(&mut self, state: State) -> Result<()> {
@@ -239,7 +252,7 @@ impl App {
                 Ok(())
             }
             Event::Downloaded(key, path, ok) if self.portal.as_ref().is_some_and(|portal| portal.key == key) => {
-                self.download(event_loop, key, path, ok)
+                self.download(event_loop, path, ok)
             }
             Event::Checked(key, path, result) if self.portal.as_ref().is_some_and(|portal| portal.key == key) => {
                 match result {
@@ -488,9 +501,9 @@ impl App {
             } else {
                 let reason = match portal.phase {
                     Phase::Access => "제로페이 화면을 열지 못했습니다.",
-                    Phase::Query => "거래일 조회 조건을 적용하지 못했습니다.",
-                    Phase::Results => "조회가 완료되었는지 확인하지 못했습니다.",
-                    Phase::Download => "엑셀 다운로드 완료를 확인하지 못했습니다.",
+                    Phase::Query => "결제내역을 요청하지 못했습니다.",
+                    Phase::Results => "제로페이 서버의 응답이 오지 않았습니다.",
+                    Phase::Download => "받은 결제내역을 확인하지 못했습니다.",
                     Phase::SigningIn | Phase::Binding | Phase::Manual => unreachable!(),
                 };
                 self.complete_segment(event_loop, Status::Review(reason.into()))
@@ -507,9 +520,9 @@ impl App {
                     serde_json::json!(s.period.to),
                     serde_json::json!(shop.portal_key)
                 );
-                portal.eval(&self.proxy, "query", &args)?;
+                portal.eval(&self.proxy, "request", &args)?;
             }
-            Phase::Results => portal.eval(&self.proxy, "result", "")?,
+            Phase::Results => portal.eval(&self.proxy, "reply", "")?,
             Phase::Binding | Phase::Manual => unreachable!(),
             Phase::Download => {}
         }
@@ -597,7 +610,10 @@ impl App {
         if matches!(portal.mode, Mode::Manual { .. } | Mode::Register { .. }) {
             match value {
                 "signed" => portal.view.load_url(REPORT_URL)?,
-                "report" => portal.enter(Phase::Binding, 180),
+                "report" => {
+                    portal.enter(Phase::Binding, 180);
+                    self.render();
+                }
                 "manual-download" if portal.phase == Phase::Manual => {
                     self.prepare_file()?;
                     let portal = self.portal.as_mut().unwrap();
@@ -624,6 +640,7 @@ impl App {
                     portal.window.set_visible(true);
                     portal.window.set_focus();
                     portal.enter(Phase::Binding, 180);
+                    self.render();
                 }
             }
             (Phase::Access | Phase::SigningIn, "signed") => {
@@ -645,25 +662,53 @@ impl App {
             (Phase::SigningIn, "manual") | (Phase::Query | Phase::Results, "login") => {
                 return self.needs_login(event_loop, "제로페이 창에서 직접 로그인해 주세요.");
             }
-            (Phase::Query, "controls" | "store") => {
-                let reason = if value == "store" {
-                    "등록한 포털 사업장·매장의 식별값이 이 화면과 다릅니다."
-                } else {
-                    "거래일 또는 조회 버튼을 확인하지 못했습니다."
-                };
-                return self.complete_segment(event_loop, Status::Review(reason.into()));
-            }
             (Phase::Query, "requested") => portal.enter(Phase::Results, 60),
-            (Phase::Results, "empty") => return self.complete_segment(event_loop, Status::Empty),
-            (Phase::Results, "ready") => {
-                self.prepare_file()?;
-                let portal = self.portal.as_mut().unwrap();
-                portal.enter(Phase::Download, 180);
-                portal.eval(&self.proxy, "save", "")?;
+            (Phase::Results, _) => {
+                if let Some(json) = value.strip_prefix("reply:") {
+                    return self.receive(event_loop, json);
+                }
+                if let Some(reason) = value.strip_prefix("failed:") {
+                    return self.complete_segment(event_loop, Status::Review(reason.into()));
+                }
             }
             _ => {}
         }
         Ok(())
+    }
+
+    /// 서버 응답을 검사해 원본으로 남긴다. 거래일·금액 칸은 파일로 받을 때와 같은 확인(`Event::Checked`)을 거친다.
+    fn receive(&mut self, event_loop: &EventLoopWindowTarget<Event>, json: &str) -> Result<()> {
+        let index = self.portal_index().context("활성 조회 구간이 없습니다.")?;
+        let job = self.state.job.as_ref().unwrap();
+        let segment = &job.segments[index];
+        let period = segment.period;
+        let bound = self.state.shops.iter().find(|s| s.id == segment.shop_id).and_then(|s| s.portal_key.as_ref());
+        let checked = Reply::parse(json).and_then(|reply| {
+            reply.check(period, bound.context("포털 사업장·매장 연결을 확인해 주세요.")?)?;
+            Ok(reply.is_empty())
+        });
+        match checked {
+            Err(error) => self.complete_segment(event_loop, Status::Review(format!("{error:#}"))),
+            Ok(true) => self.complete_segment(event_loop, Status::Empty),
+            Ok(false) => {
+                let dir = self.store.download_dir(job.id)?;
+                let path = dir.join(format!("{}-{}.json", index + 1, Uuid::new_v4().simple()));
+                std::fs::write(&path, json)?;
+                let portal = self.portal.as_mut().unwrap();
+                portal.enter(Phase::Download, 180);
+                self.verify(path, period);
+                Ok(())
+            }
+        }
+    }
+
+    fn verify(&self, path: PathBuf, period: Period) {
+        let Some(key) = self.portal.as_ref().map(|portal| portal.key) else { return };
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result = report::validate_period(&path, period);
+            let _ = proxy.send_event(Event::Checked(key, path, result));
+        });
     }
 
     fn prepare_file(&mut self) -> Result<()> {
@@ -676,13 +721,7 @@ impl App {
         Ok(())
     }
 
-    fn download(
-        &mut self,
-        event_loop: &EventLoopWindowTarget<Event>,
-        key: Uuid,
-        path: Option<PathBuf>,
-        ok: bool,
-    ) -> Result<()> {
+    fn download(&mut self, event_loop: &EventLoopWindowTarget<Event>, path: Option<PathBuf>, ok: bool) -> Result<()> {
         let Some(path) = path
             .filter(|p| self.downloading.as_ref() == Some(p))
             .or_else(|| self.downloading.as_ref().filter(|p| ok && p.is_file()).cloned())
@@ -698,11 +737,7 @@ impl App {
         }
         let index = self.portal_index().context("활성 조회 구간이 없습니다.")?;
         let period = self.state.job.as_ref().unwrap().segments[index].period;
-        let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
-            let result = report::validate_period(&path, period);
-            let _ = proxy.send_event(Event::Checked(key, path, result));
-        });
+        self.verify(path, period);
         Ok(())
     }
 

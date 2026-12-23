@@ -4,8 +4,8 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const code = fs.readFileSync(require("node:path").join(__dirname, "../src/portal.js"), "utf8");
 
-function setup({manual=false}={}) {
-  const fields = {}, listeners = {}, observers = [], handlers = {};
+function setup({manual=false,server}={}) {
+  const fields = {}, listeners = {}, observers = [], handlers = {}, micro = [];
   let panel, alerts=0;
   let done, fail;
   function el(props={}) {return Object.assign({value:"",shown:true,getClientRects(){return this.shown?[1]:[]},dispatchEvent(){},querySelectorAll(){return []},contains(other){return this===other}}, props);}
@@ -34,16 +34,19 @@ function setup({manual=false}={}) {
     let stop=false; const target=fields[id];
     const event={isTrusted:true,target:{closest(selector){return selector==="#"+id?target:null;}},
       preventDefault(){stop=true;},stopImmediatePropagation(){stop=true;}};
-    for(const cb of handlers.click){cb(event);if(stop)break;}
+    // 브라우저는 실제 클릭에서 처리기 하나가 끝날 때마다 microtask를 비운다.
+    for(const cb of handlers.click){cb(event);while(micro.length)micro.shift()();if(stop)break;}
     if(!stop)target.click();
     return !stop;
   }
   class Observer{constructor(cb){this.cb=cb;observers.push(this);}observe(){}disconnect(){}}
   const window={jQuery:jq,alert(){alerts++;}};window.top=window;
   vm.runInNewContext(code,{window,location:{origin:"https://www.zeropay.or.kr",pathname:"/UI_HP_002_03_01.act"},
-    MANUAL_MODE:manual,CAPTURE_KEY:null,queueMicrotask,MutationObserver:Observer,document,URLSearchParams,URL,Event:class {},getComputedStyle:()=>({visibility:"visible"})});
+    MANUAL_MODE:manual,CAPTURE_KEY:null,queueMicrotask:cb=>micro.push(cb),setTimeout,MutationObserver:Observer,document,URLSearchParams,fetch:server,URL,Event:class {},getComputedStyle:()=>({visibility:"visible"})});
   const portal=window.__zeroPayDesktop, bound={business:"A",store:"S"};
-  const ask=(binding=bound)=>portal.query("2026-01-01","2026-01-31",binding);
+  // 사용자가 기간을 넣고 조회를 누른 것과 같다.
+  const ask=(binding=bound)=>{fields.str_dt.value="2026-01-01";fields.end_dt.value="2026-01-31";
+    const state=portal.query("2026-01-01","2026-01-31",binding);if(state==="requested")fields.inq_btn.click();return state;};
   return {ask, portal, fields, bound, click, alerts:()=>alerts, panel:()=>panel,
     confirm:()=>portal.confirmStore("alias"), guard:()=>portal.manualGuard("2026-01-01","2026-01-31",bound), run(){assert.equal(ask(),"requested");},
     finish(success,reply={COMMON_HEAD:{ERROR:false},LIST:[],TOTAL_CNT:0}){if(success)done?.(reply);else fail?.();fire("ajaxStop");},
@@ -126,18 +129,89 @@ test("a confirmed portal pair survives a display alias but not a changed store",
 test("first portal binding requires a trusted decision on the displayed live pair",()=>{
   const p=setup();
   assert.equal(p.confirm(),"pending"); assert.equal(p.confirm(),"pending");
-  let [label,accept]=p.panel().children;
-  assert.match(label.textContent,/alias/); assert.match(label.textContent,/\(A\).*\(S\)/);
+  let [title,detail,accept]=p.panel().children;
+  assert.equal(title.textContent,"이 매장이 alias이(가) 맞나요?"); assert.equal(detail.textContent,"사업자번호 가상상사\n매장 가상매장");
   accept.onclick({isTrusted:false}); assert.equal(p.confirm(),"pending");
   p.fields.aflt_nm.options[0].value="T";p.fields.aflt_nm.value="T";
   accept.onclick({isTrusted:true}); assert.equal(p.confirm(),"pending");
-  assert.match(label.textContent,/\(T\)/);
   accept.onclick({isTrusted:true}); p.fields.aflt_nm.options[0].value="S";p.fields.aflt_nm.value="S";
   assert.equal(p.confirm(),"pending");
   accept.onclick({isTrusted:true}); assert.deepEqual(JSON.parse(p.confirm().slice(6)),p.bound);
   assert.equal(p.panel(),null);assert.equal(p.downloads(),0);
-  const c=setup();assert.equal(c.confirm(),"pending");c.panel().children[2].onclick({isTrusted:true});
+  const c=setup();assert.equal(c.confirm(),"pending");c.panel().children[3].onclick({isTrusted:true});
   assert.equal(c.confirm(),"cancel");assert.equal(c.downloads(),0);
+});
+test("the only business and store are chosen in advance but still wait for the button",()=>{
+  const p=setup(), all={value:"",innerText:"전체"}, shop=p.fields.aflt_nm.options[0];
+  p.fields.biz_no.options.unshift(all);p.fields.biz_no.value="";
+  p.fields.aflt_nm.options=[all];p.fields.aflt_nm.value="";
+  assert.equal(p.confirm(),"pending");assert.equal(p.fields.biz_no.value,"A");
+  assert.match(p.panel().children[0].textContent,/골라 주세요/);assert.equal(p.panel().children[2].disabled,true);
+  p.fields.aflt_nm.options=[all,shop];
+  assert.equal(p.confirm(),"pending");assert.equal(p.fields.aflt_nm.value,"S");
+  assert.equal(p.panel().children[2].disabled,false);
+  for(let i=0;i<3;i++)assert.equal(p.confirm(),"pending");
+  p.fields.aflt_nm.value="";assert.equal(p.confirm(),"pending");assert.equal(p.fields.aflt_nm.value,"");
+});
+test("several stores are never chosen in advance and equal names show their numbers",()=>{
+  const p=setup(), all={value:"",innerText:"전체"}, shop=p.fields.aflt_nm.options[0];
+  p.fields.aflt_nm.options=[all,shop,{value:"T",innerText:shop.innerText}];p.fields.aflt_nm.value="";
+  assert.equal(p.confirm(),"pending");assert.equal(p.fields.aflt_nm.value,"");
+  p.fields.aflt_nm.value="T";p.confirm();assert.match(p.panel().children[1].textContent,/\(T\)$/);
+});
+
+// [ZERO-D02]
+const BOUND={business:"00000000000000",store:"S"};
+function site(change={}) {
+  const sent=[], head={COMMON_HEAD:{ERROR:false,CODE:"",MESSAGE:""}};
+  const replies={"01":{...head,BIZNO_LIST:[{BIZ_NO:"0000000000",SER_BIZ_NO:"0000"}]},"02":{...head,AFLT_LIST:[{AFLT_MANAGEMENT_NO:"S"}]},
+    "03":{...head,TOTAL_CNT:"1",TOT_TRAN_AMT:"1000",LIST:[]},"06":{...head,LIST:[{TRAN_ID:"1",TRAN_AMT:"1000",MEMO:null,COMP_ADDR_DET:"가상 주소"}]},...change};
+  const server=async(url,init)=>{
+    const body=JSON.parse(decodeURIComponent(new URLSearchParams(init.body).get("_JSON_")));sent.push(body);
+    const answer=replies[body.TRAN_DIV], value=typeof answer==="function"?answer(sent):answer;
+    return {ok:value.status===undefined,status:value.status??200,text:async()=>typeof value==="string"?value:JSON.stringify(value)};
+  };
+  return {server,sent,head};
+}
+async function receive(change) {
+  const s=site(change), p=setup({server:s.server});
+  assert.equal(p.portal.reply(),"pending");
+  assert.equal(p.portal.request("2026-01-01","2026-03-31",BOUND),"requested");
+  await new Promise(r=>setTimeout(r,5));
+  return {...s,p,value:p.portal.reply()};
+}
+test("the direct request asks only for lists, totals and rows of the bound store",async()=>{
+  const {sent,value,p}=await receive();
+  assert.deepEqual(sent.map(b=>b.TRAN_DIV),["01","02","03","06"]);
+  for(const b of sent.slice(2)){
+    assert.equal(b.STR_DT,"20260101");assert.equal(b.END_DT,"20260331");
+    assert.equal(b.BIZ_NO,"0000000000");assert.equal(b.SER_BIZ_NO,"0000");assert.equal(b.AFLT_MANAGEMENT_NO,"S");
+  }
+  assert.deepEqual(JSON.parse(value.slice(6)),{from:"2026-01-01",to:"2026-03-31",...BOUND,businesses:["00000000000000"],stores:["S"],
+    summary:{TOTAL_CNT:"1",TOT_TRAN_AMT:"1000"},rows:[{TRAN_ID:"1",TRAN_AMT:"1000",MEMO:null}]});
+  assert.equal(p.downloads(),0);
+});
+test("a payment arriving between the two requests refreshes the totals once",async()=>{
+  const {sent,value}=await receive({"03":sent=>({COMMON_HEAD:{ERROR:false},TOTAL_CNT:sent.length>3?"1":"0",TOT_TRAN_AMT:sent.length>3?"1000":"0"})});
+  assert.deepEqual(sent.map(b=>b.TRAN_DIV),["01","02","03","06","03"]);
+  assert.equal(JSON.parse(value.slice(6)).summary.TOTAL_CNT,"1");
+});
+test("a failed or expired direct request never looks like a reply",async()=>{
+  const expired={COMMON_HEAD:{ERROR:true,CODE:"SESS_001",MESSAGE:"세션이 종료되었습니다."}};
+  for(const division of ["01","02","03","06"]) assert.equal((await receive({[division]:expired})).value,"login");
+  assert.match((await receive({"06":{COMMON_HEAD:{ERROR:true,MESSAGE:"가상 안내"}}})).value,/^failed:.*가상 안내/);
+  assert.match((await receive({"06":{LIST:[]}})).value,/^failed:/);
+  assert.match((await receive({"03":"<html></html>"})).value,/^failed:/);
+  assert.match((await receive({"03":{status:500}})).value,/^failed:.*500/);
+  assert.equal(JSON.parse((await receive({"06":{COMMON_HEAD:{ERROR:false},LIST:null}})).value.slice(6)).rows,null);
+});
+test("a late reply to the previous period is dropped",async()=>{
+  let release;const gate=new Promise(r=>release=r), s=site();
+  const p=setup({server:async(url,init)=>{if(init.body.includes("20260101"))await gate;return s.server(url,init);}});
+  p.portal.request("2026-01-01","2026-03-31",BOUND);await new Promise(r=>setTimeout(r,5));
+  p.portal.request("2026-04-01","2026-06-30",BOUND);await new Promise(r=>setTimeout(r,5));
+  release();await new Promise(r=>setTimeout(r,5));
+  assert.equal(JSON.parse(p.portal.reply().slice(6)).from,"2026-04-01");
 });
 test("manual export requires a fresh query for the confirmed portal pair and period",()=>{
   const p=setup({manual:true});
