@@ -29,7 +29,7 @@ use eframe::egui;
 use shell::{Screen, Tool};
 
 /// 화면에 보이는 버전: `0.1.0 (커밋)`
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("TAXASS_BUILD"), ")");
+pub const VERSION: &str = concat!(env!("TAXASS_VERSION"), " (", env!("TAXASS_BUILD"), ")");
 
 struct Taxass {
     screen: Screen,

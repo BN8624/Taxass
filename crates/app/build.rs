@@ -10,6 +10,11 @@ fn main() {
     });
     let short = sha.map(|s| s.chars().take(7).collect::<String>()).unwrap_or_else(|| "dev".into());
     println!("cargo:rustc-env=TAXASS_BUILD={short}");
+    // 화면에 보일 버전은 릴리스 태그에서 온다(ci.yml의 release). Cargo.toml의 버전은 올리지 않아 쓰지 않는다.
+    let tag = std::env::var("TAXASS_TAG").unwrap_or_default();
+    let version = tag.strip_prefix('v').unwrap_or(&tag);
+    println!("cargo:rustc-env=TAXASS_VERSION={}", if version.is_empty() { "개발용" } else { version });
+    println!("cargo:rerun-if-env-changed=TAXASS_TAG");
     // 업데이트가 앞뒤 버전을 가리는 커밋 시각. 모르면 0이고 그 빌드는 업데이트를 권하지 않는다.
     let time = std::process::Command::new("git")
         .args(["show", "-s", "--format=%ct", "HEAD"])

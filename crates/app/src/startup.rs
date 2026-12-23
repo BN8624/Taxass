@@ -51,7 +51,7 @@ fn relaunch_with_other_renderer() -> bool {
 fn write_report(text: &str) -> Option<PathBuf> {
     let body = format!(
         "Taxass {} 오류 보고\n시각: {}\n그래픽: {}\n다른 그래픽 방식으로 재시도한 실행: {}\n\n{text}\n",
-        env!("CARGO_PKG_VERSION"),
+        crate::VERSION,
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
         renderer_name(renderer()),
         if is_fallback() { "예" } else { "아니오" },
