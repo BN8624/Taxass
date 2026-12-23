@@ -48,6 +48,25 @@ pub enum Action {
     Manual {
         index: usize,
     },
+    /// 매장이 여럿일 때 사용자가 고른 매장
+    Choose {
+        key: state::PortalKey,
+    },
+    CancelChoice,
+}
+
+/// [ZERO-D03] 이 로그인의 매장이 여럿이라 사용자가 골라야 한다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    pub shop: String,
+    pub stores: Vec<StoreView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoreView {
+    #[serde(flatten)]
+    pub key: state::PortalKey,
+    pub name: String,
 }
 
 /// 화면에 보이는 업체(로그인 정보는 보내지 않고 저장 여부만).
@@ -76,8 +95,7 @@ pub struct Model {
     pub running: bool,
     pub busy: bool,
     pub merging: bool,
-    /// 제로페이 창에서 사용자가 사업장·매장을 연결하기를 기다린다.
-    pub binding: bool,
+    pub choice: Option<Choice>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -127,11 +145,17 @@ mod tests {
             running: true,
             busy: true,
             merging: false,
-            binding: true,
+            choice: Some(Choice {
+                shop: "가나 상점".into(),
+                stores: vec![StoreView {
+                    key: state::PortalKey { business: "00000000000000".into(), store: "S".into() },
+                    name: "가상 매장".into(),
+                }],
+            }),
         };
         let line = serde_json::to_string(&Update::Model(Box::new(model))).unwrap();
         let Update::Model(back) = serde_json::from_str(&line).unwrap() else { panic!("model") };
-        assert!(back.trouble && back.binding);
+        assert!(back.trouble && back.choice.unwrap().stores[0].key.store == "S");
         let job = back.job.unwrap();
         assert_eq!(job.segments.len(), 2);
         assert!(matches!(job.segments[1].status, state::Status::Queued));

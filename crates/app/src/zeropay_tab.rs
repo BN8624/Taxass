@@ -10,8 +10,8 @@ use std::sync::mpsc::{Receiver, channel};
 use chrono::{Datelike, FixedOffset, Utc};
 use eframe::egui::{self, Color32, RichText, Stroke};
 use uuid::Uuid;
-use zeropay::state::Status;
-use zeropay::{Action, Model, Update};
+use zeropay::state::{PortalKey, Status};
+use zeropay::{Action, Choice, Model, Update};
 
 use crate::style;
 use crate::widgets::section;
@@ -128,6 +128,8 @@ pub struct ZeropayTab {
     period: Option<(Ym, Ym)>,
     preset: Option<Preset>,
     register: Option<String>,
+    /// 여러 매장 가운데 고른 것
+    store: Option<PortalKey>,
     /// 작업을 시작하는 명령을 보내고 아직 화면 상태를 받지 못함
     awaiting: bool,
 }
@@ -241,14 +243,21 @@ impl ZeropayTab {
 
         let mut actions = Vec::new();
         message_ui(ui, &model);
+        let choice = model.choice.as_ref();
+        if choice.is_none() {
+            self.store = None;
+        }
         egui::ScrollArea::vertical().id_salt("zeropay_scroll").auto_shrink([false, false]).show(ui, |ui| {
+            if let Some(choice) = choice.filter(|_| model.active.is_none()) {
+                choice_ui(ui, choice, false, &mut self.store, &mut actions);
+            }
             ui.columns(2, |cols| {
                 section(&mut cols[0], "업체", |ui| self.shops_ui(ui, &model, &mut actions));
                 section(&mut cols[1], "조회 기간", |ui| self.period_ui(ui, &model, &mut actions));
             });
             if let Some(job) = &model.job {
                 ui.add_space(10.0);
-                section(ui, "다운로드 진행", |ui| job_ui(ui, &model, job, &mut actions));
+                section(ui, "다운로드 진행", |ui| job_ui(ui, &model, job, &mut self.store, &mut actions));
             }
         });
         if let Some(action) = self.register_ui(&ctx) {
@@ -438,7 +447,14 @@ impl ZeropayTab {
     }
 }
 
-fn job_ui(ui: &mut egui::Ui, model: &Model, job: &zeropay::state::Job, actions: &mut Vec<Action>) {
+fn job_ui(
+    ui: &mut egui::Ui,
+    model: &Model,
+    job: &zeropay::state::Job,
+    picked: &mut Option<PortalKey>,
+    actions: &mut Vec<Action>,
+) {
+    let choosing = model.choice.as_ref().filter(|_| model.active.is_some());
     let total = job.segments.len();
     let done = job.segments.iter().filter(|s| s.status.done()).count();
     let queued = job.segments.iter().any(|s| matches!(s.status, Status::Queued));
@@ -477,8 +493,8 @@ fn job_ui(ui: &mut egui::Ui, model: &Model, job: &zeropay::state::Job, actions: 
             "엑셀 저장 완료"
         } else if model.merging {
             "엑셀을 만드는 중"
-        } else if model.binding {
-            "연결을 기다리는 중"
+        } else if choosing.is_some() {
+            "매장 선택을 기다리는 중"
         } else if model.running {
             "다운로드 중"
         } else {
@@ -491,6 +507,10 @@ fn job_ui(ui: &mut egui::Ui, model: &Model, job: &zeropay::state::Job, actions: 
             .map_or_else(|| format!("{} ~ {}", job.period.from, job.period.to), |p| p.display().to_string());
         ui.add(egui::Label::new(RichText::new(location).small().color(style::MUTED)).wrap());
     });
+    if let Some(choice) = choosing {
+        ui.add_space(8.0);
+        choice_ui(ui, choice, true, picked, actions);
+    }
     ui.add_space(4.0);
     for (index, segment) in job.segments.iter().enumerate() {
         ui.separator();
@@ -498,7 +518,7 @@ fn job_ui(ui: &mut egui::Ui, model: &Model, job: &zeropay::state::Job, actions: 
             fixed(ui, 200.0, egui::Label::new(RichText::new(&segment.shop_name).strong()).truncate());
             fixed(ui, 210.0, egui::Label::new(format!("{} ~ {}", segment.period.from, segment.period.to)));
             let state = if model.active == Some(index) {
-                if model.binding { "연결 확인 필요" } else { "처리 중" }
+                if choosing.is_some() { "매장 선택 필요" } else { "처리 중" }
             } else {
                 match &segment.status {
                     Status::Queued => "대기",
@@ -556,17 +576,92 @@ fn month_picker(ui: &mut egui::Ui, id: &str, m: &mut Ym, years: &[i32]) -> bool 
     *m != before
 }
 
-const CONNECT: &str =
-    "제로페이 창에서 사업장과 매장이 맞는지 보고 [연결]을 눌러 주세요. 이 업체는 처음 한 번만 묻습니다.";
-
 fn message_ui(ui: &mut egui::Ui, model: &Model) {
-    if model.binding {
-        banner(ui, CONNECT, Color32::from_rgb(0xFD, 0xF3, 0xDC), Color32::from_rgb(0xEC, 0xD3, 0x9A), WAIT);
-        ui.add_space(8.0);
-    } else if !model.message.is_empty() {
+    if model.choice.is_none() && !model.message.is_empty() {
         notice(ui, &model.message, model.trouble);
         ui.add_space(8.0);
     }
+}
+
+fn business_text(business: &str) -> String {
+    match business.get(..10) {
+        Some(no) if no.is_ascii() => format!("{}-{}-{}", &no[..3], &no[3..5], &no[5..]),
+        _ => business.to_owned(),
+    }
+}
+
+/// [ZERO-D03] 매장이 여럿일 때 제로페이 창 대신 여기서 고른다. 미리 골라 두지 않는다.
+fn choice_ui(
+    ui: &mut egui::Ui,
+    choice: &Choice,
+    receiving: bool,
+    picked: &mut Option<PortalKey>,
+    actions: &mut Vec<Action>,
+) {
+    if !choice.stores.iter().any(|s| Some(&s.key) == picked.as_ref()) {
+        *picked = None;
+    }
+    let shown = egui::Frame::new()
+        .fill(Color32::from_rgb(0xFD, 0xF3, 0xDC))
+        .stroke(Stroke::new(1.0, Color32::from_rgb(0xEC, 0xD3, 0x9A)))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let title = format!("{}에서 받을 매장을 골라 주세요", choice.shop);
+            ui.add(egui::Label::new(RichText::new(title).strong().color(WAIT)).wrap());
+            ui.label(RichText::new("매장이 여러 곳입니다. 이 업체는 처음 한 번만 묻습니다.").small().color(WAIT));
+            ui.add_space(6.0);
+            egui::Frame::new().fill(Color32::WHITE).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for (i, store) in choice.stores.iter().enumerate() {
+                    if i > 0 {
+                        ui.separator();
+                    }
+                    // 이름과 사업자번호가 같은 매장이 또 있으면 관리번호로 가른다.
+                    let number = business_text(&store.key.business);
+                    let twin = choice
+                        .stores
+                        .iter()
+                        .filter(|s| s.name == store.name && business_text(&s.key.business) == number)
+                        .count()
+                        > 1;
+                    let name = if store.name.is_empty() || twin {
+                        format!("{} ({})", store.name, store.key.store).trim().to_owned()
+                    } else {
+                        store.name.clone()
+                    };
+                    ui.horizontal(|ui| {
+                        ui.radio_value(picked, Some(store.key.clone()), name);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(number).small().color(style::MUTED));
+                        });
+                    });
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let label = if receiving { "이 매장으로 받기" } else { "이 매장으로 연결" };
+                let ok = egui::Button::new(RichText::new(label).color(Color32::WHITE).strong()).fill(style::ACCENT);
+                if ui.add_enabled(picked.is_some(), ok).clicked()
+                    && let Some(key) = picked.clone()
+                {
+                    actions.push(Action::Choose { key });
+                }
+                if ui.button("취소").clicked() {
+                    actions.push(Action::CancelChoice);
+                }
+            });
+        });
+    // 기본 창 크기에서는 단추가 화면 아래로 잘리므로, 상자가 새로 나타날 때 한 번 보이게 내린다.
+    let frame = ui.ctx().cumulative_frame_nr();
+    let last = ui
+        .ctx()
+        .data_mut(|d| d.get_temp_mut_or_default::<Option<u64>>(egui::Id::unique("zeropay-choice")).replace(frame));
+    if last.is_none_or(|last| last + 1 < frame) {
+        shown.response.scroll_to_me(None);
+    }
+    ui.add_space(8.0);
 }
 
 /// 알림 줄(원본의 message 칸). 오류면 붉은 바탕.
@@ -576,10 +671,6 @@ fn notice(ui: &mut egui::Ui, text: &str, error: bool) {
     } else {
         (Color32::from_rgb(0xE3, 0xF0, 0xE9), Color32::from_rgb(0xCF, 0xDF, 0xD4), Color32::from_rgb(0x25, 0x4E, 0x3D))
     };
-    banner(ui, text, fill, line, color);
-}
-
-fn banner(ui: &mut egui::Ui, text: &str, fill: Color32, line: Color32, color: Color32) {
     egui::Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, line))
@@ -612,7 +703,7 @@ mod tests {
                 running: false,
                 busy: false,
                 merging: false,
-                binding: false,
+                choice: None,
             };
             let ctx = egui::Context::default();
             style::install(&ctx);
@@ -629,10 +720,18 @@ mod tests {
     }
 
     #[test]
-    fn waiting_for_the_first_connection_says_what_to_press() {
+    fn several_stores_are_chosen_here_and_nothing_is_chosen_in_advance() {
         let shop =
             zeropay::state::Shop { id: Uuid::nil(), name: "가상 상점".into(), secret: None, portal_key: None };
         let period = zeropay::state::Period::from_months("2026-01", "2026-03").unwrap();
+        let store = |id: &str, name: &str| zeropay::StoreView {
+            key: PortalKey { business: "00000000010000".into(), store: id.into() },
+            name: name.into(),
+        };
+        let choice = Choice {
+            shop: "가상 상점".into(),
+            stores: vec![store("S1", "가상 본점"), store("S2", "가상 지점"), store("S3", "가상 지점")],
+        };
         for binding in [true, false] {
             let job = zeropay::state::Job::new(period, "out".into(), std::slice::from_ref(&shop)).unwrap();
             let model = Model {
@@ -648,14 +747,16 @@ mod tests {
                 running: true,
                 busy: true,
                 merging: false,
-                binding,
+                choice: binding.then(|| choice.clone()),
             };
             let ctx = egui::Context::default();
             style::install(&ctx);
+            let (mut picked, mut actions) = (None, vec![]);
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 message_ui(ui, &model);
-                job_ui(ui, &model, model.job.as_ref().unwrap(), &mut vec![]);
+                job_ui(ui, &model, model.job.as_ref().unwrap(), &mut picked, &mut actions);
             });
+            assert!(picked.is_none() && actions.is_empty());
             out.textures_delta.clear();
             let shown: Vec<_> = out
                 .shapes
@@ -666,8 +767,11 @@ mod tests {
                 })
                 .collect();
             let has = |text: &str| shown.iter().any(|s| s.contains(text));
-            assert_eq!(has("[연결]을 눌러 주세요"), binding);
-            assert_eq!(has("연결을 기다리는 중 · 0 / 1 구간") && has("연결 확인 필요"), binding);
+            assert_eq!(has("가상 상점에서 받을 매장을 골라 주세요") && has("이 매장으로 받기"), binding);
+            assert_eq!(has("가상 본점") && has("가상 지점 (S2)") && has("가상 지점 (S3)"), binding);
+            assert!(!has("가상 본점 ("));
+            assert_eq!(has("000-00-00001"), binding);
+            assert_eq!(has("매장 선택을 기다리는 중 · 0 / 1 구간") && has("매장 선택 필요"), binding);
             assert_eq!(has("다운로드 중 · 0 / 1 구간") && has("처리 중"), !binding);
         }
     }

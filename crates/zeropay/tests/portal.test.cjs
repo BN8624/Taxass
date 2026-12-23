@@ -6,7 +6,7 @@ const code = fs.readFileSync(require("node:path").join(__dirname, "../src/portal
 
 function setup({manual=false,server}={}) {
   const fields = {}, listeners = {}, observers = [], handlers = {}, micro = [];
-  let panel, alerts=0;
+  let alerts=0;
   let done, fail;
   function el(props={}) {return Object.assign({value:"",shown:true,getClientRects(){return this.shown?[1]:[]},dispatchEvent(){},querySelectorAll(){return []},contains(other){return this===other}}, props);}
   function fire(name,...args) { for (const [key,cb] of Object.entries(listeners)) if(key.split(".")[0]===name) cb({},...args); }
@@ -28,8 +28,7 @@ function setup({manual=false,server}={}) {
     fire("ajaxSend",xhr,{url:endpoint,data:requestData});
   }});
   const document={readyState:"complete",getElementById:k=>fields[k],
-    addEventListener(type,cb){(handlers[type] ||= []).push(cb);},querySelectorAll(){return [];},
-    body:{append(el){panel=el;}},createElement(){return {style:{},append(...children){this.children=children;},remove(){panel=null;}};}};
+    addEventListener(type,cb){(handlers[type] ||= []).push(cb);},querySelectorAll(){return [];}};
   function click(id) {
     let stop=false; const target=fields[id];
     const event={isTrusted:true,target:{closest(selector){return selector==="#"+id?target:null;}},
@@ -47,8 +46,8 @@ function setup({manual=false,server}={}) {
   // 사용자가 기간을 넣고 조회를 누른 것과 같다.
   const ask=(binding=bound)=>{fields.str_dt.value="2026-01-01";fields.end_dt.value="2026-01-31";
     const state=portal.query("2026-01-01","2026-01-31",binding);if(state==="requested")fields.inq_btn.click();return state;};
-  return {ask, portal, fields, bound, click, alerts:()=>alerts, panel:()=>panel,
-    confirm:()=>portal.confirmStore("alias"), guard:()=>portal.manualGuard("2026-01-01","2026-01-31",bound), run(){assert.equal(ask(),"requested");},
+  return {ask, portal, fields, bound, click, alerts:()=>alerts, 
+    guard:()=>portal.manualGuard("2026-01-01","2026-01-31",bound), run(){assert.equal(ask(),"requested");},
     finish(success,reply={COMMON_HEAD:{ERROR:false},LIST:[],TOTAL_CNT:0}){if(success)done?.(reply);else fail?.();fire("ajaxStop");},
     switchStore(){fields.aflt_nm.value="different";},
     freshRows(){fields.divNoResultList.shown=false;fields.recResultList.querySelectorAll=()=>[{cells:[{},{}]}];
@@ -126,48 +125,28 @@ test("a confirmed portal pair survives a display alias but not a changed store",
   assert.equal(p.save(),"pending"); assert.equal(p.downloads(),1);
 });
 
-// 매장 목록을 물어본 뒤 고르는 창이 뜬 상태까지 간다.
-async function asked(options={}) {
-  const p=setup(options);
-  assert.equal(p.confirm(),"pending");assert.equal(p.panel(),undefined);
-  await new Promise(r=>setTimeout(r,5));return p;
+// [ZERO-D03]
+async function found(change) {
+  const p=setup({server:site(change).server});
+  assert.equal(p.portal.findStore(),"pending");await new Promise(r=>setTimeout(r,5));
+  const value=p.portal.findStore();assert.equal(p.downloads(),0);return value;
 }
 test("the only business and store connect without asking",async()=>{
-  const p=await asked({server:site().server});
-  assert.deepEqual(JSON.parse(p.confirm().slice(6)),{business:"00000000000000",store:"S"});
-  assert.equal(p.panel(),undefined);assert.equal(p.downloads(),0);
+  assert.deepEqual(JSON.parse((await found()).slice(6)),{business:"00000000000000",store:"S"});
 });
-test("several businesses or stores, none, or an unreadable list are asked instead of guessed",async()=>{
-  const ok={COMMON_HEAD:{ERROR:false}}, biz=n=>({BIZ_NO:"000000000"+n,SER_BIZ_NO:"0000"});
-  for(const change of [
-    {"01":{...ok,BIZNO_LIST:[biz(0),biz(1)]}}, {"01":{...ok,BIZNO_LIST:[]}}, {"01":{...ok}}, {"01":{status:500}},
-    {"02":{...ok,AFLT_LIST:[{AFLT_MANAGEMENT_NO:"S"},{AFLT_MANAGEMENT_NO:"T"}]}}, {"02":{...ok,AFLT_LIST:[]}}, {"02":"<html></html>"},
-  ]) { const p=await asked({server:site(change).server});assert.equal(p.confirm(),"choose");assert.ok(p.panel()); }
-  const expired=await asked({server:site({"01":{COMMON_HEAD:{ERROR:true,CODE:"SESS_001"}}}).server});
-  assert.equal(expired.confirm(),"login");assert.equal(expired.panel(),undefined);
+test("several businesses or stores are listed for the user, never chosen",async()=>{
+  const ok={COMMON_HEAD:{ERROR:false}}, biz=n=>({BIZ_NO:"000000000"+n,SER_BIZ_NO:"0000"}), shop=(id,name)=>({AFLT_MANAGEMENT_NO:id,AFLT_NM:name});
+  assert.deepEqual(JSON.parse((await found({"02":{...ok,AFLT_LIST:[shop("S"," 가상 본점 "),shop("T",null)]}})).slice(7)),
+    [{business:"00000000000000",store:"S",name:"가상 본점"},{business:"00000000000000",store:"T",name:""}]);
+  let asked=0;
+  const two=await found({"01":{...ok,BIZNO_LIST:[biz(0),biz(1)]},"02":()=>({...ok,AFLT_LIST:asked++?[shop("T","가상 지점")]:[]})});
+  assert.deepEqual(JSON.parse(two.slice(7)),[{business:"00000000010000",store:"T",name:"가상 지점"}]);
 });
-test("first portal binding requires a trusted decision on the displayed live pair",async()=>{
-  const p=await asked();
-  assert.equal(p.confirm(),"choose"); assert.equal(p.confirm(),"choose");
-  let [title,detail,accept]=p.panel().children;
-  assert.equal(title.textContent,"이 매장이 alias이(가) 맞나요?"); assert.equal(detail.textContent,"사업자번호 가상상사\n매장 가상매장");
-  accept.onclick({isTrusted:false}); assert.equal(p.confirm(),"choose");
-  p.fields.aflt_nm.options[0].value="T";p.fields.aflt_nm.value="T";
-  accept.onclick({isTrusted:true}); assert.equal(p.confirm(),"choose");
-  accept.onclick({isTrusted:true}); p.fields.aflt_nm.options[0].value="S";p.fields.aflt_nm.value="S";
-  assert.equal(p.confirm(),"choose");
-  accept.onclick({isTrusted:true}); assert.deepEqual(JSON.parse(p.confirm().slice(6)),p.bound);
-  assert.equal(p.panel(),null);assert.equal(p.downloads(),0);
-  const c=await asked();assert.equal(c.confirm(),"choose");c.panel().children[3].onclick({isTrusted:true});
-  assert.equal(c.confirm(),"cancel");assert.equal(c.downloads(),0);
-});
-test("several stores are never chosen in advance and equal names show their numbers",async()=>{
-  const p=await asked(), all={value:"",innerText:"전체"}, shop=p.fields.aflt_nm.options[0];
-  p.fields.biz_no.options.unshift(all);p.fields.biz_no.value="";
-  p.fields.aflt_nm.options=[all,shop,{value:"T",innerText:shop.innerText}];p.fields.aflt_nm.value="";
-  assert.equal(p.confirm(),"choose");assert.equal(p.fields.biz_no.value,"A");assert.equal(p.fields.aflt_nm.value,"");
-  assert.match(p.panel().children[0].textContent,/골라 주세요/);assert.equal(p.panel().children[2].disabled,true);
-  p.fields.aflt_nm.value="T";p.confirm();assert.match(p.panel().children[1].textContent,/\(T\)$/);assert.equal(p.panel().children[2].disabled,false);
+test("an empty or unreadable store list is reported instead of guessed",async()=>{
+  const ok={COMMON_HEAD:{ERROR:false}};
+  for(const change of [{"01":{...ok,BIZNO_LIST:[]}},{"01":{...ok}},{"02":{...ok,AFLT_LIST:null}},{"01":{status:500}},{"02":"<html></html>"}])
+    assert.match(await found(change),/^failed:./);
+  assert.equal(await found({"01":{COMMON_HEAD:{ERROR:true,CODE:"SESS_001"}}}),"login");
 });
 
 // [ZERO-D02]

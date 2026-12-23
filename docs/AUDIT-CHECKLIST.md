@@ -173,8 +173,8 @@
 | ID | 입력 | 현재 | 목표 | 위치 | 시험 |
 |---|---|---|---|---|---|
 | 제로-C1-01 | 받는 중 가맹점 선택 변경 | 결과 무효 | 같음 | 로그 | zp `actual rows render for a new query and changing stores` |
-| 제로-C1-02 | 신규·기존 등록의 첫 사용, 매장 불일치·별칭 | 사업장·매장이 하나씩뿐이면 묻지 않고 연결(`[ZERO-D03]`), 여럿이거나 목록을 못 읽으면 사용자가 처음 한 번 연결. 이후 별칭 허용, 식별값 불일치는 차단 | 같음 | 창·로그 | `old_registration_needs_confirmation_and_keeps_the_portal_pair_after_reload`, zp `the only business and store connect without asking`, zp `several businesses or stores, none, or an unreadable list`, zp `first portal binding requires`, zp `a confirmed portal pair`, zp `manual export requires` |
-| 제로-C1-03 | 사업장·매장이 여럿이라 첫 연결을 기다리는 동안 | 앱 화면에 노란 안내와 `연결을 기다리는 중`·`연결 확인 필요`. 제로페이 창에 업체·사업자번호·매장과 `연결`·`취소` 단추 | 미정(Taxass 화면 안에서 고르기, 시안 승인 대기) | 창 | `waiting_for_the_first_connection_says_what_to_press`, zp `several stores are never chosen in advance` |
+| 제로-C1-02 | 신규·기존 등록의 첫 사용, 매장 불일치·별칭 | 사업장·매장이 하나씩뿐이면 묻지 않고 연결(`[ZERO-D03]`), 여럿이면 사용자가 처음 한 번 고르고, 목록을 못 읽으면 `확인 필요`. 이후 별칭 허용, 식별값 불일치는 차단 | 같음 | 창·로그 | `old_registration_needs_confirmation_and_keeps_the_portal_pair_after_reload`, zp `the only business and store connect without asking`, zp `several businesses or stores are listed for the user`, zp `an empty or unreadable store list`, zp `a confirmed portal pair`, zp `manual export requires` |
+| 제로-C1-03 | 사업장·매장이 여럿인 첫 연결 | Taxass 화면에 매장 이름·사업자번호 목록이 뜨고 고르기 전에는 받기 단추가 꺼져 있음. 이름과 사업자번호가 같으면 관리번호도 보임. 취소하면 멈추고 `이어서 받기`로 다시 고름 | 같음 | 화면 | `several_stores_are_chosen_here_and_nothing_is_chosen_in_advance`. 시험 없음: 취소·이어서 받기(2026-12-23 가짜 매장을 끼워 확인) |
 | 제로-C2-01 | 새 조회 실패 | 대기 | 같음 | 로그 | zp `failed new query leaves previous empty result` |
 | 제로-C2-02 | 다른 기간 요청, 응답 전 다시 그림 | 대기 | 같음 | 로그 | zp `unrelated request with matching dates`, zp `a redraw before the response`, zp `redrawn rows do not enable download` |
 | 제로-C2-03 | 응답 `COMMON_HEAD.ERROR`가 true | 대기 | 같음 | 로그 | zp `an empty reply to this period`, zp `redrawn rows do not enable download` |
@@ -271,4 +271,4 @@
 
 ## 고칠 것 (현재 ≠ 목표)
 
-- 목표 미정: 부가세-C6-04, 원장-C5-03, 카드-C7-03, 제로-C1-03
+- 목표 미정: 부가세-C6-04, 원장-C5-03, 카드-C7-03

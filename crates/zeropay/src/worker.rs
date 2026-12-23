@@ -20,8 +20,8 @@ use zeroize::Zeroizing;
 use crate::browser::{LOGIN_URL, Mode, Phase, Portal, REPORT_URL};
 use crate::reply::Reply;
 use crate::report;
-use crate::state::{Job, Login, Period, Shop, State, Status, Store, open_folder};
-use crate::{Action, Model, ShopView, Update};
+use crate::state::{Job, Login, Period, PortalKey, Shop, State, Status, Store, open_folder};
+use crate::{Action, Choice, Model, ShopView, Update};
 
 pub enum Event {
     Dashboard(Action),
@@ -197,13 +197,18 @@ impl App {
             running: self.running,
             busy: self.busy(),
             merging: self.merging,
-            binding: self.binding(),
+            choice: self.choice(),
         };
         emit(&Update::Model(Box::new(model)));
     }
 
-    fn binding(&self) -> bool {
-        self.portal.as_ref().is_some_and(|portal| portal.choosing)
+    fn choice(&self) -> Option<Choice> {
+        let portal = self.portal.as_ref().filter(|portal| !portal.choices.is_empty())?;
+        let shop = match &portal.mode {
+            Mode::Register { shop } => shop,
+            _ => self.state.shops.iter().find(|s| s.id == portal.shop_id)?,
+        };
+        Some(Choice { shop: shop.name.clone(), stores: portal.choices.clone() })
     }
 
     fn save(&mut self, state: State) -> Result<()> {
@@ -348,6 +353,24 @@ impl App {
                 self.say("");
                 self.advance(event_loop)?;
             }
+            Action::Choose { key } => {
+                // 화면이 늦게 보낸 답은 버린다. 보여 준 목록에 있는 매장만 연결한다.
+                if self.portal.as_ref().is_some_and(|portal| portal.choices.iter().any(|store| store.key == key)) {
+                    return self.bind(key);
+                }
+            }
+            Action::CancelChoice => {
+                if self.choice().is_some() {
+                    let register = self.portal_index().is_none();
+                    self.running = false;
+                    self.close_portal();
+                    self.say(if register {
+                        "매장을 고르지 않아 업체를 저장하지 않았습니다."
+                    } else {
+                        "매장을 고르지 않아 멈췄습니다. 이어서 받으면 다시 고를 수 있습니다."
+                    });
+                }
+            }
             Action::Manual { index } => {
                 ensure!(!self.busy(), "진행 중인 작업이 있습니다.");
                 let job = self.state.job.as_ref().context("진행 중인 작업이 없습니다.")?;
@@ -455,8 +478,11 @@ impl App {
         if portal.phase == Phase::Binding {
             if let Some(key) = &shop.portal_key {
                 portal.eval(&self.proxy, "selectStore", &serde_json::to_string(key)?)?;
-            } else {
-                portal.eval(&self.proxy, "confirmStore", &serde_json::to_string(&shop.name)?)?;
+            } else if portal.choices.is_empty() {
+                if Instant::now() >= portal.deadline {
+                    return self.unbound(event_loop, "제로페이 매장 목록을 받지 못했습니다. 다시 받아 주세요.");
+                }
+                portal.eval(&self.proxy, "findStore", "")?;
             }
             return Ok(());
         }
@@ -527,17 +553,7 @@ impl App {
         portal.evaluating = false;
         if portal.phase == Phase::Binding {
             match value {
-                // 창을 숨긴 채 끝없이 기다리지 않도록, 연결이 늦어지면 창을 보인다.
-                "pending" if portal.choosing || Instant::now() < portal.deadline => return Ok(()),
-                "pending" | "choose" => {
-                    if !portal.choosing {
-                        portal.choosing = true;
-                        portal.window.set_visible(true);
-                        portal.window.set_focus();
-                        self.render();
-                    }
-                    return Ok(());
-                }
+                "pending" => return Ok(()),
                 "signed" => {
                     portal.view.load_url(REPORT_URL)?;
                     portal.enter(Phase::Access, 30);
@@ -551,6 +567,16 @@ impl App {
                     return Ok(());
                 }
                 _ => {}
+            }
+            if let Some(json) = value.strip_prefix("choose:") {
+                portal.choices = serde_json::from_str(json).context("제로페이 매장 목록을 읽지 못했습니다.")?;
+                portal.window.set_visible(false);
+                self.show();
+                self.render();
+                return Ok(());
+            }
+            if let Some(reason) = value.strip_prefix("failed:") {
+                return self.unbound(event_loop, reason);
             }
             let shop = match &portal.mode {
                 Mode::Register { shop } => shop,
@@ -571,44 +597,7 @@ impl App {
                     return result;
                 }
             };
-            let mut saved = shop.clone();
-            let first = saved.portal_key.is_none();
-            saved.portal_key = Some(key);
-            let register = matches!(portal.mode, Mode::Register { .. });
-            if register && let Some(login) = portal.captured.take() {
-                saved.secret = Some(login.protect()?);
-            }
-            match portal.mode {
-                Mode::Auto { .. } => {
-                    portal.window.set_visible(false);
-                    portal.enter(Phase::Query, 35);
-                }
-                Mode::Manual { .. } => portal.enter(Phase::Manual, 180),
-                Mode::Register { .. } => {}
-            }
-            if first || register {
-                let mut state = self.state.clone();
-                if let Some(shop) = state.shops.iter_mut().find(|s| s.id == saved.id) {
-                    *shop = saved.clone();
-                } else {
-                    state.shops.push(saved.clone());
-                }
-                if register && let Some(job) = &mut state.job {
-                    for segment in &mut job.segments {
-                        if segment.shop_id == saved.id && matches!(segment.status, Status::Login(_)) {
-                            segment.status = Status::Queued;
-                        }
-                    }
-                }
-                self.save(state)?;
-            }
-            if register {
-                self.close_portal();
-                self.say("업체 연결을 저장했습니다.");
-                self.show();
-            }
-            self.render();
-            return Ok(());
+            return self.bind(key);
         }
         if matches!(portal.mode, Mode::Manual { .. } | Mode::Register { .. }) {
             match value {
@@ -670,6 +659,69 @@ impl App {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    /// 매장 연결을 저장하고 받기나 등록을 잇는다.
+    fn bind(&mut self, key: PortalKey) -> Result<()> {
+        let portal = self.portal.as_mut().context("제로페이 창이 닫혔습니다.")?;
+        let shop = match &portal.mode {
+            Mode::Register { shop } => shop,
+            _ => self.state.shops.iter().find(|s| s.id == portal.shop_id).context("등록된 업체가 없습니다.")?,
+        };
+        let mut saved = shop.clone();
+        let first = saved.portal_key.is_none();
+        saved.portal_key = Some(key);
+        let register = matches!(portal.mode, Mode::Register { .. });
+        if register && let Some(login) = portal.captured.take() {
+            saved.secret = Some(login.protect()?);
+        }
+        match portal.mode {
+            Mode::Auto { .. } => {
+                portal.window.set_visible(false);
+                portal.enter(Phase::Query, 35);
+            }
+            Mode::Manual { .. } if first => {
+                portal.window.set_visible(true);
+                portal.enter(Phase::Binding, 30);
+            }
+            Mode::Manual { .. } => portal.enter(Phase::Manual, 180),
+            Mode::Register { .. } => {}
+        }
+        if first || register {
+            let mut state = self.state.clone();
+            if let Some(shop) = state.shops.iter_mut().find(|s| s.id == saved.id) {
+                *shop = saved.clone();
+            } else {
+                state.shops.push(saved.clone());
+            }
+            if register && let Some(job) = &mut state.job {
+                for segment in &mut job.segments {
+                    if segment.shop_id == saved.id && matches!(segment.status, Status::Login(_)) {
+                        segment.status = Status::Queued;
+                    }
+                }
+            }
+            self.save(state)?;
+        }
+        if register {
+            self.close_portal();
+            self.say("업체 연결을 저장했습니다.");
+            self.show();
+        }
+        self.render();
+        Ok(())
+    }
+
+    /// 매장 목록을 알 수 없어 연결하지 못했다.
+    fn unbound(&mut self, event_loop: &EventLoopWindowTarget<Event>, reason: &str) -> Result<()> {
+        if self.portal_index().is_some() {
+            return self.complete_segment(event_loop, Status::Review(reason.into()));
+        }
+        self.close_portal();
+        self.warn(reason);
+        self.show();
+        self.render();
         Ok(())
     }
 

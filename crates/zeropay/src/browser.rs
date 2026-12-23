@@ -20,6 +20,7 @@ use wry::{
 use zeroize::Zeroizing;
 
 use crate::{
+    StoreView,
     state::{Login, Shop},
     worker::Event,
 };
@@ -80,8 +81,8 @@ pub struct Portal {
     pub phase: Phase,
     pub deadline: Instant,
     pub evaluating: bool,
-    /// 사업장·매장이 여럿이라 사용자가 고르기를 기다린다.
-    pub choosing: bool,
+    /// 비어 있지 않으면 사용자가 이 가운데 고르기를 기다린다.
+    pub choices: Vec<StoreView>,
     pub captured: Option<Login>,
     target: Arc<Mutex<Option<PathBuf>>>,
 }
@@ -203,7 +204,7 @@ impl Portal {
             phase: Phase::Access,
             deadline: Instant::now() + Duration::from_secs(30),
             evaluating: false,
-            choosing: false,
+            choices: Vec::new(),
             captured: None,
             target,
         })
@@ -219,7 +220,7 @@ impl Portal {
 
     pub fn enter(&mut self, phase: Phase, seconds: u64) {
         self.phase = phase;
-        self.choosing = false;
+        self.choices.clear();
         self.deadline = Instant::now() + Duration::from_secs(seconds);
     }
 
