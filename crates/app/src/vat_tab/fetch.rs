@@ -219,6 +219,34 @@ mod tests {
     use std::path::Path;
     use vat::SettingsStore;
 
+    #[test]
+    fn a_new_company_takes_the_name_open_in_wehago_accounting() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = tab(dir.path());
+        let link = t.wehago().link.clone();
+        let ctx = egui::Context::default();
+        let name = |t: &VatTab| t.form.as_ref().unwrap().name.clone();
+        let screen = |company: &str, year: Option<i32>| serde_json::json!({"access":true, "tabs":1, "mains":1, "company":company, "year":year, "gisu":16});
+
+        link.show_for_test(screen("전에 열린 업체", None));
+        t.new_company();
+        t.fill_open_company(&ctx);
+        assert_eq!(name(&t), "", "다시 물은 답이 오기 전에는 넣지 않는다");
+        link.show_for_test(screen("인사 업체", Some(2024)));
+        t.fill_open_company(&ctx);
+        assert_eq!(name(&t), "");
+        link.show_for_test(screen("주식회사 가상", None));
+        t.fill_open_company(&ctx);
+        assert_eq!(name(&t), "주식회사 가상");
+
+        t.form.as_mut().unwrap().name = "고친 이름".into();
+        t.fill_open_company(&ctx);
+        assert_eq!(name(&t), "고친 이름");
+        t.form = Some(super::super::CompanyForm::default());
+        t.fill_open_company(&ctx);
+        assert_eq!(name(&t), "", "설정 수정 창에는 넣지 않는다");
+    }
+
     fn tab(dir: &Path) -> VatTab {
         let store = SettingsStore::new(dir.join("companies.json"));
         let settings = CompanySettings::basic("가상 A", "기본").unwrap();

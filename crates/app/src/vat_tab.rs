@@ -12,7 +12,7 @@ use vat::parse::QueryHeader;
 use vat::{CompanySettings, INDUSTRIES, ProcessingResult, SettingsStore, Transaction};
 
 use crate::ime::hangul_edit;
-use crate::payroll_link::Wehago;
+use crate::payroll_link::{Screen, Want, Wehago};
 use crate::style;
 use crate::widgets::{self, Notice};
 
@@ -43,6 +43,8 @@ struct CompanyForm {
     note: String,
     /// 저장하지 못한 까닭. 이 창이 화면을 덮으므로 창 안에 보인다.
     error: String,
+    /// 위하고 회계 메인화면의 상호를 기다리는 새 업체 창. 사용자가 업체명을 고치면 그만둔다.
+    await_name: bool,
     name: String,
     industry: &'static str,
     fixed: String,
@@ -60,6 +62,7 @@ impl Default for CompanyForm {
             reprocess: false,
             note: String::new(),
             error: String::new(),
+            await_name: false,
             name: String::new(),
             industry: "기본",
             fixed: String::new(),
@@ -843,7 +846,7 @@ impl VatTab {
                 ui.add_enabled_ui(can_choose, |ui| {
                     ui.horizontal(|ui| {
                         if ui.button("새 업체").clicked() {
-                            self.form = Some(CompanyForm::default());
+                            self.new_company();
                         }
                         let has = !self.company.is_empty();
                         if ui.add_enabled(has, egui::Button::new("설정 수정")).clicked() {
@@ -1133,7 +1136,26 @@ impl VatTab {
         });
     }
 
+    /// 전에 읽어 둔 상호는 그 사이 업체를 바꿨을 수 있어 버리고 다시 묻는다.
+    fn new_company(&mut self) {
+        self.wehago().link.look_again();
+        self.form = Some(CompanyForm { await_name: true, ..CompanyForm::default() });
+    }
+
+    fn fill_open_company(&mut self, ctx: &egui::Context) {
+        let Some((form, w)) = self.form.as_mut().filter(|f| f.await_name).zip(self.wehago.as_ref()) else { return };
+        match w.link.screen(Want::Ledger) {
+            // 연도가 있으면 인사 메인화면이다. 부가세는 회계 메인화면에서만 받는다.
+            Screen::Open(open) if open.year.is_none() => {
+                form.name = open.company;
+                form.await_name = false;
+            }
+            _ => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+        }
+    }
+
     fn form_ui(&mut self, ctx: &egui::Context) {
+        self.fill_open_company(ctx);
         let Some(form) = &mut self.form else { return };
         let mut close: Option<bool> = None;
         egui::Modal::new(egui::Id::unique("vat-company-form")).show(ctx, |ui| {
@@ -1149,7 +1171,9 @@ impl VatTab {
             ui.add_space(6.0);
             egui::Grid::new("vat-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label("업체명");
+                let before = form.name.clone();
                 hangul_edit(ui, egui::TextEdit::singleline(&mut form.name).desired_width(360.0));
+                form.await_name &= form.name == before;
                 ui.end_row();
                 ui.label("업종");
                 egui::ComboBox::from_id_salt("vat-industry").selected_text(form.industry).show_ui(ui, |ui| {
