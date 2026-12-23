@@ -58,6 +58,7 @@ cargo build --release -p taxass              # target/release/Taxass.exe (켜져
 ```
 
 - Rust 1.95 이상. CI clippy는 최신 stable이라 로컬보다 엄격할 수 있다.
+- 이 PC는 C 드라이브뿐이라 `target`이 커지면 자리가 모자란다(2026-12-23 `target\debug` 29.6GB). 개발 빌드의 디버그 정보를 뺐고(`Cargo.toml`), 처음부터 다시 빌드한 크기는 4.5GB다. 다시 커지면 사용자에게 묻고 `target\debug`만 지운다.
 - 배포 스크립트 시험: `python3 .github/scripts/test_publish_release.py`.
 - 부가세 셀 단위 비교: `cargo run -p vat --example run_cases -- crates/vat/tests/fixtures <출력>` 뒤 `cd tools/vat-parity && python check.py ../../crates/vat/tests/fixtures <출력>`.
 - CI(`.github/workflows/ci.yml`): `test`(Ubuntu: fmt·clippy·시험·확장 모의·부가세 비교), `windows`(앱·카드매출·제로페이 시험), `release`(태그·수동 실행에서만 exe 빌드, 태그 커밋과 빌드 커밋이 다르면 중단).

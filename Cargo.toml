@@ -9,6 +9,10 @@ license = "MIT"
 publish = false
 rust-version = "1.95"
 
+# 개발·시험 빌드의 디버그 정보가 target을 30GB까지 키워 뺐다(2026-12-23 사용자). 디버거가 필요하면 CARGO_PROFILE_DEV_DEBUG=2로 켠다.
+[profile.dev]
+debug = 0
+
 [profile.release]
 opt-level = 3
 lto = "thin"
