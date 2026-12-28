@@ -137,11 +137,21 @@ fn canonical(raw: &str) -> Result<String> {
 }
 
 fn date(cell: &Data, year: i32) -> Result<NaiveDate> {
+    parse_date(cell, year, None)
+}
+
+fn parse_date(cell: &Data, year: i32, trade_month: Option<u32>) -> Result<NaiveDate> {
     if let Some(d) = cell.as_date() {
         return Ok(d);
     }
     let text = cell_text(cell).trim().replace(['.', '/'], "-");
-    let text = if text.matches('-').count() == 1 { format!("{year}-{text}") } else { text };
+    let text = if text.matches('-').count() == 1 {
+        let month = text.split_once('-').unwrap().0.parse::<u32>()?;
+        let year = year + i32::from(trade_month.is_some_and(|m| month < m));
+        format!("{year}-{text}")
+    } else {
+        text
+    };
     NaiveDate::parse_from_str(&text, "%Y-%m-%d")
         .or_else(|_| NaiveDate::parse_from_str(&text, "%Y%m%d"))
         .with_context(|| format!("날짜를 확인하세요 ({text})."))
@@ -222,7 +232,7 @@ fn finish(
                 if day.year() != end.year() || day.month() != end.month() {
                     return Ok(());
                 }
-                let due = date(due, end.year())?;
+                let due = parse_date(due, day.year(), Some(day.month()))?;
                 let name = card(name)?;
                 ensure!(!cell_text(amount).trim().is_empty(), "지급금액이 없습니다.");
                 let amount = won(amount)?;

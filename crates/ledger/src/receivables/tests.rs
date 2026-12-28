@@ -143,6 +143,26 @@ fn reads_original_sheet_in_ledger_order_and_reconciles_net_by_trade_date() -> an
     assert_eq!(cards[1].scheduled, Some(Daily::from([(day(30), 30)])));
     assert!(review(&account, &partners, &[detail.clone(), detail.clone()], day(1)).is_err());
     assert!(review(&account, &partners, &[], day(1).pred_opt().unwrap()).is_err());
+    let dec = NaiveDate::from_ymd_opt(2025, 12, 30).unwrap();
+    save(
+        "account.xlsx",
+        &[
+            &["일자", "적요", "거래처", "차변", "대변"],
+            &["", "전기이월", "", "10", ""],
+            &["12-30", "", "국민카드", "30", ""],
+        ],
+    )?;
+    save(
+        "details.xlsx",
+        &[
+            &["거래일자", "카드사", "승인번호", "지급금액(A-B-C)", "지급예정일"],
+            &["2025-12-30", "KB카드", "a", "10", "01-02"],
+            &["2025-12-30", "KB카드", "b", "20", "2026/01/02"],
+            &["2025-12-30", "KB카드", "c", "50", "12.31"],
+        ],
+    )?;
+    let cards = review(&account, &partners, std::slice::from_ref(&detail), dec)?;
+    assert_eq!(cards[1].scheduled, Some(Daily::from([(dec, 30)])));
     for path in [account, partners, detail] {
         std::fs::remove_file(path)?;
     }
