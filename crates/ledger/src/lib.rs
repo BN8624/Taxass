@@ -8,6 +8,7 @@ mod fixture;
 pub mod import;
 pub mod model;
 pub mod output;
+pub mod receivables;
 pub mod review;
 
 use anyhow::{Result, bail, ensure};

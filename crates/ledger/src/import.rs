@@ -233,7 +233,7 @@ fn date(cell: &Data, year: i32) -> Option<NaiveDate> {
 
 const EXCEL_INTEGER: i64 = 9_007_199_254_740_991;
 
-fn won(cell: &Data) -> Result<i64> {
+pub(crate) fn won(cell: &Data) -> Result<i64> {
     let value = match cell {
         Data::Empty => Some(0),
         Data::Int(n) => Some(*n),
@@ -254,7 +254,7 @@ fn won(cell: &Data) -> Result<i64> {
         .with_context(|| format!("정수 원화 금액을 읽을 수 없습니다 ({cell})."))
 }
 
-fn count_money(total: &mut u64, values: &[i64]) -> Result<()> {
+pub(crate) fn count_money(total: &mut u64, values: &[i64]) -> Result<()> {
     for value in values {
         *total += value.unsigned_abs();
         ensure!(*total <= EXCEL_INTEGER as u64, "원장 금액이 엑셀에서 정확히 표시할 수 있는 범위를 초과했습니다.");
