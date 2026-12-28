@@ -303,7 +303,7 @@ fn staff() -> Ledger {
                 _ => 31_410 + 12_350 * n as i64 + 1_130 * m as i64,
             };
             let tax = [income, income / 100 * 10];
-            e.months[m] = Some(EmployeeMonth { gross: 1, vehicle: 0, meal: 0, tax });
+            e.months[m] = Some(EmployeeMonth { gross: 1, vehicle: 0, meal: 0, tax, annual: 0 });
             for t in 0..2 {
                 sums[t + if left { 2 } else { 0 }] += tax[t];
             }
@@ -489,7 +489,8 @@ fn a_big_company_with_unrelated_receivables_is_neither_slow_nor_mismatched() {
             let mut e = Employee { code: n.to_string(), name: format!("가상{n:03}"), ..l.employees[0].clone() };
             for m in 1..=6usize {
                 let income = 20_000 + (n * n * 370 + n * 1_130 + m as i64 * 770) / 10 * 10;
-                e.months[m] = Some(EmployeeMonth { gross: 1, vehicle: 0, meal: 0, tax: [income, income / 100 * 10] });
+                e.months[m] =
+                    Some(EmployeeMonth { gross: 1, vehicle: 0, meal: 0, tax: [income, income / 100 * 10], annual: 0 });
             }
             e
         })

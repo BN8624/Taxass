@@ -121,6 +121,7 @@ impl Data {
         ledger.employer = name.into();
         ledger.semiannual = semiannual;
         ledger.deferred = semiannual && deferred;
+        ledger.monthly_deferred = !semiannual && deferred;
         ledger.daily_follows = ledger.deferred;
         Self {
             ledger,
@@ -421,6 +422,7 @@ impl Data {
         let mut fresh = Ledger::empty();
         fresh.year = l.year;
         fresh.deferred = l.deferred;
+        fresh.monthly_deferred = l.monthly_deferred;
         fresh.employees = l.employees.clone();
         if let Some(s) = inputs[4] {
             fresh.read_exits(s)?;
@@ -973,7 +975,7 @@ impl Book {
             out.payouts.extend(old.payouts.iter().filter(|p| is_locked(p)).cloned());
             out.payouts.sort_by_key(|p| (p.year, p.month));
             if mask[0][SETTLEMENT_MONTH] {
-                out.settlement = old.settlement.or(out.settlement);
+                out.settlement = old.settlement.clone().or(out.settlement);
             }
         }
         if self.original.is_some() {
@@ -1003,7 +1005,7 @@ impl Book {
         let mut original = self.original()?;
         // 결과표의 `연말` 칸은 전년도 연말정산현황의 총급여다. [PAY-D21]
         for l in [&mut current, &mut original] {
-            l.set_extra("D1", l.settlement.map(|s| s.pay));
+            l.set_extra("D1", l.settlement.as_ref().map(|s| s.pay));
         }
         if !display_name.trim().is_empty() {
             current.employer = display_name.trim().to_string();
@@ -1470,6 +1472,16 @@ impl Store {
                 && Self::read(c, &b.office.code, l.year + 1)?.is_some_and(|n| n.locked[1] && n.ledger().deferred)))
     }
 
+    /// 그 해 급여대장에서 사원마다 뗀 소득세(연말정산분 제외). 12개월이 다 있지 않으면 None [PAY-D29]
+    pub fn withheld(&self, code: &str, year: i32) -> Result<Option<Vec<(String, i64)>>> {
+        let Some(b) = Self::read(&self.0, code, year)? else { return Ok(None) };
+        if b.status()[0][1..].contains(&Status::Missing) {
+            return Ok(None);
+        }
+        let sum = |e: &crate::Employee| e.months[1..].iter().flatten().map(|m| m.tax[0]).sum();
+        Ok(Some(b.ledger().employees.iter().map(|e| (e.code.clone(), sum(e))).collect()))
+    }
+
     pub fn saved(&self, code: &str, year: i32) -> Result<Option<Saved>> {
         let Some(b) = Self::read(&self.0, code, year)? else { return Ok(None) };
         let changed: Option<String> = self
@@ -1478,7 +1490,7 @@ impl Store {
             .map_err(db_error)?;
         Ok(Some(Saved {
             semiannual: b.ledger().semiannual,
-            deferred: b.ledger().deferred,
+            deferred: b.ledger().pays_next_month(),
             guarded: Self::guarded(&self.0, &b)?,
             changed: changed.unwrap_or_default(),
         }))

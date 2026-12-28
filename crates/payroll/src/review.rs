@@ -14,6 +14,9 @@ pub struct EmployeeMonth {
     pub meal: i64,
     /// 소득세·지방소득세
     pub tax: [i64; 2],
+    /// 연말정산소득세. 예전 장부에는 없어 0이다.
+    #[serde(default)]
+    pub annual: i64,
 }
 
 impl EmployeeMonth {

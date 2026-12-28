@@ -17,19 +17,20 @@ impl From<&Saved> for Basis {
 impl Basis {
     pub fn label(self) -> &'static str {
         match (self.semiannual, self.deferred) {
-            (false, _) => "월별 신고",
+            (false, false) => "월별 신고 · 당월지급",
+            (false, true) => "월별 신고 · 익월지급",
             (true, false) => "반기 신고 · 당월지급",
             (true, true) => "반기 신고 · 익월지급",
         }
     }
 
-    /// 단추에 쓸 이름(조사 `(으)로`까지). 둘 다 반기면 지급 방식만 말한다.
+    /// 단추에 쓸 이름(조사 `(으)로`까지). 신고 주기가 같으면 지급 방식만 말한다.
     fn with(self, other: Basis) -> &'static str {
-        match (self.semiannual, self.deferred, other.semiannual) {
-            (false, ..) => "월별 신고로",
-            (true, false, true) => "당월지급으로",
-            (true, true, true) => "익월지급으로",
-            (true, ..) => "반기 신고로",
+        match (self.semiannual == other.semiannual, self.semiannual, self.deferred) {
+            (true, _, false) => "당월지급으로",
+            (true, _, true) => "익월지급으로",
+            (false, false, _) => "월별 신고로",
+            (false, true, _) => "반기 신고로",
         }
     }
 }
@@ -115,7 +116,7 @@ fn saved_day(utc: &str) -> String {
 impl Ask {
     pub fn receive(b: &Book, period: Period, plan: Plan) -> Self {
         let l = b.ledger();
-        let basis = Basis { semiannual: l.semiannual, deferred: l.deferred };
+        let basis = Basis { semiannual: l.semiannual, deferred: l.pays_next_month() };
         let draft = if b.draft().is_some() { " 정정" } else { "" };
         Self {
             title: format!("[{}] {} · {}년 {}{draft}", b.office().code, b.office().name, l.year, period.label()),

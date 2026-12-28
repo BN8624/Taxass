@@ -353,7 +353,7 @@ impl PayrollTab {
         self.year = year;
         self.semiannual = b.ledger().semiannual;
         self.fix = None;
-        self.deferred = b.ledger().deferred;
+        self.deferred = b.ledger().pays_next_month();
         self.employer = self.employers.get(&self.company);
         self.period = b.draft().unwrap_or(Period::All);
         self.book = Some(b);
@@ -608,6 +608,7 @@ impl PayrollTab {
         ui.ctx().request_repaint_after(Duration::from_millis(if busy { 300 } else { 1000 }));
         let drop: Vec<_> = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if let Some(b) = &self.book {
+            self.return_check.load_prior(self.db.as_ref(), b);
             self.return_check.show(ui.ctx(), b, &self.employer, self.period, &drop, &wehago);
         } else {
             self.return_check.close(&wehago.link);
@@ -837,8 +838,10 @@ impl PayrollTab {
                     (true, true) => "반기 · 익월지급",
                     (true, false) => "반기 · 익월지급 · 일용직은 지급월대로 마감함",
                 }
+            } else if l.monthly_deferred {
+                "월별 · 익월지급 · 귀속월 기준"
             } else {
-                "월별 · 귀속월 기준"
+                "월별 · 당월지급 · 귀속월 기준"
             };
             ui.horizontal_wrapped(|ui| {
                 ui.strong(name);
@@ -890,7 +893,7 @@ impl PayrollTab {
             }
             ui.selectable_value(&mut self.semiannual, true, "반기");
             ui.selectable_value(&mut self.semiannual, false, "월별");
-            ui.add_enabled(self.semiannual, egui::Checkbox::new(&mut self.deferred, "익월지급"));
+            ui.checkbox(&mut self.deferred, "익월지급");
             if ui.button("장부 열기").clicked() {
                 let r = self.open_typed();
                 self.notify(r);
@@ -902,11 +905,7 @@ impl PayrollTab {
     /// 받을 범위 한 줄: 장부가 열려 있으면 기간, 없으면 새 장부에 쓸 신고 주기.
     fn scope_label(&self) -> String {
         let Some(b) = &self.book else {
-            return match (self.semiannual, self.deferred) {
-                (false, _) => "월별 신고".into(),
-                (true, false) => "반기 신고 · 당월지급".into(),
-                (true, true) => "반기 신고 · 익월지급".into(),
-            };
+            return self.basis().label().into();
         };
         match b.fetch_months(self.period) {
             Ok(m) if m.is_empty() => format!("{} · 급여대장 제외", self.period.label()),

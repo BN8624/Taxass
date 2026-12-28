@@ -1,6 +1,7 @@
 //! 원천징수이행상황신고서와 장부의 대조. 정기·기한후신고는 당초 신고값, 수정신고는 정정값과 비교한다. 신고서 값은 비교에만 쓰고 장부에 넣지 않는다. [PAY-D20]
 //! 인원은 참고로만 보인다(사용자 2026-12-24 "인원은 신고서랑 같을 필요없어").
 use crate::filing::{Book, Period, SETTLEMENT_MONTH, Status};
+use crate::ledger::same_code;
 use crate::{Ledger, PayoutKind, TYPES, num};
 
 /// 신고서 한 줄. 읽지 못한 칸은 Err다.
@@ -98,7 +99,40 @@ fn daily(l: &Ledger, months: impl Iterator<Item = usize>) -> Amounts {
     out.map(Some)
 }
 
-pub fn compare(book: &Book, filed: &Filed) -> Result<Comparison, String> {
+/// 연말정산을 다시 한 사람의 2월 급여대장 연말정산소득세. 다시 정산한 현황은 첫 정산분을 기납부세액으로 옮겨 차감소득세에서 빼므로
+/// 신고서 A04보다 그만큼 적다. 기납부세액이 전년도 급여대장의 소득세와 첫 정산분의 합과 똑같을 때만 확인된 것이다. [PAY-D29]
+#[derive(Default)]
+struct Resettled {
+    /// 확인된 사람 수, 첫 정산 소득세, 현황의 차감소득세
+    sure: [i64; 3],
+    /// 전년도 급여대장이 없어 확인하지 못한 사람 수
+    unknown: i64,
+}
+
+fn resettled(l: &Ledger, s: &crate::Settlement, prior: Option<&[(String, i64)]>) -> Resettled {
+    let mut out = Resettled::default();
+    for (code, [prepaid, tax]) in &s.each {
+        let Some(e) = l.employees.iter().find(|e| same_code(&e.code, code)) else { continue };
+        let first = e.months[SETTLEMENT_MONTH].map_or(0, |m| m.annual);
+        if first == 0 {
+            continue;
+        }
+        let withheld = prior.map(|p| p.iter().find(|(c, _)| same_code(c, code)).map_or(0, |x| x.1));
+        match withheld {
+            Some(w) if w + first == *prepaid => {
+                for (sum, v) in out.sure.iter_mut().zip([1, first, *tax]) {
+                    *sum += v;
+                }
+            }
+            None if first != *tax => out.unknown += 1,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `prior`는 전년도 장부의 사원별 소득세(`Store::withheld`)
+pub fn compare(book: &Book, filed: &Filed, prior: Option<&[(String, i64)]>) -> Result<Comparison, String> {
     let p = filed.period(book)?;
     let l = &if filed.amended { book.ledger().clone() } else { book.original()? };
     let basis = match (book.locked(p), filed.amended) {
@@ -119,16 +153,32 @@ pub fn compare(book: &Book, filed: &Filed) -> Result<Comparison, String> {
     let settled = if !due && filed.blank("A04") {
         [Some(0); 3]
     } else if let Some(s) = &l.settlement {
-        let withheld = l.extra("E1").zip(l.extra("E2")).map(|(a, b)| a + b);
-        if let Some(w) = withheld.filter(|w| *w != s.tax) {
+        let again = resettled(l, s, prior);
+        let [people, first, later] = again.sure;
+        let withheld = l.extra("E1").zip(l.extra("E2")).map(|(a, b)| a + b - first);
+        let once = s.tax - later;
+        if people > 0 {
+            notes.push(format!(
+                "연말정산을 다시 한 {people}명이 2월 급여에서 먼저 낸 소득세 {}원을 더해 비교했습니다. 전년도 연말정산현황에는 추가로 낼 세금만 남습니다.",
+                num(first)
+            ));
+        }
+        if again.unknown > 0 {
+            notes.push(format!(
+                "2월 급여대장과 현황의 연말정산 소득세가 다른 사람이 {}명 있습니다. 연말정산을 다시 했는지는 {}년 급여대장 12개월이 장부에 있어야 확인됩니다.",
+                again.unknown,
+                l.year - 1
+            ));
+        }
+        if let Some(w) = withheld.filter(|w| *w != once) {
             notes.push(format!(
                 "연말정산 소득세가 급여대장은 {}원, 전년도 연말정산현황은 {}원으로 다릅니다.",
                 num(w),
-                num(s.tax)
+                num(once)
             ));
         }
         // 신고서 A04 총지급액은 총급여 + 제출비과세다. [PAY-D21]
-        [Some(s.people), Some(s.pay + s.untaxed), Some(s.tax)]
+        [Some(s.people), Some(s.pay + s.untaxed), Some(s.tax + first)]
     } else if filed.blank("A04") && [l.extra("E1"), l.extra("E2")].iter().all(|v| v.unwrap_or(0) == 0) {
         [Some(0); 3]
     } else {

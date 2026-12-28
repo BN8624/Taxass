@@ -114,7 +114,7 @@ async function browser(manual = false, start = scoped) {
     window.answers = (byKind) => {
       menu = goMain = async () => {};
       makePanel = () => ({ log() {}, status() {} });
-      for (const step of STEPS) if (step[2] in byKind) step[1] = async () => byKind[step[2]];
+      for (const step of STEPS) if (step[2] in byKind) step[1] = async (ctx) => { const a = byKind[step[2]]; return typeof a === "function" ? a(ctx) : a; };
     };
     window.scenario = () => {
       const fetched = [], entered = [];
@@ -2196,6 +2196,26 @@ test("급여 신고서: 매월신고는 귀속 연도로 고르고, 본표 총�
   assert.equal(wrong.done.type, "failed");
   assert.match(wrong.done.message, /총합계가 목록과 다릅니다/);
   assert.equal(wrong.returns, undefined);
+});
+
+test("급여 신고서: 같은 귀속월을 두 달에 걸쳐 지급한 매월신고는 반기로 보지 않는다", async () => {
+  const february = listed("202502", "202502");
+  const { returns } = await payReturns({ "2025/0": [february, { ...february, ym_payto: "202503" }] });
+  assert.deepEqual(returns.map((r) => [r.earned, r.paid, r.half]), [["202502", "202502", false], ["202502", "202503", false]]);
+  const half = { ...listed("202501", "202501"), ym_payto: "202506" };
+  assert.deepEqual((await payReturns({ "2025/0": [half] })).returns.map((r) => r.half), [true]);
+});
+
+test("월별 익월지급은 전년도 12월 급여 없이 중도퇴사자만 다음 해 1월까지 묻는다", async () => {
+  for (const nextMonth of [true, false]) {
+    const b = await browser(true);
+    let seen;
+    b.env.window.answers({ exits: (ctx) => { seen = ctx; return { state: "got", text: "받음" }; } });
+    await b.send({ type: "probe", id: 1 });
+    await b.send({ ...scoped, nextMonth, kinds: ["exits"], months: [] });
+    await settled(b);
+    assert.deepEqual([seen.deferred, seen.months.length], [nextMonth, 0]);
+  }
 });
 
 async function vatReturns(filed, change = {}) {

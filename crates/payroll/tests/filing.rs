@@ -782,6 +782,33 @@ fn with_deferred_pay_the_settlement_month_is_one_month_after_the_exit() {
     assert_eq!((l.exits[0].code.as_str(), l.exits[0].month), ("02", Some(6)));
 }
 
+// [PAY-D27]
+#[test]
+fn monthly_filing_with_next_month_pay_moves_only_the_leavers() {
+    let mut db = Store::open(Path::new(":memory:")).unwrap();
+    let mut files: Vec<Sheet> = (1..=12).map(|m| salary_month(m, 6, 30)).collect();
+    files.push(settlement_status(&[("99", "가상전년", "2024-01"), ("02", "가상을", "2024-07")]));
+    let mut b = db.load(company("A"), 2024, false, true).unwrap();
+    assert!(!b.ledger().deferred && b.ledger().pays_next_month());
+    assert_eq!(b.fetch_months(All).unwrap(), (1..=12).collect::<Vec<_>>(), "전년도 12월은 필요 없다");
+    import(&mut db, &mut b, All, &files, &[], &[1, 2, 3, 5, 6]);
+    assert_eq!(b.ledger().exits.len(), 1);
+    assert_eq!(b.ledger().exits[0].month, Some(6));
+    let mut b = db.load(company("A"), 2024, false, false).unwrap();
+    assert!(b.ledger().monthly_deferred, "저장된 방식 그대로 연다");
+    assert!(db.saved("A", 2024).unwrap().unwrap().deferred);
+    for m in 1..=12 {
+        close(&mut db, &mut b, Period::Month(m));
+    }
+
+    let mut same = db.load(company("B"), 2024, false, false).unwrap();
+    import(&mut db, &mut same, All, &files, &[], &[1, 2, 3, 5, 6]);
+    for m in 1..=12 {
+        assert_eq!(same.ledger().v[m][3..=4], b.ledger().v[m][3..=4], "{m}월 급여는 귀속월 그대로");
+    }
+    assert!(same.ledger().exits.iter().any(|e| e.code == "02" && e.month != Some(6)));
+}
+
 #[test]
 fn with_deferred_pay_a_december_leaver_settled_next_january_is_a_december_exit() {
     let (mut db, mut b) = setup(true);

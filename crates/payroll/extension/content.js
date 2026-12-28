@@ -1591,7 +1591,7 @@
     stopped = false;
     stopReason = DISCONNECTED;
     mainHref = location.href;
-    const ctx = { year: m[1], company: safe(m[2]), status: ui.status, log: ui.log, progress: ui.progress, months, empty: [], deferred: !!ui.prior?.(), priorDaily: !!ui.priorDaily?.(), settlement: !!ui.settlement?.() };
+    const ctx = { year: m[1], company: safe(m[2]), status: ui.status, log: ui.log, progress: ui.progress, months, empty: [], deferred: !!(ui.prior?.() || ui.nextMonth?.()), priorDaily: !!ui.priorDaily?.(), settlement: !!ui.settlement?.() };
     ctx.folder = `Taxass 급여자료/${ctx.company} ${ctx.year}`;
     ui.log(`${m[2].trim()} ${ctx.year}년 자료를 받습니다. 끝날 때까지 이 탭을 누르지 마세요.`);
     ui.log(`(크롬 창 ${document.hasFocus() ? "앞" : "뒤"} · 화면 ${document.visibilityState === "visible" ? "보임" : "가려짐"})`);
@@ -2178,9 +2178,11 @@
           if (![from, to, payFrom, payTo].every((m) => /^\d{6}$/.test(m)) || !/^[0-3]$/.test(report) || !(count > 0)) {
             throw new ApiError("신고서 목록의 모양이 예전과 다릅니다.");
           }
-          const half = payFrom !== payTo;
+          // 매월신고도 지급월이 두 달에 걸칠 수 있다(2월 귀속 연말정산을 2~3월에 지급). 반기는 귀속이 여러 달이거나 지급이 석 달 이상이다. [PAY-D28]
+          const nth = (ym) => Number(ym.slice(0, 4)) * 12 + Number(ym.slice(4));
+          const half = from !== to || nth(payTo) - nth(payFrom) > 1;
           if (Number((half ? payTo : from).slice(0, 4)) !== scope.calendar) continue;
-          const key = [from, payTo, report, count].join();
+          const key = [from, payFrom, payTo, report, count].join();
           if (!found.has(key)) found.set(key, { r, keys, from, to, payFrom, payTo, report, count, half });
         }
         if (rows.length) break;
@@ -2301,7 +2303,7 @@
   }
 
   // 받는 동안 진행을 이 탭의 창과 Taxass(배경 스크립트를 거쳐)에 함께 알린다.
-  function start({ prior, priorDaily, settlement, kinds, nonce }, job = run, heading = undefined) {
+  function start({ prior, priorDaily, settlement, nextMonth, kinds, nonce }, job = run, heading = undefined) {
     const old = document.getElementById("taxass-payroll");
     if (old) old.remove();
     const panel = makePanel(heading);
@@ -2320,6 +2322,7 @@
       prior: () => prior,
       priorDaily: () => priorDaily,
       settlement: () => settlement,
+      nextMonth: () => nextMonth,
       kinds: () => kinds,
     };
     job(ui).then(

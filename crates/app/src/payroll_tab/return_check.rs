@@ -41,6 +41,8 @@ pub(super) struct Dialog {
     /// `고른 달 마감`을 누름. 확인과 마감은 급여 탭이 한다.
     asked: bool,
     notice: Option<(bool, String)>,
+    /// 전년도 장부의 사원별 소득세. 창을 열거나 다시 가져올 때 한 번 읽는다. [PAY-D29]
+    prior: Option<Option<Vec<(String, i64)>>>,
 }
 
 impl Default for Dialog {
@@ -56,6 +58,7 @@ impl Default for Dialog {
             picked: vec![],
             asked: false,
             notice: None,
+            prior: None,
         }
     }
 }
@@ -77,7 +80,25 @@ fn filed(r: &Withholding) -> Filed {
 /// 장부 연도의 신고서를 지급월·차수 순서로 둔다. 업체는 조회할 때 확인했으므로 장부의 이름을 쓴다.
 fn saved(mut list: Vec<PayReturn>, office: &str) -> Vec<Saved> {
     list.sort_by_key(|r| (r.paid, r.earned, r.report % 2, r.count, r.report));
-    let one = |r: PayReturn| {
+    // 같은 귀속월의 정기·기한후 신고를 지급월마다 나눠 낼 수 있다(연말정산 뒤 인정상여). 장부는 귀속월 하나라 더해서 본다. [PAY-D28]
+    let mut merged: Vec<(PayReturn, usize)> = vec![];
+    for r in list {
+        let first = |x: &PayReturn| !x.semiannual && matches!(x.report, 0 | 2);
+        let same = |x: &PayReturn| first(x) && first(&r) && x.earned == r.earned && x.paid != r.paid;
+        let Some((x, n)) = merged.iter_mut().find(|(x, _)| same(x)) else {
+            merged.push((r, 1));
+            continue;
+        };
+        for (code, values) in r.rows {
+            match x.rows.iter_mut().find(|(c, _)| *c == code) {
+                Some((_, sum)) => sum.iter_mut().zip(values).for_each(|(a, b)| *a += b),
+                None => x.rows.push((code, values)),
+            }
+        }
+        x.paid = r.paid;
+        *n += 1;
+    }
+    let one = |(r, n): (PayReturn, usize)| {
         let period = match (r.semiannual, r.paid.1) {
             (true, ..=6) => Period::First,
             (true, _) => Period::Second,
@@ -97,7 +118,7 @@ fn saved(mut list: Vec<PayReturn>, office: &str) -> Vec<Saved> {
         };
         Saved {
             period,
-            label: format!("{} {kind}", period.label()),
+            label: format!("{} {kind}{}", period.label(), if n > 1 { format!(" · {n}건 합계") } else { String::new() }),
             form: Withholding {
                 name: office.into(),
                 representative: None,
@@ -109,8 +130,10 @@ fn saved(mut list: Vec<PayReturn>, office: &str) -> Vec<Saved> {
             },
         }
     };
-    list.into_iter().map(one).collect()
+    merged.into_iter().map(one).collect()
 }
+
+type Withheld<'a> = Option<&'a [(String, i64)]>;
 
 /// 한 신고기간의 대조 결과. 마감은 당초 신고값을 잠그는 일이라 수정신고서는 보지 않는다. [PAY-D26]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -125,12 +148,12 @@ enum Mark {
     Missing,
 }
 
-fn mark(list: &[Saved], p: Period, b: &Book, employer: &str) -> Mark {
+fn mark(list: &[Saved], p: Period, b: &Book, employer: &str, prior: Withheld) -> Mark {
     let of: Vec<_> = list.iter().filter(|s| s.period == p).collect();
     if of.is_empty() {
         return Mark::Missing;
     }
-    let first: Vec<_> = of.iter().filter(|s| !s.form.amended).map(|s| check(&s.form, b, employer, p)).collect();
+    let first: Vec<_> = of.iter().filter(|s| !s.form.amended).map(|s| check(&s.form, b, employer, p, prior)).collect();
     if first.is_empty() {
         return Mark::OnlyAmended;
     }
@@ -156,12 +179,12 @@ fn shown(list: &[Saved], period: Period, semiannual: bool) -> Vec<usize> {
 }
 
 /// 신고서가 이 장부의 것일 때만 대조한다. `period`가 전체가 아니면 그 기간의 신고서여야 한다.
-fn check(r: &Withholding, b: &Book, employer: &str, period: Period) -> Result<Comparison, String> {
+fn check(r: &Withholding, b: &Book, employer: &str, period: Period, prior: Withheld) -> Result<Comparison, String> {
     let office = &b.office().name;
     if !r.belongs_to(office) && (employer.trim().is_empty() || !r.belongs_to(employer)) {
         return Err(format!("신고서의 업체는 ‘{}’, 장부는 ‘{office}’입니다. 대조하지 않았습니다.", r.name));
     }
-    let c = compare(b, &filed(r))?;
+    let c = compare(b, &filed(r), prior)?;
     if period != Period::All && period != c.period {
         return Err(format!(
             "이 신고서는 {} 것이고 지금 고른 기간은 {}입니다. 대조하지 않았습니다.",
@@ -217,7 +240,11 @@ impl Dialog {
         if self.marks.as_ref().is_some_and(|m| m.version == version && m.employer == employer) {
             return;
         }
-        let each: Vec<_> = book.periods().into_iter().map(|p| (p, mark(list, p, book, employer))).collect();
+        let each: Vec<_> = book
+            .periods()
+            .into_iter()
+            .map(|p| (p, mark(list, p, book, employer, self.prior.as_ref().and_then(|p| p.as_deref()))))
+            .collect();
         self.picked.retain(|p| !book.locked(*p) && each.iter().any(|(q, m)| q == p && matches!(m, Mark::Same(_))));
         self.marks = Some(Marks { version, employer: employer.into(), each });
     }
@@ -248,6 +275,21 @@ impl Dialog {
             Some(Err(e)) => self.state = State::Failed(e),
             None => {}
         }
+    }
+
+    /// `show` 전에 부른다. 창을 열 때 한 번만 읽는다. [PAY-D29]
+    pub(super) fn load_prior(&mut self, db: Option<&Store>, book: &Book) {
+        if !self.open || self.prior.is_some() {
+            return;
+        }
+        self.prior = Some(match db.map(|db| db.withheld(&book.office().code, book.ledger().year - 1)) {
+            Some(Ok(found)) => found,
+            Some(Err(e)) => {
+                self.notice = Some((false, format!("전년도 장부를 읽지 못했습니다. {e}")));
+                None
+            }
+            None => None,
+        });
     }
 
     pub(super) fn show(
@@ -310,6 +352,8 @@ impl Dialog {
     }
 
     fn contents(&mut self, ui: &mut egui::Ui, book: &Book, employer: &str, period: Period) {
+        let prior = self.prior.clone().flatten();
+        let prior = prior.as_deref();
         let mut pick = Some("신고서 PDF 선택");
         match &self.state {
             State::Fetching => {
@@ -441,7 +485,7 @@ impl Dialog {
                             }
                         });
                         ui.add_space(4.0);
-                        verdict(ui, &list[now].form, "위하고에서 가져옴", book, employer, period);
+                        verdict(ui, &list[now].form, "위하고에서 가져옴", book, employer, period, prior);
                     }
                 }
             }
@@ -465,7 +509,7 @@ impl Dialog {
             State::Read(r) => {
                 pick = Some("다른 PDF 선택");
                 let kind = if r.amended { "수정신고" } else { "정기신고(기한후 포함)" };
-                verdict(ui, r, kind, book, employer, period);
+                verdict(ui, r, kind, book, employer, period, prior);
             }
         }
         ui.add_space(6.0);
@@ -490,9 +534,17 @@ impl Dialog {
     }
 }
 
-fn verdict(ui: &mut egui::Ui, r: &Withholding, kind: &str, book: &Book, employer: &str, period: Period) {
+fn verdict(
+    ui: &mut egui::Ui,
+    r: &Withholding,
+    kind: &str,
+    book: &Book,
+    employer: &str,
+    period: Period,
+    prior: Withheld,
+) {
     let l = book.ledger();
-    match check(r, book, employer, period) {
+    match check(r, book, employer, period, prior) {
         Err(e) => {
             widgets::strip(ui, Some(false), &e, None);
         }
@@ -504,9 +556,7 @@ fn verdict(ui: &mut egui::Ui, r: &Withholding, kind: &str, book: &Book, employer
                 c.period.label(),
                 if l.semiannual { "반기 신고" } else { "매월 신고" }
             );
-            if l.semiannual {
-                head.push_str(if l.deferred { " · 익월지급" } else { " · 당월지급" });
-            }
+            head.push_str(if l.pays_next_month() { " · 익월지급" } else { " · 당월지급" });
             head.push_str(&format!(" · {kind} · {}과 비교", c.basis));
             ui.label(RichText::new(head).color(style::MUTED));
             show(ui, &c);

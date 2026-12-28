@@ -895,7 +895,7 @@ fn last_years_settlement_comes_with_the_leavers_and_never_blocks_them() {
         t
     };
     let t = run(vec![last], &[("exits", "none"), ("settlement", "got")]);
-    let s = t.selected().unwrap().ledger().settlement.unwrap();
+    let s = t.selected().unwrap().ledger().settlement.clone().unwrap();
     assert_eq!((s.people, s.tax), (5, -50_000));
     assert!(!t.received_text().unwrap().contains("연말정산현황"));
     // 옛 도우미는 답하지 않는다.
@@ -1507,6 +1507,47 @@ fn months_that_match_their_return_close_together() {
     let seen = texts_at(&mut t, 2400.);
     assert_eq!(seen.iter().filter(|s| *s == "마감 해제").count(), 3, "{seen:?}");
     assert_eq!(seen.iter().filter(|s| *s == "확정마감").count(), 9);
+}
+
+// [PAY-D28]
+#[test]
+fn split_returns_of_one_month_are_added_before_comparing() {
+    let mut t = monthly_book();
+    let whole = monthly_return(&t, 2, 0, 0);
+    let mut later = whole.clone();
+    later.paid = (2024, 3);
+    let mut first = whole.clone();
+    for (a, b) in first.rows.iter_mut().zip(&mut later.rows) {
+        b.1 = [1, 1, 1];
+        a.1.iter_mut().for_each(|n| *n -= 1);
+    }
+    t.return_check = return_check::Dialog::found(vec![later, first.clone()]);
+    texts(&mut t);
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s == "2월 정기 · 2건 합계"), "{seen:?}");
+    assert!(seen.iter().any(|s| s == "같음") && !seen.iter().any(|s| s.contains("상반기 정기")), "{seen:?}");
+
+    t.return_check = return_check::Dialog::found(vec![first]);
+    texts(&mut t);
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s == "2월 정기") && !seen.iter().any(|s| s == "같음"), "{seen:?}");
+}
+
+// [PAY-D27]
+#[test]
+fn monthly_filing_can_choose_next_month_pay() {
+    let mut t = tab();
+    (t.semiannual, t.deferred) = (false, true);
+    t.open_book(employee("009"), 2024).unwrap();
+    assert!(t.selected().unwrap().ledger().monthly_deferred && t.deferred);
+    assert!(texts(&mut t).iter().any(|s| s == "월별 · 익월지급 · 귀속월 기준"));
+    t.book = None;
+    t.deferred = false;
+    t.code = "009".into();
+    t.company = employee("009").name;
+    t.year = 2024;
+    t.open_typed().unwrap();
+    assert_eq!(shown(&t).3, ["저장된 익월지급으로 열기", "취소"]);
 }
 
 #[test]

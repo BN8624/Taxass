@@ -360,6 +360,8 @@ pub struct Prior {
     pub daily: bool,
     /// 전년도 연말정산현황 [PAY-D21]
     pub settlement: bool,
+    /// 월별 신고의 익월지급: 중도퇴사자만 다음 해 1월 정산분까지 받는다 [PAY-D27]
+    pub next_month: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -830,7 +832,7 @@ impl Link {
         self.request(
             Request::Run,
             json!({"type":"runScoped", "company":company, "year":year, "tabId":tab_id,
-                "prior":prior.pay, "priorDaily":prior.daily, "settlement":prior.settlement, "kinds":kinds, "months":months}),
+                "prior":prior.pay, "priorDaily":prior.daily, "settlement":prior.settlement, "nextMonth":prior.next_month, "kinds":kinds, "months":months}),
         )
     }
 
@@ -1557,7 +1559,7 @@ mod tests {
             assert!(link.run_scoped(Prior::default(), vec!["monthly"], "가상상사".into(), 2024, 7, months).is_err());
         }
         link.run_scoped(
-            Prior { pay: true, daily: true, settlement: true },
+            Prior { pay: true, daily: true, settlement: true, next_month: false },
             vec!["monthly", "exits"],
             "가상상사".into(),
             2024,
@@ -1574,6 +1576,7 @@ mod tests {
         assert_eq!(sent["prior"], true);
         assert_eq!(sent["priorDaily"], true);
         assert_eq!(sent["settlement"], true);
+        assert_eq!(sent["nextMonth"], false);
         assert_eq!(sent["kinds"], json!(["monthly", "exits"]));
         w.write_all(format!("{{\"id\":{},\"type\":\"started\"}}\n", sent["id"]).as_bytes()).await.unwrap();
         for msg in [

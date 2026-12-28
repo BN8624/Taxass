@@ -187,7 +187,7 @@ fn halves_of(items: &[(usize, u8, Moved)]) -> Halves {
 }
 
 /// 전년도 연말정산현황(계속근무자)의 합계. 이 해 2월 신고분 연말정산(신고서 A04)이다. [PAY-D21]
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 pub struct Settlement {
     pub people: i64,
     /// 총급여(종전 근무지 포함)
@@ -197,6 +197,9 @@ pub struct Settlement {
     /// 차감소득세·차감지방소득세
     pub tax: i64,
     pub local: i64,
+    /// 사원코드와 주현소득세(기납부)·차감소득세. 예전 장부에는 없다. [PAY-D29]
+    #[serde(default)]
+    pub each: Vec<(String, [i64; 2])>,
 }
 
 impl Settlement {
@@ -204,6 +207,7 @@ impl Settlement {
         let (no, code) = (s.need(1, "No")?, s.need(1, "사원코드")?);
         let (pay, tax, local) = (s.need(1, "총급여")?, s.need(1, "차감소득세")?, s.need(2, "차감지방소득세")?);
         let untaxed = [(0, s.need(1, "제출비과세(현)")?), (2, s.need(3, "제출비과세(종전+납세)")?)];
+        let prepaid = s.header(1, "주현소득세");
         let of = |row: u32, people: i64| -> Result<Self, String> {
             let mut sum = 0;
             for (line, col) in untaxed {
@@ -216,6 +220,7 @@ impl Settlement {
                 untaxed: sum,
                 tax: s.money(row, tax, false)?,
                 local: s.money(row + 1, local, false)?,
+                each: vec![],
             })
         };
         let (mut out, mut total) = (Self::default(), None);
@@ -230,9 +235,12 @@ impl Settlement {
                 out.untaxed += one.untaxed;
                 out.tax += one.tax;
                 out.local += one.local;
+                if prepaid > 0 {
+                    out.each.push((s.at(row, code).to_string(), [s.money(row, prepaid, false)?, one.tax]));
+                }
             }
         }
-        if total != Some(Self { people: 0, ..out }) {
+        if total != Some(Self { people: 0, each: vec![], ..out.clone() }) {
             return Err("연말정산현황의 사원별 금액과 총계가 다릅니다. 원천을 확인하세요.".into());
         }
         Ok(out)
@@ -240,7 +248,7 @@ impl Settlement {
 }
 
 /// 같은 사원코드인지(앞의 0은 보지 않는다)
-fn same_code(a: &str, b: &str) -> bool {
+pub(crate) fn same_code(a: &str, b: &str) -> bool {
     !a.is_empty() && !b.is_empty() && a.trim_start_matches('0') == b.trim_start_matches('0')
 }
 
@@ -272,6 +280,9 @@ pub struct Ledger {
     /// 급여를 다음 달에 지급(귀속월 ≠ 지급월)하면 true. 반기 신고에서만 쓴다. 급여 열은 귀속월 기준으로 두고
     /// 맨 위에 전년도 12월(귀속) 한 줄(`v[0]`)을 더하며, 반기 계는 1~5월·6~11월이 된다.
     pub deferred: bool,
+    /// 월별 신고의 익월지급. 달마다 귀속월로 신고하므로 묶음은 그대로고 중도퇴사자의 정산년월만 한 달 앞으로 읽는다. [PAY-D27]
+    #[serde(default)]
+    pub monthly_deferred: bool,
     /// 일용직을 급여 귀속월과 같은 달로 묶어 신고한다. 익월지급이면 늘 true다. false인 익월지급 장부는 기준을 통일하기
     /// 전에 지급월대로 마감한 것뿐이다(`Book::unify_daily`). [PAY-D19]
     #[serde(default)]
@@ -379,6 +390,7 @@ impl Ledger {
             retirement_unmatched: Vec::new(),
             semiannual: true,
             deferred: false,
+            monthly_deferred: false,
             daily_follows: false,
             year: 0,
             day_records: 0,
@@ -602,8 +614,8 @@ impl Ledger {
             }
             let text = s.at(row + 2, month_col).trim();
             let (y, m) = parse_year_month(text, s.date1904).ok_or_else(|| s.err(row + 2, "정산년월을 확인하세요."))?;
-            let (y, m) = if self.deferred { if m == 1 { (y - 1, 12) } else { (y, m - 1) } } else { (y, m) };
-            if self.deferred && y == self.year - 1 && m == 12 {
+            let (y, m) = if self.pays_next_month() { if m == 1 { (y - 1, 12) } else { (y, m - 1) } } else { (y, m) };
+            if self.pays_next_month() && y == self.year - 1 && m == 12 {
                 continue;
             }
             if y != self.year {
@@ -710,6 +722,11 @@ impl Ledger {
     /// 급여 전용 아래 행(22~27)을 숨기고, 전년도 12월 줄도 요구하지 않는다.
     pub fn has_salary(&self) -> bool {
         (0..=12).any(|m| self.v[m][3].is_some()) || !self.exits.is_empty()
+    }
+
+    /// 신고 주기와 상관없이 급여를 다음 달에 지급하는지
+    pub fn pays_next_month(&self) -> bool {
+        self.deferred || self.monthly_deferred
     }
 
     /// 일용직도 전년도 12월, 1~5월, 6~11월, 12월로 묶는지 [PAY-D19]
@@ -882,7 +899,8 @@ impl Ledger {
                     });
                     self.employees.len() - 1
                 });
-                self.employees[e].months[m] = Some(EmployeeMonth { gross, vehicle, meal: meal_now, tax: line });
+                self.employees[e].months[m] =
+                    Some(EmployeeMonth { gross, vehicle, meal: meal_now, tax: line, annual: 0 });
                 if inferred_exit {
                     self.employees[e].inferred_exit = Some(s.month);
                 }
@@ -912,6 +930,9 @@ impl Ledger {
                     if annual[t] != 0 {
                         let value = s.money(row, annual[t], false)?;
                         settlement[t] += value;
+                        if t == 0 {
+                            self.employees[e].months[m].as_mut().unwrap().annual = value;
+                        }
                         let dest = format!("{}{}", if t == 0 { "E" } else { "F" }, if value >= 0 { "1" } else { "2" });
                         self.add_extra(&dest, value);
                     }

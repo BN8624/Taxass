@@ -423,7 +423,7 @@ impl PayrollTab {
     }
 
     pub(super) fn basis(&self) -> Basis {
-        Basis { semiannual: self.semiannual, deferred: self.semiannual && self.deferred }
+        Basis { semiannual: self.semiannual, deferred: self.deferred }
     }
 
     /// 열린 장부가 없을 때만 고른 신고 방식이 화면에 보인다. 그때 저장된 방식이 다르면 돌려준다. [PAY-D24]
@@ -492,7 +492,11 @@ impl PayrollTab {
 
     fn plan(&self, site: ask::Site) -> Result<ask::Plan, String> {
         let b = self.selected()?;
-        let mut prior = crate::payroll_link::Prior { pay: b.ledger().deferred, ..Default::default() };
+        let mut prior = crate::payroll_link::Prior {
+            pay: b.ledger().deferred,
+            next_month: b.ledger().monthly_deferred,
+            ..Default::default()
+        };
         let mut months = b.fetch_months(self.period)?;
         if let Some(only) = &self.fetch.only {
             months.retain(|m| only.contains(m));
