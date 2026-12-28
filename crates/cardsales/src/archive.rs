@@ -109,7 +109,7 @@ impl Archive {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let db = Connection::open(path)?;
+        let mut db = Connection::open(path)?;
         db.busy_timeout(std::time::Duration::from_secs(3))?;
         db.execute_batch("PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,label TEXT NOT NULL);
@@ -119,6 +119,18 @@ impl Archive {
             CREATE TABLE IF NOT EXISTS changes(run INTEGER REFERENCES runs(id),day TEXT,previous TEXT,current TEXT,missing INTEGER);
             CREATE TABLE IF NOT EXISTS checks(account TEXT,month TEXT,at TEXT DEFAULT(datetime('now','localtime')),result TEXT);
             CREATE INDEX IF NOT EXISTS runs_account ON runs(account,id);")?;
+        let has_name = |db: &Connection| {
+            db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('links') WHERE name='company_name')", [], |r| {
+                r.get::<_, bool>(0)
+            })
+        };
+        if !has_name(&db)? {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if !has_name(&tx)? {
+                tx.execute("ALTER TABLE links ADD COLUMN company_name TEXT", [])?;
+            }
+            tx.commit()?;
+        }
         Ok(Self(db))
     }
 
@@ -139,18 +151,37 @@ impl Archive {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn linked(&self, company: &str) -> Result<Option<String>> {
-        Ok(self.0.query_row("SELECT account FROM links WHERE company=?", [company], |r| r.get(0)).optional()?)
+    pub fn linked(&self, company: &str, name: &str) -> Result<Option<String>> {
+        Self::linked_account(&self.0, company, name)
     }
 
-    pub fn link(&self, company: &str, id: &str) -> Result<()> {
+    fn linked_account(db: &Connection, company: &str, name: &str) -> Result<Option<String>> {
+        Ok(db
+            .query_row("SELECT account FROM links WHERE company=? AND company_name=?", [company, name.trim()], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn link(&self, company: &str, name: &str, id: &str) -> Result<()> {
         ensure!(!company.trim().is_empty(), "업체코드가 없습니다.");
+        ensure!(!name.trim().is_empty(), "업체명이 없습니다.");
         self.0
             .execute(
-                "INSERT INTO links VALUES(?1,?2) ON CONFLICT(company) DO UPDATE SET account=excluded.account",
-                params![company, id],
+                "INSERT INTO links(company,account,company_name) VALUES(?1,?2,?3) ON CONFLICT(company) DO UPDATE SET account=excluded.account,company_name=excluded.company_name",
+                params![company, id, name.trim()],
             )
             .context("다른 업체와 이미 연결된 계정인지 확인하세요.")?;
+        Ok(())
+    }
+
+    fn check_company(db: &Connection, id: &str, company: Option<&(String, String)>) -> Result<()> {
+        if let Some((code, name)) = company {
+            ensure!(
+                Self::linked_account(db, code, name)?.as_deref() == Some(id),
+                "업체 연결이 변경되었습니다. 연결을 다시 확인하세요."
+            );
+        }
         Ok(())
     }
 
@@ -191,7 +222,14 @@ impl Archive {
         Ok(out)
     }
 
-    pub fn import(&mut self, id: &str, files: &[PathBuf]) -> Result<()> {
+    pub fn import(
+        &mut self,
+        id: &str,
+        files: &[PathBuf],
+        (start, end): (NaiveDate, NaiveDate),
+        company: Option<&(String, String)>,
+    ) -> Result<()> {
+        ensure!(start <= end, "매입일자 범위를 확인하세요.");
         let mut by_day = BTreeMap::<NaiveDate, Vec<Record>>::new();
         for path in files {
             ensure!(path.metadata()?.len() <= 64 * 1024 * 1024, "매입내역 파일이 너무 큽니다.");
@@ -202,6 +240,13 @@ impl Archive {
                 part.entry(row.purchase_date).or_default().push(row);
             }
             ensure!(!part.is_empty(), "매입내역이 비어 있습니다.");
+            ensure!(
+                part.range(start..=end).next().is_some(),
+                "매입내역 기간 확인 · {} · {} ~ {}\n선택 기간 {start} ~ {end}과 겹치지 않아 저장하지 않았습니다. 해당 월을 선택하거나 파일을 제외해 주세요.",
+                path.file_name().unwrap_or_default().to_string_lossy(),
+                part.keys().next().unwrap(),
+                part.keys().next_back().unwrap()
+            );
             for (day, rows) in part {
                 if let Some(old) = by_day.get(&day) {
                     ensure!(old == &rows, "{day} 자료가 파일마다 다릅니다. 최신 파일만 선택하세요.");
@@ -209,7 +254,7 @@ impl Archive {
                 by_day.insert(day, rows);
             }
         }
-        self.store(id, by_day, false)
+        self.store(id, by_day, false, company)
     }
 
     pub(crate) fn commit_range(&mut self, id: &str, range: MonthRange, rows: Vec<Record>) -> Result<()> {
@@ -218,14 +263,21 @@ impl Archive {
         for r in rows {
             days.get_mut(&r.purchase_date).context("조회 범위 밖의 매입일입니다.")?.push(r);
         }
-        self.store(id, days, true)
+        self.store(id, days, true, None)
     }
 
-    fn store(&mut self, id: &str, days: BTreeMap<NaiveDate, Vec<Record>>, complete: bool) -> Result<()> {
+    fn store(
+        &mut self,
+        id: &str,
+        days: BTreeMap<NaiveDate, Vec<Record>>,
+        complete: bool,
+        company: Option<&(String, String)>,
+    ) -> Result<()> {
         let start = days.keys().next().context("저장할 자료가 없습니다.")?.to_string();
         let end = days.keys().next_back().unwrap().to_string();
         let incoming = unique(days.values().flatten())?;
         let tx = self.0.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::check_company(&tx, id, company)?;
         if !incoming.is_empty() {
             let mut stmt = tx.prepare("SELECT day,records FROM days WHERE account=? AND records!='[]'")?;
             let mut prior = stmt.query([id])?;
@@ -367,7 +419,7 @@ mod tests {
         a.approval_no = "007".into();
         let original = a.purchase_date;
         let save = |db: &mut Archive, id: &str, rows: Vec<Record>| {
-            db.store(id, BTreeMap::from([(rows[0].purchase_date, rows)]), false)
+            db.store(id, BTreeMap::from([(rows[0].purchase_date, rows)]), false, None)
         };
         assert!(save(&mut db, "A", vec![a.clone(), a.clone()]).is_err());
         save(&mut db, "A", vec![a.clone()])?;
@@ -378,8 +430,13 @@ mod tests {
         let mut other = a.clone();
         other.approval_no = "008".into();
         assert!(
-            db.store("A", BTreeMap::from([(original, vec![other]), (moved.purchase_date, vec![moved.clone()])]), false)
-                .is_err()
+            db.store(
+                "A",
+                BTreeMap::from([(original, vec![other]), (moved.purchase_date, vec![moved.clone()])]),
+                false,
+                None
+            )
+            .is_err()
         );
         save(&mut db, "B", vec![moved.clone()])?;
         assert_eq!(db.summary("A", r.start, r.end)?.records, [a.clone()]);
@@ -404,14 +461,34 @@ mod tests {
         sheet::parse_upload(include_bytes!("../tests/fixtures/synthetic-dates.xls")).unwrap()
     }
     #[test]
+    fn legacy_link_needs_name_confirmation_and_cannot_cross_companies() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("legacy.sqlite3");
+        Connection::open(&path)?.execute_batch(
+            "CREATE TABLE links(company TEXT PRIMARY KEY,account TEXT NOT NULL UNIQUE);
+            INSERT INTO links VALUES('001','A');",
+        )?;
+        let mut db = Archive::open(&path)?;
+        db.register("A", "카드")?;
+        assert!(db.linked("001", "가")?.is_none());
+        db.link("001", "가", "A")?;
+        assert_eq!(db.linked("001", " 가 ")?.as_deref(), Some("A"));
+        assert!(db.linked("001", "나")?.is_none());
+        db.link("001", "나", "A")?;
+        let r = range();
+        assert!(db.store("A", BTreeMap::from([(r.start, vec![])]), false, Some(&("001".into(), "가".into()))).is_err());
+        assert_eq!(Archive::open(&path)?.linked("001", "나")?.as_deref(), Some("A"));
+        Ok(())
+    }
+    #[test]
     fn overlap_updates_and_reopen_preserve_history_and_scope() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("archive.sqlite3");
         let mut db = Archive::open(&path)?;
         db.register("A", "업체 가")?;
         db.register("B", "업체 나")?;
-        db.link("001", "A")?;
-        assert!(db.link("002", "A").is_err());
+        db.link("001", "가", "A")?;
+        assert!(db.link("002", "나", "A").is_err());
         let r = range();
         let mut records = sample();
         db.commit_range("A", r, records.clone())?;
@@ -428,7 +505,7 @@ mod tests {
         db.commit_range("A", r, records.clone())?;
         drop(db);
         let db = Archive::open(&path)?;
-        assert_eq!(db.linked("001")?.as_deref(), Some("A"));
+        assert_eq!(db.linked("001", "가")?.as_deref(), Some("A"));
         let s = db.summary("A", r.start, r.end)?;
         assert_eq!(s.records, records);
         assert_eq!(s.unresolved.iter().map(|(d, _)| *d).collect::<Vec<_>>(), [removed.purchase_date]);
@@ -447,9 +524,14 @@ mod tests {
         let mut db = Archive::open(&dir.path().join("sample.db"))?;
         db.register("A", "가")?;
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/synthetic-dates.xls");
-        db.import("A", std::slice::from_ref(&path))?;
-        db.import("A", &[path])?;
         let r = range();
+        let other = path.with_file_name("synthetic-guides-and-detail.xls");
+        let day = sample()[0].purchase_date;
+        let err = db.import("A", &[path.clone(), other], (day, day), None).unwrap_err().to_string();
+        assert!(err.contains("synthetic-guides-and-detail.xls") && err.contains("겹치지"), "{err}");
+        assert!(db.summary("A", r.start, r.end)?.last.is_empty());
+        db.import("A", std::slice::from_ref(&path), (day, day), None)?;
+        db.import("A", &[path], (r.start, r.end), None)?;
         let before = db.summary("A", r.start, r.end)?;
         assert_eq!(before.records, sample());
         assert!(before.manual && !before.missing.is_empty());

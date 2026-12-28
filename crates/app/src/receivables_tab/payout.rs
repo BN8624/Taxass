@@ -19,11 +19,17 @@ pub(super) fn bounds(month: NaiveDate, today: NaiveDate) -> Result<(NaiveDate, N
     Ok((first, (first + Months::new(2)).min(today).pred_opt().unwrap()))
 }
 
-pub(super) fn read(db: &Path, id: &str, month: NaiveDate, files: &[PathBuf]) -> Result<Summary> {
+pub(super) fn read(
+    db: &Path,
+    id: &str,
+    month: NaiveDate,
+    files: &[PathBuf],
+    company: Option<&(String, String)>,
+) -> Result<Summary> {
     let (first, last) = bounds(month, chrono::Local::now().date_naive())?;
     let mut archive = Archive::open(db)?;
     if !files.is_empty() {
-        archive.import(id, files)?;
+        archive.import(id, files, (first, last), company)?;
     }
     archive.summary(id, first, last)
 }
@@ -169,7 +175,7 @@ impl Panel {
         let db = Archive::open(&self.db)?;
         self.preview = Default::default();
         self.accounts = db.accounts()?;
-        self.linked = if let Some((code, _)) = &self.company { db.linked(code)? } else { None };
+        self.linked = if let Some((code, name)) = &self.company { db.linked(code, name)? } else { None };
         Ok(())
     }
 
@@ -191,12 +197,13 @@ impl Panel {
         let mut id = self.id.clone();
         let month = self.month;
         let full = self.full;
+        let company = self.company.clone();
         self.task = Some(std::thread::spawn(move || {
             if auto {
                 let account = collect(&path, (!id.is_empty()).then_some(id.as_str()), month, full)?;
                 id = account;
             }
-            let summary = read(&path, &id, month, &files)?;
+            let summary = read(&path, &id, month, &files, company.as_ref())?;
             Ok((id, summary))
         }));
     }
@@ -321,13 +328,13 @@ impl Panel {
             if old != self.id {
                 self.invalidate();
             }
-            if let Some((code, _)) = &self.company
+            if let Some((code, name)) = &self.company
                 && !self.id.is_empty()
             {
                 if self.linked.as_ref() == Some(&self.id) {
                     ui.colored_label(style::OK, "업체 연결됨");
                 } else if ui.button("연결 저장").clicked() {
-                    match Archive::open(&self.db).and_then(|db| db.link(code, &self.id)) {
+                    match Archive::open(&self.db).and_then(|db| db.link(code, name, &self.id)) {
                         Ok(()) => {
                             self.linked = Some(self.id.clone());
                             self.error.clear();
@@ -506,7 +513,7 @@ mod tests {
         drop(db);
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cardsales/tests/fixtures/synthetic-dates.xls");
         let month = "2026-01-01".parse()?;
-        let summary = read(&path, "A", month, &[file])?;
+        let summary = read(&path, "A", month, &[file], None)?;
         let rows = summary
             .records
             .iter()
@@ -517,19 +524,19 @@ mod tests {
             .collect::<Vec<_>>();
         let cards = compare(&path, "A", month, &rows, &summary, false, true)?;
         assert!(cards.iter().all(|c| !c.issues.is_empty()));
-        assert_eq!(read(&path, "A", month, &[])?.records, summary.records);
+        assert_eq!(read(&path, "A", month, &[], None)?.records, summary.records);
         Ok(())
     }
     #[test]
     fn linked_company_reopens_purchases_without_network_and_new_selection_clears_result() -> Result<()> {
         let folder = tempfile::tempdir()?;
         let path = folder.path().join("cards.sqlite3");
-        let mut db = Archive::open(&path)?;
+        let db = Archive::open(&path)?;
         db.register("acct", "카드계정")?;
-        db.link("0001", "acct")?;
+        db.link("0001", "업체", "acct")?;
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cardsales/tests/fixtures/synthetic-dates.xls");
-        db.import("acct", &[file])?;
         let month = "2026-01-01".parse()?;
+        read(&path, "acct", month, &[file], Some(&("0001".into(), "업체".into())))?;
         let mut panel = Panel::with_database(
             path.clone(),
             Some(vec![("가".into(), 0)]),
@@ -548,6 +555,8 @@ mod tests {
         panel.result = Some(Ok(vec![]));
         panel.invalidate();
         assert!(panel.data.is_none() && panel.result.is_none());
+        let renamed = Panel::with_database(path.clone(), None, month, Some(("0001".into(), "새 업체".into())));
+        assert!(renamed.id.is_empty() && !renamed.busy());
         let other = Panel::with_database(path, None, month, Some(("0002".into(), "다른 업체".into())));
         assert!(other.id.is_empty() && !other.busy());
         Ok(())

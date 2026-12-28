@@ -355,7 +355,7 @@ mod tests {
             companies: vec![],
         };
         assert!(export_saved(&job, &db, "manual:A", &|_| {}).is_err());
-        archive.import("manual:A", &[file]).unwrap();
+        archive.import("manual:A", &[file], (day, day), None).unwrap();
         let out = export_saved(&job, &db, "manual:A", &|_| {}).unwrap();
         assert_eq!(out.rows, 1);
         assert!(out.path.to_string_lossy().contains("저장분_확인필요"));
