@@ -21,12 +21,42 @@ pub struct Summary {
     pub history: Vec<String>,
 }
 
-fn key(row: &Record) -> (&str, &str, &str, &str, bool) {
-    let id = match &row.approval_no {
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Identity<'a> {
+    trade: &'a str,
+    company: &'a str,
+    card: &'a str,
+    approval: &'a str,
+    amount: Option<i64>,
+}
+
+fn identity(row: &Record) -> Identity<'_> {
+    let approval = match &row.approval_no {
         Approval::Known(v) => v,
         Approval::Held { raw, .. } => raw,
-    };
-    (&row.trade_date, &row.card_company, &row.card_no, id, row.sales_amount < 0.)
+    }
+    .trim();
+    Identity {
+        trade: &row.trade_date,
+        company: row.card_company.trim(),
+        card: row.card_no.trim(),
+        approval,
+        amount: (approval.is_empty() || row.sales_amount < 0.).then_some(row.sales_amount as i64),
+    }
+}
+
+fn unique<'a>(records: impl IntoIterator<Item = &'a Record>) -> Result<BTreeMap<Identity<'a>, NaiveDate>> {
+    let mut seen = BTreeMap::new();
+    for r in records {
+        valid(r)?;
+        ensure!(
+            seen.insert(identity(r), r.purchase_date).is_none(),
+            "{} {} 승인 거래가 중복됩니다. 매입일자와 승인번호를 확인하세요.",
+            r.trade_date,
+            r.card_company
+        );
+    }
+    Ok(seen)
 }
 
 fn valid(r: &Record) -> Result<()> {
@@ -45,12 +75,12 @@ fn merge(old: &[Record], fresh: &[Record], complete: bool) -> Result<(Vec<Record
     let mut missing = false;
     let mut positions = BTreeMap::new();
     for (i, r) in fresh.iter().enumerate() {
-        positions.entry(key(r)).or_insert_with(Vec::new).push(i);
+        positions.entry(identity(r)).or_insert_with(Vec::new).push(i);
     }
     let mut unmatched = Vec::new();
     for previous in old {
         let exact = positions
-            .get(&key(previous))
+            .get(&identity(previous))
             .and_then(|ids| ids.iter().copied().find(|&i| !matched[i] && fresh[i] == *previous));
         if let Some(i) = exact {
             matched[i] = true;
@@ -59,9 +89,9 @@ fn merge(old: &[Record], fresh: &[Record], complete: bool) -> Result<(Vec<Record
         }
     }
     for previous in unmatched {
-        if let Some(i) = positions.get(&key(previous)).and_then(|ids| ids.iter().copied().find(|&i| !matched[i])) {
+        if let Some(i) = positions.get(&identity(previous)).and_then(|ids| ids.iter().copied().find(|&i| !matched[i])) {
             ensure!(
-                !key(previous).3.is_empty() || complete,
+                !identity(previous).approval.is_empty() || complete,
                 "승인번호가 비어 있는 거래가 겹칩니다. 해당 일자를 다시 수집하세요."
             );
             matched[i] = true;
@@ -194,7 +224,27 @@ impl Archive {
     fn store(&mut self, id: &str, days: BTreeMap<NaiveDate, Vec<Record>>, complete: bool) -> Result<()> {
         let start = days.keys().next().context("저장할 자료가 없습니다.")?.to_string();
         let end = days.keys().next_back().unwrap().to_string();
+        let incoming = unique(days.values().flatten())?;
         let tx = self.0.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !incoming.is_empty() {
+            let mut stmt = tx.prepare("SELECT day,records FROM days WHERE account=? AND records!='[]'")?;
+            let mut prior = stmt.query([id])?;
+            while let Some(row) = prior.next()? {
+                let date = row.get::<_, String>(0)?.parse::<NaiveDate>()?;
+                if complete && days.contains_key(&date) {
+                    continue;
+                }
+                let saved: Vec<Record> = serde_json::from_str(&row.get::<_, String>(1)?)?;
+                for r in saved {
+                    ensure!(
+                        incoming.get(&identity(&r)).is_none_or(|new| *new == date),
+                        "{} {} 거래가 다른 매입일({date})에 이미 저장되어 있습니다. 매입일자와 승인번호를 확인하세요.",
+                        r.trade_date,
+                        r.card_company
+                    );
+                }
+            }
+        }
         tx.execute(
             "INSERT INTO runs(account,start,end,source) VALUES(?,?,?,?)",
             params![id, start, end, if complete { "자동" } else { "엑셀" }],
@@ -202,9 +252,6 @@ impl Archive {
         let run = tx.last_insert_rowid();
         for (day, records) in days {
             let day = day.to_string();
-            for r in &records {
-                valid(r)?;
-            }
             let old = tx
                 .query_row(
                     "SELECT records,missing,verified FROM days WHERE account=? AND day=?",
@@ -261,6 +308,7 @@ impl Archive {
             s.manual |= !r.get::<_, bool>(3)?;
             s.records.extend(serde_json::from_str::<Vec<Record>>(&r.get::<_, String>(1)?)?);
         }
+        unique(&s.records)?;
         s.missing = start.iter_days().take_while(|d| *d <= end).filter(|d| !days.contains(d)).collect();
         s.changed = self.0.query_row(
             "SELECT count(*) FROM changes c JOIN runs r ON c.run=r.id WHERE account=? AND day BETWEEN ? AND ?",
@@ -308,6 +356,46 @@ impl Archive {
 mod tests {
     use super::*;
     use crate::period::{Month, month_ranges};
+    #[test]
+    fn duplicate_and_shifted_purchases_cannot_double_the_payout() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Archive::open(&dir.path().join("test.db"))?;
+        db.register("A", "가")?;
+        db.register("B", "나")?;
+        let r = range();
+        let mut a = sample().remove(0);
+        a.approval_no = "007".into();
+        let original = a.purchase_date;
+        let save = |db: &mut Archive, id: &str, rows: Vec<Record>| {
+            db.store(id, BTreeMap::from([(rows[0].purchase_date, rows)]), false)
+        };
+        assert!(save(&mut db, "A", vec![a.clone(), a.clone()]).is_err());
+        save(&mut db, "A", vec![a.clone()])?;
+        save(&mut db, "A", vec![a.clone()])?;
+        let mut moved = a.clone();
+        moved.purchase_date = original.succ_opt().unwrap();
+        assert!(save(&mut db, "A", vec![moved.clone()]).is_err());
+        let mut other = a.clone();
+        other.approval_no = "008".into();
+        assert!(
+            db.store("A", BTreeMap::from([(original, vec![other]), (moved.purchase_date, vec![moved.clone()])]), false)
+                .is_err()
+        );
+        save(&mut db, "B", vec![moved.clone()])?;
+        assert_eq!(db.summary("A", r.start, r.end)?.records, [a.clone()]);
+        let mut cancel = a.clone();
+        cancel.sales_amount = -a.sales_amount;
+        cancel.payout = -a.payout;
+        save(&mut db, "A", vec![cancel.clone()])?;
+        assert_eq!(db.summary("A", r.start, r.end)?.records.len(), 2);
+        let mut partial = cancel.clone();
+        partial.sales_amount -= 1.;
+        save(&mut db, "A", vec![partial])?;
+        assert_eq!(db.summary("A", r.start, r.end)?.records.len(), 3);
+        db.commit_range("A", r, vec![moved.clone(), cancel])?;
+        assert_eq!(db.summary("A", r.start, r.end)?.records.len(), 2);
+        Ok(())
+    }
     fn range() -> MonthRange {
         let month = Month { year: 2026, month: 1 };
         month_ranges(month, month, month.last_day()).unwrap()[0]

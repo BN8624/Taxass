@@ -193,7 +193,18 @@ fn records_with_styles(range: &Range<Data>, source: Option<(&[u8], usize)>) -> R
     for (index, row) in rows.iter().enumerate().skip(header_idx + 1) {
         let source_row = first_row as usize + index + 1;
         let get = |i: usize| row.get(i).unwrap_or(&empty);
-        if cell_text(get(c_appr)).is_empty() && cell_text(get(c_trade)).is_empty() {
+        if cell_text(get(c_appr)).trim().is_empty() && cell_text(get(c_trade)).trim().is_empty() {
+            let blank = |i| cell_text(get(i)).trim().is_empty();
+            let summary = row
+                .iter()
+                .map(cell_text)
+                .find(|s| !s.trim().is_empty())
+                .is_some_and(|s| matches!(s.replace(' ', "").as_str(), "합계" | "총계" | "소계" | "총합계"));
+            if ![c_purchase, c_co, c_no, c_type, c_pdate].into_iter().all(blank)
+                || (!summary && ![c_amt, c_fee, c_pay].into_iter().all(blank))
+            {
+                bail!("상세 엑셀 {source_row}행에 거래 정보가 있지만 거래일자와 승인번호가 없습니다.");
+            }
             continue;
         }
         let amount = required_number(get(c_amt), COL_AMOUNT, source_row)?;
@@ -320,6 +331,24 @@ pub fn write_xlsx(path: &Path, records: &[Record]) -> Result<()> {
 mod tests {
     use super::*;
     use calamine::{Xlsx, open_workbook};
+
+    #[test]
+    fn missing_trade_and_approval_cannot_hide_a_purchase() {
+        let mut range = site_range();
+        range.set_value((3, 1), Data::Empty);
+        range.set_value((3, 3), Data::Empty);
+        assert!(records_from_range(&range).is_err());
+    }
+
+    #[test]
+    fn only_blank_and_total_rows_can_lack_both_identifiers() {
+        let mut range = site_range();
+        range.set_value((6, 0), Data::String("합 계".into()));
+        range.set_value((6, 8), Data::Int(100));
+        assert_eq!(records_from_range(&range).unwrap().len(), 2);
+        range.set_value((6, 0), Data::Empty);
+        assert!(records_from_range(&range).is_err());
+    }
 
     fn site_range() -> Range<Data> {
         let rows: Vec<Vec<Data>> = vec![
