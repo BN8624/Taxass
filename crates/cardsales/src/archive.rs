@@ -10,7 +10,7 @@ use std::{
 
 pub struct Archive(Connection);
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Summary {
     pub records: Vec<Record>,
     pub missing: Vec<NaiveDate>,
@@ -185,12 +185,20 @@ impl Archive {
         Ok(())
     }
 
-    pub fn save_check(&self, id: &str, month: NaiveDate, result: &str) -> Result<()> {
-        self.0.execute(
-            "INSERT INTO checks(account,month,result) VALUES(?,?,?)",
-            params![id, month.to_string(), result],
-        )?;
-        Ok(())
+    pub fn save_check<T>(
+        &mut self,
+        id: &str,
+        (start, end): (NaiveDate, NaiveDate),
+        company: Option<&(String, String)>,
+        compare: impl FnOnce(&Summary) -> Result<(T, String)>,
+    ) -> Result<(T, Summary)> {
+        let tx = self.0.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::check_company(&tx, id, company)?;
+        let data = Self::read_summary(&tx, id, start, end)?;
+        let (value, result) = compare(&data)?;
+        tx.execute("INSERT INTO checks(account,month,result) VALUES(?,?,?)", params![id, start.to_string(), result])?;
+        tx.commit()?;
+        Ok((value, data))
     }
 
     pub fn plan(&self, id: &str, ranges: &[MonthRange], full: bool) -> Result<Vec<MonthRange>> {
@@ -344,8 +352,12 @@ impl Archive {
     }
 
     pub fn summary(&self, id: &str, start: NaiveDate, end: NaiveDate) -> Result<Summary> {
+        Self::read_summary(&self.0, id, start, end)
+    }
+
+    fn read_summary(db: &Connection, id: &str, start: NaiveDate, end: NaiveDate) -> Result<Summary> {
         let mut s = Summary::default();
-        let mut stmt = self.0.prepare(
+        let mut stmt = db.prepare(
             "SELECT day,records,missing,verified,run FROM days WHERE account=? AND day BETWEEN ? AND ? ORDER BY day",
         )?;
         let args = params![id, start.to_string(), end.to_string()];
@@ -362,18 +374,17 @@ impl Archive {
         }
         unique(&s.records)?;
         s.missing = start.iter_days().take_while(|d| *d <= end).filter(|d| !days.contains(d)).collect();
-        s.changed = self.0.query_row(
+        s.changed = db.query_row(
             "SELECT count(*) FROM changes c JOIN runs r ON c.run=r.id WHERE account=? AND day BETWEEN ? AND ?",
             args,
             |r| r.get(0),
         )?;
         let last = "SELECT at || ' · ' || source || ' · ' || start || ' ~ ' || end FROM runs
             WHERE account=? AND end>=? AND start<=? ORDER BY id DESC LIMIT 1";
-        s.last = self.0.query_row(last, args, |r| r.get(0)).optional()?.unwrap_or_default();
+        s.last = db.query_row(last, args, |r| r.get(0)).optional()?.unwrap_or_default();
         let history = "SELECT at,source,day,previous,current,c.missing FROM changes c JOIN runs r ON c.run=r.id
             WHERE account=? AND day BETWEEN ? AND ? ORDER BY c.run DESC,day LIMIT 100";
-        s.history = self
-            .0
+        s.history = db
             .prepare(history)?
             .query_map(args, |r| {
                 Ok((
@@ -516,6 +527,36 @@ mod tests {
         db.acknowledge("A", day, run)?;
         assert!(db.summary("A", r.start, r.end)?.unresolved.is_empty());
         assert!(db.summary("B", r.start, r.end)?.records.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn checks_use_current_data_and_reject_relinked_company() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("check.db");
+        let mut db = Archive::open(&file)?;
+        db.register("A", "가")?;
+        let company = ("001".into(), "업체".into());
+        db.link("001", "업체", "A")?;
+        let r = range();
+        db.commit_range("A", r, sample())?;
+        let shown = db.summary("A", r.start, r.end)?;
+        let mut other = Archive::open(&file)?;
+        let mut rows = sample();
+        rows[0].payout += 200.;
+        other.commit_range("A", r, rows.clone())?;
+        let (_, updated) = db.save_check("A", (r.start, r.end), Some(&company), |data| {
+            assert_ne!(data, &shown);
+            assert_eq!(data.records, rows);
+            Ok(((), data.records[0].payout.to_string()))
+        })?;
+        assert_eq!(updated.records, rows);
+        other.link("001", "새 업체", "A")?;
+        assert!(db.save_check("A", (r.start, r.end), Some(&company), |_| Ok(((), "stale".into()))).is_err());
+        let results =
+            db.0.prepare("SELECT result FROM checks")?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(results, [rows[0].payout.to_string()]);
         Ok(())
     }
     #[test]

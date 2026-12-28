@@ -142,6 +142,9 @@ impl Taxass {
     }
 
     fn go(&mut self, screen: Screen) {
+        if screen == Screen::Tool(Tool::Receivables) && self.screen != screen {
+            self.receivables.resume();
+        }
         if screen == Screen::Tool(Tool::Ledger) && self.screen != screen {
             self.ledger.connect();
         }

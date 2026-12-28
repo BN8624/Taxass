@@ -41,6 +41,12 @@ fn dialog() -> rfd::FileDialog {
 }
 
 impl Tab {
+    pub fn resume(&mut self) {
+        if let Some(panel) = &mut self.payout {
+            panel.resume();
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut Ui) {
         if self.task.as_ref().is_some_and(JoinHandle::is_finished) {
             self.result = Some(

@@ -60,15 +60,13 @@ pub(super) fn collect(db: &Path, id: Option<&str>, date: NaiveDate, full: bool) 
     account.storage_key()
 }
 
-pub(super) fn compare(
-    db: &Path,
-    id: &str,
+fn compare(
     month: NaiveDate,
     balances: &[(String, i64)],
     data: &Summary,
     manual_confirmed: bool,
     manual_ledger: bool,
-) -> Result<Vec<Card>> {
+) -> Result<(Vec<Card>, String)> {
     let rows = data
         .records
         .iter()
@@ -99,8 +97,7 @@ pub(super) fn compare(
             serde_json::json!({"name":c.name,"balance":c.balance,"payouts":amounts,"issues":c.issues})
         })
         .collect();
-    Archive::open(db)?.save_check(id, month.with_day(1).unwrap(), &serde_json::to_string(&details)?)?;
-    Ok(cards)
+    Ok((cards, serde_json::to_string(&details)?))
 }
 
 use crate::{paths::cardsales_database, style, widgets};
@@ -189,6 +186,36 @@ impl Panel {
         self.data = None;
         self.error.clear();
         self.confirmed = false;
+    }
+
+    pub(super) fn resume(&mut self) {
+        if self.busy() {
+            return;
+        }
+        if let Err(e) = self.refresh() {
+            self.invalidate();
+            self.linked = None;
+            self.error = format!("{e:#}");
+        } else if self.company.is_some() && self.linked.as_ref() != Some(&self.id) {
+            self.invalidate();
+            self.id.clear();
+        } else if self.data.is_some() {
+            self.load(vec![], false);
+        }
+    }
+
+    fn compare_current(&mut self) -> Result<Vec<Card>> {
+        let period = bounds(self.month, chrono::Local::now().date_naive())?;
+        let balances = self.balances.as_ref().ok_or_else(|| anyhow::anyhow!("원장을 선택하세요."))?;
+        let ((cards, confirmed), latest) =
+            Archive::open(&self.db)?.save_check(&self.id, period, self.company.as_ref(), |fresh| {
+                let confirmed = self.confirmed && self.data.as_ref() == Some(fresh);
+                let (cards, details) = compare(self.month, balances, fresh, confirmed, self.company.is_none())?;
+                Ok(((cards, confirmed), details))
+            })?;
+        self.data = Some(latest);
+        self.confirmed = confirmed;
+        Ok(cards)
     }
 
     fn load(&mut self, files: Vec<PathBuf>, auto: bool) {
@@ -485,18 +512,7 @@ impl Panel {
             .clicked()
         {
             self.selected = None;
-            self.result = Some(
-                compare(
-                    &self.db,
-                    &self.id,
-                    self.month,
-                    self.balances.as_ref().unwrap(),
-                    data,
-                    self.confirmed,
-                    self.company.is_none(),
-                )
-                .map_err(|e| format!("{e:#}")),
-            );
+            self.result = Some(self.compare_current().map_err(|e| format!("{e:#}")));
         }
     }
 }
@@ -522,9 +538,18 @@ mod tests {
             .collect::<std::collections::BTreeMap<_, _>>()
             .into_iter()
             .collect::<Vec<_>>();
-        let cards = compare(&path, "A", month, &rows, &summary, false, true)?;
+        let (cards, _) = compare(month, &rows, &summary, false, true)?;
         assert!(cards.iter().all(|c| !c.issues.is_empty()));
         assert_eq!(read(&path, "A", month, &[], None)?.records, summary.records);
+        let mut panel = Panel::with_database(path, Some(rows), month, None);
+        panel.id = "A".into();
+        panel.data = Some(summary.clone());
+        panel.data.as_mut().unwrap().records[0].payout += 200.;
+        panel.confirmed = true;
+        let updated = panel.compare_current()?;
+        assert!(!panel.confirmed);
+        assert_eq!(panel.data, Some(summary));
+        assert_eq!(updated[0].scheduled, cards[0].scheduled);
         Ok(())
     }
     #[test]
@@ -553,8 +578,9 @@ mod tests {
         assert_eq!(panel.id, "acct");
         assert_eq!(panel.data.as_ref().unwrap().records.len(), 2);
         panel.result = Some(Ok(vec![]));
-        panel.invalidate();
-        assert!(panel.data.is_none() && panel.result.is_none());
+        panel.resume();
+        assert!(panel.busy() && panel.data.is_none() && panel.result.is_none());
+        panel.task.take().unwrap().join().unwrap()?;
         let renamed = Panel::with_database(path.clone(), None, month, Some(("0001".into(), "새 업체".into())));
         assert!(renamed.id.is_empty() && !renamed.busy());
         let other = Panel::with_database(path, None, month, Some(("0002".into(), "다른 업체".into())));
