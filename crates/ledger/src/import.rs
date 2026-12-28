@@ -262,7 +262,7 @@ pub(crate) fn count_money(total: &mut u64, values: &[i64]) -> Result<()> {
     Ok(())
 }
 
-fn account_code(raw: &str) -> String {
+pub(crate) fn account_code(raw: &str) -> String {
     let raw = compact(raw);
     // The opening balance export appends "00" to the three-digit ledger code.
     if raw.len() == 5 && raw.bytes().all(|c| c.is_ascii_digit()) && raw.ends_with("00") {

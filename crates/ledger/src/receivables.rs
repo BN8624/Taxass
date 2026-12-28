@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 mod excel;
 #[cfg(test)]
 mod tests;
-pub use excel::review;
+pub use excel::{review, review_direct};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Status {

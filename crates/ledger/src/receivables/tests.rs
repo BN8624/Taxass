@@ -107,3 +107,61 @@ fn reads_original_sheet_in_ledger_order_and_reconciles_net_by_trade_date() -> an
     std::fs::remove_dir(dir)?;
     Ok(())
 }
+
+#[test]
+fn received_ledger_splits_opening_by_vendor_and_ignores_later_settlements() -> anyhow::Result<()> {
+    let dir = std::env::temp_dir().join(format!("card-direct-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let files = [dir.join("carry.xlsx"), dir.join("postings.xlsx")];
+    let mut ledger = Workbook::new();
+    let mut opening = Workbook::new();
+    let a = ledger.add_worksheet();
+    let b = opening.add_worksheet();
+    for sheet in [&mut *a, &mut *b] {
+        sheet.write_row(
+            0,
+            1,
+            ["Taxass 원장 v1", "업체코드 : 123", "기수 : 5", "회계기간 : 2026-01-01 ~ 2026-12-31"],
+        )?;
+    }
+    a.write_string(0, 0, "계정별 원장")?;
+    a.write_string(1, 0, "조회기간 : 2026-01-01 ~ 2026-12-31")?;
+    a.write_string(2, 0, "회사명 : 가상상사")?;
+    a.write_string(3, 0, "계정과목 : [120]미수금")?;
+    a.write_row(4, 0, ["날짜", "적요", "코드", "거래처", "차변", "대변", "잔액"])?;
+    a.write_row(5, 0, ["", "전기이월", "", "", "70", "", "70"])?;
+    a.write_row(6, 0, ["2026-01-02", "수금", "001", "삼성카드", "", "20", "50"])?;
+    a.write_row(7, 0, ["2026-01-02", "수금", "002", "국민카드", "", "50", "0"])?;
+    a.write_row(8, 0, ["2026-11-30", "매출", "002", "국민카드", "80", "", "80"])?;
+    a.write_row(9, 0, ["2026-12-02", "수금", "002", "국민카드", "", "80", "0"])?;
+    b.write_string(0, 0, "거래처별 초기이월")?;
+    b.write_row(1, 0, ["회사명 : 가상상사", "년도 : 2026년"])?;
+    b.write_row(2, 0, ["코드", "거래처명", "코드", "계정과목", "금액"])?;
+    b.write_row(3, 0, ["001", "삼성카드", "12000", "미수금", "20"])?;
+    b.write_row(4, 0, ["002", "국민카드", "12000", "미수금", "50"])?;
+    ledger.save(&files[1])?;
+    opening.save(&files[0])?;
+    let mut request = crate::DirectReview {
+        company: "가상상사".into(),
+        company_code: "123".into(),
+        gisu: 5,
+        start: "2026-01-01".parse()?,
+        end: "2026-12-31".parse()?,
+        cutoff: Some(day(30)),
+    };
+    let cards = review_direct(&files, &request, "12000", &[])?;
+    assert!(cards.iter().all(|c| c.status == Status::Matched));
+    assert_eq!(cards.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["삼성카드", "국민카드"]);
+    assert_eq!(cards[0].balance, Some(0));
+    assert_eq!(cards[0].payments[0].sources, [(None, 20)]);
+    assert_eq!(cards[1].payments[0].sources, [(None, 50)]);
+    assert_eq!(cards[1].forward, Some(Daily::from([(day(30), 80)])));
+    assert!(review_direct(&files, &request, "12100", &[]).is_err());
+    request.company_code = "999".into();
+    assert!(review_direct(&files, &request, "12000", &[]).is_err());
+    for f in files {
+        std::fs::remove_file(f)?;
+    }
+    std::fs::remove_dir(dir)?;
+    Ok(())
+}

@@ -45,7 +45,10 @@ fn rows<const N: usize>(
 }
 
 fn card(cell: &Data) -> Result<String> {
-    let raw = cell_text(cell);
+    canonical(&cell_text(cell))
+}
+
+fn canonical(raw: &str) -> Result<String> {
     let name = raw.trim();
     ensure!(!name.is_empty(), "거래처명이 비어 있습니다.");
     Ok(match name {
@@ -116,6 +119,18 @@ pub fn review(account: &Path, partners: &Path, purchases: &[PathBuf], month: Nai
     })?;
     ensure!(last.is_some_and(|d| d.month() == end.month()), "선택한 마감월의 계정별원장 거래가 없습니다.");
     ensure!(carried.unwrap_or_default() == opening, "계정별원장 전기이월과 거래처별 이월 합계가 다릅니다.");
+    finish(books, order, end, purchases, total)
+}
+
+type Books = BTreeMap<String, Book>;
+
+fn finish(
+    mut books: Books,
+    order: Vec<String>,
+    end: NaiveDate,
+    purchases: &[PathBuf],
+    mut total: u64,
+) -> Result<Vec<Card>> {
     let mut seen = BTreeSet::new();
     for path in purchases {
         rows(
@@ -151,4 +166,69 @@ pub fn review(account: &Path, partners: &Path, purchases: &[PathBuf], month: Nai
     }
     cards.extend(books.into_iter().map(|(name, book)| book.check(name, end, !purchases.is_empty())));
     Ok(cards)
+}
+
+pub fn review_direct(
+    paths: &[PathBuf],
+    request: &crate::DirectReview,
+    account_code: &str,
+    purchases: &[PathBuf],
+) -> Result<Vec<Card>> {
+    let [first, second] = paths else {
+        bail!("계정별원장과 거래처별 초기이월이 모두 필요합니다.")
+    };
+    let read = |path: &Path| -> Result<Vec<u8>> {
+        let mut data = vec![];
+        crate::open_bounded(path, &path.display().to_string())?.read_to_end(&mut data)?;
+        ensure!(data.len() <= crate::MAX_FILE, "원장 파일 용량 초과");
+        Ok(data)
+    };
+    let input = crate::import::parse_named(
+        [read(first)?, read(second)?],
+        ["위하고 원장 자료 1", "위하고 원장 자료 2"],
+        Some(request),
+    )?;
+    let end = request.cutoff.context("마감월을 선택하세요.")?;
+    ensure!(end == input.period.end, "마감월 말일이 회계기간과 맞지 않습니다.");
+    let expected = crate::import::account_code(account_code);
+    ensure!(
+        input.account_balances.len() == 1
+            && input.account_balances.keys().all(|a| a.key() == expected && a.debit_normal()),
+        "선택한 미수금 계정과 수신한 원장이 다릅니다."
+    );
+    if let Some(row) = input.unassigned.first() {
+        bail!(
+            "{} 거래처 코드가 없는 전표 또는 이월 차액이 있습니다. 위하고에서 거래처를 확인하세요.",
+            row.transaction.date
+        );
+    }
+    ensure!(!input.vendors.is_empty(), "마감일까지 거래처별 자료가 없습니다.");
+    let mut total = 0;
+    let mut books = Books::new();
+    let mut order = vec![];
+    for vendor in input.vendors {
+        let name = canonical(&vendor.name)?;
+        ensure!(
+            name != "거래처명 없음" && !books.contains_key(&name),
+            "거래처명 누락 또는 동명 거래처가 있습니다. {} [{}]",
+            name,
+            vendor.code
+        );
+        let book = books.entry(name.clone()).or_default();
+        let (mut debit, mut credit) = (0, 0);
+        count_money(&mut total, &[vendor.opening])?;
+        for tx in vendor.transactions {
+            count_money(&mut total, &[tx.debit, tx.credit])?;
+            debit += tx.debit;
+            credit += tx.credit;
+            book.adjustment |= tx.debit < 0 || tx.credit < 0;
+            let day = book.days.entry(tx.date).or_default();
+            day[0] += tx.debit;
+            day[1] += tx.credit;
+        }
+
+        order.push(name);
+        book.totals = Some([vendor.opening, debit, credit, vendor.opening + debit - credit]);
+    }
+    finish(books, order, end, purchases, total)
 }
