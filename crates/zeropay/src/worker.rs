@@ -454,9 +454,15 @@ impl App {
             ensure!(job.output.is_none(), "이미 엑셀 파일을 저장했습니다.");
             let job = job.clone();
             let proxy = self.proxy.clone();
+            let businesses = self
+                .state
+                .shops
+                .iter()
+                .filter_map(|s| s.portal_key.as_ref().map(|key| (s.id, key.business.clone())))
+                .collect();
             self.merging = true;
             std::thread::spawn(move || {
-                let _ = proxy.send_event(Event::Merged(job.id, report::merge(&job)));
+                let _ = proxy.send_event(Event::Merged(job.id, report::merge_checked(&job, Some(&businesses))));
             });
         } else {
             self.warn("자동 처리를 마쳤습니다. 남은 구간의 상태를 확인해 주세요.");
@@ -752,10 +758,21 @@ impl App {
     }
 
     fn verify(&self, path: PathBuf, period: Period) {
-        let Some(key) = self.portal.as_ref().map(|portal| portal.key) else { return };
+        let Some(portal) = self.portal.as_ref() else { return };
+        let key = portal.key;
+        let business = self
+            .state
+            .shops
+            .iter()
+            .find(|s| s.id == portal.shop_id)
+            .and_then(|s| s.portal_key.as_ref())
+            .map(|k| k.business.clone());
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let result = report::validate_period(&path, period);
+            let result = business
+                .as_deref()
+                .context("등록된 사업장 연결을 확인하세요.")
+                .and_then(|id| report::validate_business(&path, period, Some(id)));
             let _ = proxy.send_event(Event::Checked(key, path, result));
         });
     }

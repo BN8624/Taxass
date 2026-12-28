@@ -162,7 +162,30 @@ fn describe(unknown: &BTreeMap<String, usize>) -> String {
     format!("{}건({})", unknown.values().sum::<usize>(), each.join(", "))
 }
 
-fn read_bytes(bytes: &[u8], period: Option<Period>) -> Result<Table> {
+fn check_business(headers: &[String], rows: &[Vec<Data>], expected: Option<&str>) -> Result<()> {
+    let mut columns =
+        headers.iter().enumerate().filter(|(_, h)| matches!(key(h).as_str(), "사업자등록번호" | "사업자번호"));
+    let Some((col, _)) = columns.next() else {
+        ensure!(expected.is_none(), "사업자등록번호 열을 확인할 수 없습니다.");
+        return Ok(());
+    };
+    ensure!(columns.next().is_none(), "사업자등록번호 열이 중복됩니다.");
+    let mut first = None;
+    for row in rows {
+        let number = row.get(col).map(label).unwrap_or_default().replace(['-', ' '], "");
+        ensure!(
+            number.len() == 10 && number.bytes().all(|b| b.is_ascii_digit()),
+            "거래의 사업자등록번호를 확인하세요."
+        );
+        ensure!(first.get_or_insert_with(|| number.clone()) == &number, "서로 다른 사업자의 거래가 섞여 있습니다.");
+        if let Some(id) = expected {
+            ensure!(id.get(..10) == Some(number.as_str()), "연결한 사업자와 파일의 사업자등록번호가 다릅니다.");
+        }
+    }
+    Ok(())
+}
+
+fn read_bytes(bytes: &[u8], period: Option<Period>, expected: Option<&str>) -> Result<Table> {
     let mut rows = read_rows(bytes)?;
     let header_row = recognizable(&rows).context("결제내역 열을 확인할 수 없습니다.")?;
     if let Some(period) = period {
@@ -182,6 +205,7 @@ fn read_bytes(bytes: &[u8], period: Option<Period>) -> Result<Table> {
     let width = rows.iter().skip(header_row).map(Vec::len).max().unwrap_or(0);
     let mut headers: Vec<_> = rows[header_row].iter().map(label).collect();
     headers.resize(width, String::new());
+    let original_headers = headers.clone();
     let mut keys = std::collections::HashSet::new();
     for (i, header) in headers.iter_mut().enumerate() {
         if header.is_empty() {
@@ -206,6 +230,7 @@ fn read_bytes(bytes: &[u8], period: Option<Period>) -> Result<Table> {
         })
         .collect();
     ensure!(!rows.is_empty(), "다운로드 파일에 결제내역 행이 없습니다. 조회 결과를 확인해 주세요.");
+    check_business(&original_headers, &rows, expected)?;
     let date_col = date_column(&headers).context("거래일 열을 찾지 못했습니다.")?;
     let amount_col = ["결제(취소)금액", "결제금액", "거래금액", "승인금액", "금액"]
         .iter()
@@ -247,14 +272,18 @@ fn parse_money(text: &str) -> Option<f64> {
 }
 
 pub fn validate_period(path: &Path, period: Period) -> Result<[u8; 32]> {
+    validate_business(path, period, None)
+}
+
+pub fn validate_business(path: &Path, period: Period, expected: Option<&str>) -> Result<[u8; 32]> {
     let bytes = fs::read(path)?;
-    read_bytes(&bytes, Some(period))?;
+    read_bytes(&bytes, Some(period), expected)?;
     Ok(Sha256::digest(&bytes).into())
 }
 
 #[cfg(test)]
 fn read(path: &Path, period: Option<Period>) -> Result<Table> {
-    read_bytes(&fs::read(path)?, period)
+    read_bytes(&fs::read(path)?, period, None)
 }
 
 fn write_cell(sheet: &mut Worksheet, row: u32, col: u16, cell: &Data, date: &Format) -> Result<()> {
@@ -298,6 +327,10 @@ pub struct Merged {
 }
 
 pub fn merge(job: &Job) -> Result<Merged> {
+    merge_checked(job, None)
+}
+
+pub fn merge_checked(job: &Job, businesses: Option<&BTreeMap<uuid::Uuid, String>>) -> Result<Merged> {
     ensure!(job.segments.iter().all(|segment| segment.status.done()), "처리되지 않은 조회 구간이 있습니다.");
     let mut headers = vec!["상호".to_string()];
     let mut tables = Vec::new();
@@ -310,9 +343,12 @@ pub fn merge(job: &Job) -> Result<Merged> {
             if <[u8; 32]>::from(Sha256::digest(&bytes)) != receipt {
                 return Err(SourceChanged(index).into());
             }
-            let table = read_bytes(&bytes, Some(segment.period)).with_context(|| {
-                format!("{} {} ~ {} 원본 파일 확인 실패", segment.shop_name, segment.period.from, segment.period.to)
-            })?;
+            let expected = businesses
+                .map(|map| map.get(&segment.shop_id).map(String::as_str).context("등록된 사업장 연결을 확인하세요."))
+                .transpose()?;
+            let table = read_bytes(&bytes, Some(segment.period), expected).context(SourceChanged(index)).with_context(
+                || format!("{} {} ~ {} 원본 파일 확인 실패", segment.shop_name, segment.period.from, segment.period.to),
+            )?;
             let mapping: Vec<_> = table
                 .headers
                 .iter()
@@ -416,6 +452,31 @@ mod tests {
     use super::*;
     use crate::state::{Period, Shop};
     use uuid::Uuid;
+
+    #[test]
+    fn mixed_businesses_cannot_be_verified_or_merged() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let path = d.path().join("source.csv");
+        let period = Period::from_months("2026-01", "2026-01")?;
+        let shop = Shop { id: Uuid::new_v4(), name: "가상".into(), secret: None, portal_key: None };
+        let mut job = Job::new(period, d.path().into(), &[shop])?;
+        fs::write(
+            &path,
+            "거래일,사업자등록번호,결제금액,거래상태\n2026-01-01,000-00-00000,100,결제완료\n2026-01-02,0000000001,200,환불\n",
+        )?;
+        assert!(validate_period(&path, period).is_err());
+        witness(&mut job, 0, &path)?;
+        assert!(merge(&job).is_err());
+        fs::write(&path, "거래일,사업자등록번호,결제금액\n2026-01-01,000-00-00000,100\n")?;
+        validate_business(&path, period, Some("00000000000000"))?;
+        assert!(validate_business(&path, period, Some("00000000010000")).is_err());
+        witness(&mut job, 0, &path)?;
+        let wrong = BTreeMap::from([(job.segments[0].shop_id, "00000000010000".into())]);
+        assert!(merge_checked(&job, Some(&wrong)).is_err());
+        fs::write(&path, "거래일,결제금액\n2026-01-01,100\n")?;
+        assert!(validate_business(&path, period, Some("00000000000000")).is_err());
+        Ok(())
+    }
 
     fn witness(job: &mut Job, index: usize, path: &Path) -> Result<()> {
         job.segments[index].source_digest = Some(Sha256::digest(fs::read(path)?).into());
