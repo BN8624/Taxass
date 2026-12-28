@@ -2032,6 +2032,70 @@
     }
   }
 
+  // 급여 표와 맞춰 볼 예수금·가지급금·미수금 원장. 계정별원장은 기수가 아니라 날짜로 답해 여러 기수를 한 번에 준다
+  // (2026-12-24 확인). 기수 첫날부터 물어야 이월이 맞으므로 전년도 1월 1일이 든 기수의 첫날부터 받는다. [PAY-D22]
+  const TAX_ACCOUNTS = ["25400", "13700", "12000"];
+  function taxPeriod(range, calendar) {
+    const start = range.from.slice(4);
+    return { from: `${calendar - (start === "0101" ? 1 : 2)}${start}`, to: `${calendar}1231` };
+  }
+  async function runTax(ui) {
+    running = true;
+    stopped = false;
+    stopReason = DISCONNECTED;
+    try {
+      const { keys, range, gisu } = scope.vatTab;
+      const { from, to } = taxPeriod(range, scope.calendar);
+      ui.status("원장 조회 중");
+      const book = await wehago(keys, "/smarta/sabk0107/print/", { ...ledgerSearch(from, to), cd_acctits: TAX_ACCOUNTS.join(",") }, true);
+      const dot = (d) => `${d.slice(0, 4)}.${d.slice(4, 6)}.${d.slice(6)}`;
+      if (words(book?.parameter?.["@@DA_DATE"]).replace(/\s/g, "") !== `${dot(from)}~${dot(to)}`) {
+        throw new ApiError("원장 자료의 조회기간이 요청한 기간과 다릅니다.");
+      }
+      // 세 계정에 전표가 하나도 없으면 표 자체가 오지 않는다.
+      const table = book?.tables?.DataTable;
+      const all = table == null ? [] : list(table, "계정별 원장");
+      if (all.length && flat(words(book.parameter["@@CO_NM"]).replace(/^\s*회사명\s*:/, "")) !== flat(scope.company)) {
+        throw new ApiError("원장 자료의 업체명이 위하고 메인화면과 다릅니다.");
+      }
+      const lines = [];
+      // 가지급금·미수금 기초잔액. 전표가 받은 기간보다 앞에 있는 환급은 여기에 있어야 한다. 줄이 없으면 0이다.
+      let opening = 0;
+      for (const r of all) {
+        const code = accountCode(r);
+        if (!TAX_ACCOUNTS.includes(code)) throw new ApiError("요청하지 않은 계정이 원장에 있습니다.");
+        const date = words(r.da_date_all).trim();
+        if (!date) {
+          if (code !== TAX_ACCOUNTS[0] && flat(words(r.nm_remark)) === "전기이월") {
+            opening += ledgerWon(r.mn_bungae_cha || 0) - ledgerWon(r.mn_bungae_dae || 0);
+          }
+          continue;
+        }
+        ledgerDate(date);
+        if (date < from || date > to) throw new ApiError("조회기간 밖의 전표가 있습니다.");
+        lines.push([code, date, words(r.nm_remark), ledgerWon(r.mn_bungae_cha || 0), ledgerWon(r.mn_bungae_dae || 0)]);
+      }
+      ui.status("원장 합계 확인 중");
+      const codes = [...new Set(all.map(accountCode))];
+      let verified = false;
+      try {
+        const sheet = await wehago(keys, "/smarta/sacl0104/account/", {
+          div: 1, ac_start_date: from, search_date: to, yn_private: 1, yn_netamount: 1,
+        });
+        verified = !codes.length || ledgerTrial(book, sheet, codes).trial.state === "match";
+      } catch (e) {
+        if (e.message === CHANGED) throw e;
+      }
+      front();
+      await tell({ type: "taxBook", from, to, gisu, start: range.from, verified, opening, lines });
+      ui.log(`원장 ${lines.length}줄을 받았습니다.`);
+      return { todo: [] };
+    } finally {
+      running = false;
+      ui.status("끝");
+    }
+  }
+
   // ---------- 진행 창(받는 동안 이 탭에 띄운다) ----------
   function makePanel(heading = "Taxass 급여 받기") {
     const box = document.createElement("div");
@@ -2156,6 +2220,32 @@
           !msg.codes.every(c => token.accounts.get(c)?.selectable)) return reply({ started: false, error: "대조할 계정을 다시 선택하세요." });
       scope = { ...msg, vat: true, ledger: token };
       start(scope, runLedger, "Taxass 거래처원장 받기");
+      reply({ started: true });
+    } else if (msg.type === "probeTax") {
+      confirmed = null;
+      const m = VAT_TITLE.exec(document.title);
+      const range = fiscalRange();
+      if (running || !m || !/^\d+기$/.test(m[1]) || !HOSTS.includes(location.origin)) {
+        return reply({ error: "위하고 회계 메인화면(기수 표시)을 열어 주세요." });
+      }
+      if (!range) return reply({ error: "위하고 주소의 기수와 화면 기수가 다릅니다. 업체 메인화면을 새로 열어 주세요." });
+      try {
+        confirmed = { nonce: crypto.randomUUID(), href: location.href, title: document.title, range, gisu: parseInt(m[1], 10), keys: companyKeys(null) };
+      } catch (e) {
+        return reply({ error: e.message });
+      }
+      reply({ nonce: confirmed.nonce, year: Number(range.year), company: m[2].trim() });
+    } else if (msg.type === "runTax") {
+      const token = confirmed;
+      confirmed = null;
+      if (running) return reply({ started: false, error: "이미 받는 중입니다." });
+      if (!token?.keys || token.accounts || token.nonce !== msg.nonce || token.href !== location.href ||
+          token.title !== document.title || Number(token.range.year) !== msg.year ||
+          VAT_TITLE.exec(document.title)?.[2].trim() !== msg.company || !Number.isInteger(msg.calendar)) {
+        return reply({ started: false, error: CHANGED });
+      }
+      scope = { ...msg, vat: true, vatTab: token };
+      start(scope, runTax, "Taxass 원장 받기");
       reply({ started: true });
     } else if (msg.type === "probeVat") {
       const m = VAT_TITLE.exec(document.title);

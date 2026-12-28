@@ -13,11 +13,13 @@ pub mod interest;
 pub mod ledger;
 pub mod output;
 pub mod review;
+pub mod shift;
 pub mod source;
+pub mod tax;
 pub mod xml;
 
 pub use interest::{Payout, PayoutKind};
-pub use ledger::{Exit, Halves, LABELS, Ledger, Moved, PaidLater, Settlement};
+pub use ledger::{Exit, Halves, LABELS, Ledger, Moved, PaidLater, RetirementPaid, Settlement};
 pub use output::{CHECK_KEY, REVIEW_KEY, guide_lines, prior_december_missing, save, workbook_bytes};
 pub use review::{Employee, EmployeeMonth, Flag};
 pub use source::{

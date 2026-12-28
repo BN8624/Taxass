@@ -655,6 +655,9 @@ fn receiving_deferred_pay_also_brings_the_prior_december() {
 }
 
 fn texts(t: &mut PayrollTab) -> Vec<String> {
+    texts_at(t, 800.)
+}
+fn texts_at(t: &mut PayrollTab, height: f32) -> Vec<String> {
     fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
         match shape {
             egui::Shape::Text(s) => out.push(s.galley.job.text.clone()),
@@ -665,7 +668,7 @@ fn texts(t: &mut PayrollTab) -> Vec<String> {
     let ctx = egui::Context::default();
     let mut out = vec![];
     for _ in 0..2 {
-        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100., 800.)));
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100., height)));
         let mut full = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| t.ui(ui));
         full.textures_delta.clear();
         out.clear();
@@ -777,7 +780,7 @@ fn receiving_daily_pay_that_follows_the_salary_brings_last_december_separately()
     let (year, last) = (copy("가상상사-일용직-2024.xlsx"), copy("가상상사-일용직-2023.xlsx"));
     let run = |files: Vec<PathBuf>, results: &[(&str, &str)]| {
         let mut t = tab();
-        (t.semiannual, t.deferred, t.daily_follows) = (true, true, true);
+        (t.semiannual, t.deferred) = (true, true);
         t.open_book(employee("002"), 2024).unwrap();
         let b = t.selected().unwrap();
         assert!(b.fetch_prior_daily(t.period));
@@ -824,32 +827,16 @@ fn receiving_daily_pay_that_follows_the_salary_brings_last_december_separately()
 }
 
 #[test]
-fn the_daily_filing_choice_shows_only_for_deferred_half_year_books() {
+fn a_deferred_book_never_asks_how_daily_pay_is_grouped_and_asks_for_last_december() {
     let mut t = tab();
-    t.book = None;
-    t.show_setup = true;
-    let shown = |t: &mut PayrollTab| texts(t).iter().any(|s| s == "급여 귀속월에 맞춤");
-    (t.semiannual, t.deferred) = (true, false);
-    assert!(!shown(&mut t));
-    t.deferred = true;
-    assert!(shown(&mut t));
-    t.semiannual = false;
-    assert!(!shown(&mut t));
-}
-
-#[test]
-fn an_open_deferred_book_shows_the_daily_choice_and_switching_asks_for_last_december() {
-    let mut t = tab();
-    assert!(!texts(&mut t).iter().any(|s| s == "급여 귀속월에 맞춤"), "당월지급 장부에는 없다");
     (t.semiannual, t.deferred) = (true, true);
     t.open_book(employee("002"), 2024).unwrap();
     for view in [View::Sources, View::Summary] {
         t.view = view;
-        assert!(texts(&mut t).iter().any(|s| s == "급여 귀속월에 맞춤"));
+        let seen = texts(&mut t);
+        assert!(!seen.iter().any(|s| s == "지급월대로" || s == "급여 귀속월에 맞춤"), "{seen:?}");
     }
-    t.set_daily_basis(true).unwrap();
-    assert!(t.selected().unwrap().ledger().daily_follows);
-    assert!(t.status.contains("전년도 12월 일용직"));
+    t.view = View::Sources;
     assert!(texts(&mut t).iter().any(|s| s == "전년도 12월 일용직 확인 필요"));
 }
 
@@ -901,6 +888,7 @@ fn the_return_window_compares_without_touching_the_book_or_the_checkbox() {
         name: "가상상사".into(),
         representative: None,
         semiannual: true,
+        amended: false,
         earned: (2024, 7),
         paid: (2024, 12),
         rows: vec![],
@@ -939,4 +927,211 @@ fn the_return_window_compares_without_touching_the_book_or_the_checkbox() {
     t.period = Period::All;
     r.name = "다른상사".into();
     assert!(shown(&mut t, &r).iter().any(|s| s.contains("신고서의 업체는 ‘다른상사’")));
+}
+
+fn tax_line(date: &str, memo: &str, debit: i64, credit: i64) -> payroll::tax::Line {
+    let account = if debit > 0 { "13700" } else { "25400" };
+    payroll::tax::Line { account: account.into(), date: date.parse().unwrap(), memo: memo.into(), debit, credit }
+}
+fn tax_book(lines: Vec<payroll::tax::Line>) -> Event {
+    Event::TaxBook(payroll_link::TaxBook {
+        from: "2022-10-01".parse().unwrap(),
+        to: "2024-12-31".parse().unwrap(),
+        verified: true,
+        gisu: 14,
+        start: "2024-10-01".parse().unwrap(),
+        opening: 0,
+        lines,
+    })
+}
+fn daily_file() -> PathBuf {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("taxass-tax-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("가상상사-일용직-2024.xlsx");
+    std::fs::copy(fixture("일용직급여.xlsx"), &path).unwrap();
+    path
+}
+fn drop_file(path: &Path) {
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+/// 일용직만 든 장부와, 그 값과 같은 원장 줄
+fn daily_book() -> (PayrollTab, Vec<payroll::tax::Line>) {
+    let mut t = tab();
+    let file = daily_file();
+    receive(&mut t, &["daily"], vec![file.clone()], &[], &[], &[]);
+    drop_file(&file);
+    let v = &t.selected().unwrap().ledger().v;
+    let mut lines = vec![];
+    for (m, row) in v.iter().enumerate().skip(1) {
+        for (tax, memo) in ["일용직 소득세예수", "일용직 지방소득세예수"].into_iter().enumerate() {
+            let won = row[15 + tax].unwrap_or(0);
+            if won != 0 {
+                lines.push(tax_line(&format!("2024-{m:02}-28"), memo, 0, won));
+            }
+        }
+    }
+    assert!(lines.len() > 1, "시험 자료에 일용직 세금이 있어야 한다");
+    lines.push(tax_line("2024-12-31", "12월분 고용보험예수", 0, 900));
+    (t, lines)
+}
+
+#[test]
+fn the_ledger_follows_the_payroll_receive_and_never_touches_the_book() {
+    let (mut t, mut lines) = daily_book();
+    let version = t.selected().unwrap().version();
+    let (link, mut sent) = Link::connected();
+    let link = Arc::new(link);
+    t.wehago = Some(Wehago { link: link.clone(), extension: Ok(PathBuf::new()), register_error: None });
+    t.chosen = [false; 6];
+    t.start_fetch();
+    assert!(sent.try_recv().unwrap().contains("probeTax"));
+    link.push_for_test(Event::Site { company: "가상상사".into(), year: 2024, tab_id: 7 });
+    t.poll_fetch();
+    assert_eq!(t.error, "");
+
+    let event = |t: &mut PayrollTab, events: Vec<Event>| {
+        t.fetch = Fetch { wait: Some(Wait::ledger()), ..Fetch::default() };
+        t.fetch.tax.running = true;
+        poll(t, events);
+    };
+    event(&mut t, vec![Event::Started, tax_book(lines.clone()), done(vec![], &[], &[])]);
+    assert!(!t.is_busy() && t.error.is_empty(), "{}", t.error);
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s == "원장: 13기 1~9월 · 14기 10~12월"), "{seen:?}");
+    t.view = View::Summary;
+    t.render().unwrap();
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s == "원장과 모두 같음"), "{seen:?}");
+    for s in ["전년도에서 넘어옴", "지방세", "원장에서 자동으로 채움"] {
+        assert!(seen.iter().any(|x| x == s), "{s} {seen:?}");
+    }
+
+    let mut short = lines.clone();
+    short.push(payroll::tax::Line { account: "12000".into(), ..tax_line("2024-01-10", "갑근세 대체", 0, 500) });
+    event(&mut t, vec![tax_book(short), done(vec![], &[], &[])]);
+    t.render().unwrap();
+    let seen = texts_at(&mut t, 1400.);
+    for s in [
+        "세금 칸은 원장과 같음 · 확인할 것 1건",
+        "넘어온 환급 중 500원은 원장에서 근거를 찾지 못해 쓴 금액으로 셈했습니다",
+    ] {
+        assert!(seen.iter().any(|x| x == s), "{s} {seen:?}");
+    }
+
+    lines[0].credit += 10;
+    lines.push(tax_line("2024-03-10", "가상을", 0, 77));
+    event(&mut t, vec![tax_book(lines), done(vec![], &[], &[])]);
+    t.render().unwrap();
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s == "원장과 세금 1칸 다름 · 확인할 것 1건"), "{seen:?}");
+    let tax = t.preview.as_mut().unwrap().tax.as_mut().unwrap();
+    assert_eq!(tax.marks.iter().map(|m| m.len()).sum::<usize>(), 1);
+    tax.list = true;
+    tax.shown = Some((0, egui::pos2(300., 300.)));
+    let seen = texts(&mut t);
+    for s in ["확인할 것", "차이", "-10"] {
+        assert!(seen.iter().any(|x| x == s), "{s} {seen:?}");
+    }
+    // 표를 자르지 않고 마지막 줄까지 편 뒤 환급과 신고 마감이 이어진다.
+    let preview = t.preview.as_mut().unwrap();
+    (preview.tax.as_mut().unwrap().shown, preview.sheet) = (None, 0);
+    let last = preview.cells[0].1.iter().rev().flatten().find(|c| c.0.len() > 1).unwrap().0.clone();
+    let seen = texts_at(&mut t, 1400.);
+    let at = |s: &str| seen.iter().rposition(|x| x == s).unwrap_or_else(|| panic!("{s} {seen:?}"));
+    assert!(at(&last) < at("전년도에서 넘어옴") && at("전년도에서 넘어옴") < at("상반기 확정마감"));
+    assert!(t.selected().unwrap().version() == version, "원장은 장부를 바꾸지 않는다");
+
+    let office = t.selected().unwrap().office().clone();
+    t.tax = None;
+    t.open_book(office, 2024).unwrap();
+    assert!(t.tax.is_some(), "다시 열어도 받은 원장이 남아 있다");
+}
+
+#[test]
+fn a_ledger_that_fails_or_belongs_to_another_company_keeps_payroll_and_the_old_ledger() {
+    let (mut t, lines) = daily_book();
+    for (events, why) in [
+        (vec![Event::Refused("회계 메인화면을 열어 주세요.".into())], "회계 메인화면"),
+        (vec![Event::Site { company: "가상다른".into(), year: 2024, tab_id: 7 }], "가상다른"),
+        (vec![tax_book(lines), Event::Failed("끊김".into())], "끊김"),
+        (vec![done(vec![], &[], &[])], "오지 않았습니다"),
+    ] {
+        t.error.clear();
+        t.fetch = Fetch { wait: Some(Wait::ledger()), ..Fetch::default() };
+        t.fetch.tax.running = true;
+        poll(&mut t, events);
+        assert!(t.error.contains(why) && t.error.contains("급여 장부는 그대로"), "{}", t.error);
+        assert!(!t.is_busy() && t.tax.is_none());
+    }
+    assert!(t.selected().unwrap().ledger().has_daily);
+}
+
+#[test]
+fn after_payroll_arrives_the_ledger_is_asked_for_only_when_chosen() {
+    for wanted in [true, false] {
+        let mut t = tab();
+        let version = t.selected().unwrap().version();
+        t.fetch = Fetch {
+            wait: Some(Wait::page()),
+            kinds: vec!["daily"],
+            target: Some((version, t.period)),
+            ..Fetch::default()
+        };
+        t.fetch.tax.wanted = wanted;
+        let (link, mut sent) = Link::connected();
+        let link = Arc::new(link);
+        let file = daily_file();
+        link.push_for_test(done(vec![file.clone()], &[], &[("daily", "got")]));
+        t.wehago = Some(Wehago { link, extension: Ok(PathBuf::new()), register_error: None });
+        t.poll_fetch();
+        drop_file(&file);
+        assert!(t.selected().unwrap().ledger().has_daily, "{}", t.error);
+        assert_eq!(sent.try_recv().is_ok_and(|s| s.contains("probeTax")), wanted);
+        assert_eq!(t.is_busy(), wanted);
+    }
+}
+
+// [PAY-D23]
+#[test]
+fn pay_in_another_half_is_shown_below_the_table_only_when_there_is_any() {
+    use payroll::filing::{Batch, Change};
+    let line = |paid: &str, pay: &str| {
+        ["가상갑", "800101-*******", "", "2024-06", paid, pay, "15000", "1500"].map(String::from)
+    };
+    let head = ["소득자명", "주민(외국인)등록번호", "", "귀속년월", "지급년월일", "지급액", "소득세", "지방소득세"];
+    let seen = |second: &str| {
+        let rows = [
+            head.map(String::from),
+            line("2024-06-30", "700000"),
+            line("2024-06-30", "300000"),
+            line(second, "500000"),
+        ];
+        let sheet = payroll::Sheet {
+            path: "가상상사-사업소득-2024.xlsx".into(),
+            kind: payroll::BUSINESS,
+            month: 0,
+            payroll_year: 2024,
+            employer: "가상상사".into(),
+            date1904: false,
+            rows: (1..).zip(rows).map(|(i, r)| (i, (1..).zip(r).filter(|v| !v.1.is_empty()).collect())).collect(),
+        };
+        let mut t = tab();
+        let batch = Batch { files: &[sheet], mapped: true, ..Default::default() };
+        t.db.as_mut().unwrap().change(t.book.as_mut().unwrap(), Change::Import(Period::All, batch)).unwrap();
+        t.view = View::Summary;
+        texts(&mut t);
+        let sheets = &t.preview.as_ref().unwrap().cells;
+        let other = sheets.iter().position(|(n, _)| n == payroll::output::OTHER_SHEET).unwrap();
+        t.preview.as_mut().unwrap().sheet = other;
+        texts_at(&mut t, 1400.)
+    };
+    let split = seen("2024-07-10");
+    for text in
+        ["* 귀속과 다른 반기에 지급한 건", "6 *", "6월 귀속 · 7/10 지급 → 하반기 신고서", "상반기 신고서", "1,000,000"]
+    {
+        assert!(split.iter().any(|s| s == text), "{text} {split:?}");
+    }
+    assert!(!seen("2024-06-30").iter().any(|s| s.contains('*')));
 }

@@ -187,8 +187,7 @@ impl PayrollTab {
         match (self.semiannual, self.deferred) {
             (false, _) => "월별",
             (true, false) => "반기 · 당월지급",
-            (true, true) if self.daily_follows => "반기 · 익월지급 · 일용직은 급여 귀속월에 맞춤",
-            (true, true) => "반기 · 익월지급 · 일용직은 지급월대로",
+            (true, true) => "반기 · 익월지급",
         }
     }
 
@@ -315,11 +314,20 @@ impl PayrollTab {
 
     pub(super) fn start_fetch(&mut self) {
         let kinds = fetch_kinds(&self.chosen);
-        if kinds.is_empty() || self.fetch.wait.is_some() {
+        if self.fetch.wait.is_some() {
+            return;
+        }
+        if kinds.is_empty() {
+            if self.tax_on && self.book.is_some() {
+                self.fetch = Fetch::default();
+                self.error.clear();
+                self.begin_tax();
+            }
             return;
         }
         self.retry = None;
         self.begin_fetch(kinds, None);
+        self.fetch.tax.wanted = self.tax_on;
     }
 
     /// 받는 중에 사용자가 멈춘다. 받은 파일은 장부에 넣지 않고 도우미가 지운다.
@@ -329,7 +337,12 @@ impl PayrollTab {
         }
         self.wehago().link.stop();
         self.fetch.status.clear();
-        self.fetch.log.push(("받기를 멈췄습니다. 이번에 받은 파일은 장부에 넣지 않았습니다.".into(), true));
+        let text = if std::mem::take(&mut self.fetch.tax.running) {
+            "원장 받기를 멈췄습니다. 급여 장부는 그대로입니다."
+        } else {
+            "받기를 멈췄습니다. 이번에 받은 파일은 장부에 넣지 않았습니다."
+        };
+        self.fetch.log.push((text.into(), true));
     }
 
     pub(super) fn retry_fetch(&mut self, r: Retry) {
@@ -650,6 +663,12 @@ impl PayrollTab {
             if self.fetch.wait.is_none() {
                 break;
             }
+            if self.fetch.tax.running {
+                if let Err(e) = self.tax_event(e) {
+                    self.tax_failed(e);
+                }
+                continue;
+            }
             let r = match e {
                 Event::Site { company, year, tab_id } => self.site(company, year, tab_id),
                 Event::Failed(e) => Err(e),
@@ -659,7 +678,11 @@ impl PayrollTab {
                 }
                 Event::Done { files, empty, results, .. } => {
                     self.fetch.wait = None;
-                    self.finish(&files, &empty, &results)
+                    let done = self.finish(&files, &empty, &results);
+                    if done.is_ok() && self.fetch.tax.wanted {
+                        self.begin_tax();
+                    }
+                    done
                 }
                 _ => continue,
             };

@@ -309,7 +309,7 @@ impl Changes {
     }
 }
 
-fn append(parent: &mut Element, child: Element) -> usize {
+pub(super) fn append(parent: &mut Element, child: Element) -> usize {
     let n = parent.elements().count();
     parent.push(child);
     parent.set_attr("count", n + 1);

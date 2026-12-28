@@ -24,6 +24,7 @@ impl Default for Dialog {
 
 fn filed(r: &Withholding) -> Filed {
     Filed {
+        amended: r.amended,
         semiannual: r.semiannual,
         earned: r.earned,
         paid: r.paid,
@@ -112,7 +113,7 @@ impl Dialog {
         match &self.state {
             State::Pick => {
                 ui.label(
-                    "위하고에서 PDF로 저장한 원천징수이행상황신고서(정기신고)를 고르거나 이 창에 끌어다 놓으세요.",
+                    "위하고에서 PDF로 저장한 원천징수이행상황신고서(정기·기한후·수정신고)를 고르거나 이 창에 끌어다 놓으세요.",
                 );
                 ui.label(RichText::new("장부와 비교만 합니다. PDF의 값은 장부에 넣지 않습니다.").color(style::MUTED));
             }
@@ -144,6 +145,8 @@ impl Dialog {
                         if l.semiannual {
                             head.push_str(if l.deferred { " · 익월지급" } else { " · 당월지급" });
                         }
+                        let kind = if r.amended { "수정신고" } else { "정기신고(기한후 포함)" };
+                        head.push_str(&format!(" · {kind} · {}과 비교", c.basis));
                         ui.label(RichText::new(head).color(style::MUTED));
                         show(ui, &c);
                     }

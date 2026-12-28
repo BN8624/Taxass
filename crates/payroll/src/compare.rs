@@ -1,7 +1,7 @@
-//! 원천징수이행상황신고서(정기신고)와 장부의 대조. 신고서 값은 비교에만 쓰고 장부에 넣지 않는다. [PAY-D20]
+//! 원천징수이행상황신고서와 장부의 대조. 정기·기한후신고는 당초 신고값, 수정신고는 정정값과 비교한다. 신고서 값은 비교에만 쓰고 장부에 넣지 않는다. [PAY-D20]
 //! 인원은 참고로만 보인다(사용자 2026-12-24 "인원은 신고서랑 같을 필요없어").
 use crate::filing::{Book, Period, SETTLEMENT_MONTH, Status};
-use crate::{PayoutKind, TYPES, num};
+use crate::{Ledger, PayoutKind, TYPES, num};
 
 /// 신고서 한 줄. 읽지 못한 칸은 Err다.
 #[derive(Debug, Clone)]
@@ -13,6 +13,7 @@ pub struct FiledRow {
 
 #[derive(Debug, Clone)]
 pub struct Filed {
+    pub amended: bool,
     pub semiannual: bool,
     pub earned: (i32, u32),
     pub paid: (i32, u32),
@@ -73,6 +74,8 @@ impl Line {
 #[derive(Debug, Clone)]
 pub struct Comparison {
     pub period: Period,
+    /// 비교한 장부 값의 이름
+    pub basis: &'static str,
     pub lines: Vec<Line>,
     pub notes: Vec<String>,
 }
@@ -85,8 +88,7 @@ impl Comparison {
 
 type Amounts = [Option<i64>; 3];
 
-fn daily(book: &Book, months: impl Iterator<Item = usize>) -> Amounts {
-    let l = book.ledger();
+fn daily(l: &Ledger, months: impl Iterator<Item = usize>) -> Amounts {
     let mut out = [0; 3];
     for m in months {
         for (sum, c) in out.iter_mut().zip([13, 14, 15]) {
@@ -98,7 +100,12 @@ fn daily(book: &Book, months: impl Iterator<Item = usize>) -> Amounts {
 
 pub fn compare(book: &Book, filed: &Filed) -> Result<Comparison, String> {
     let p = filed.period(book)?;
-    let l = book.ledger();
+    let l = &if filed.amended { book.ledger().clone() } else { book.original()? };
+    let basis = match (book.locked(p), filed.amended) {
+        (false, _) => "장부의 지금 값",
+        (true, false) => "마감한 당초 신고값",
+        (true, true) => "정정값",
+    };
     let of = |k: usize| (0..=12).filter(move |&m| p.contains(book.column_month(k, m)));
     let sum = |k: usize, c: usize| -> i64 { of(k).map(|m| l.v[m][c].unwrap_or(0)).sum() };
     let mut notes = Vec::new();
@@ -147,7 +154,16 @@ pub fn compare(book: &Book, filed: &Filed) -> Result<Comparison, String> {
         Some(retired.iter().map(|r| r[0]).sum()),
         Some(retired.iter().map(|r| r[1]).sum()),
     ];
-    let income = |k: usize, c: usize| [c, c + 1, c + 2].map(|c| Some(sum(k, c)));
+    // 지급 반기가 다른 건은 지급일의 신고서로 옮긴다. 인원은 참고라 옮기지 않는다. [PAY-D23]
+    let moved = |k: usize, v: Amounts| -> Amounts {
+        let by = match p {
+            Period::First => l.shifted(k, 1),
+            Period::Second => l.shifted(k, 2),
+            _ => return v,
+        };
+        [v[0], v[1].zip(by[0]).map(|(a, b)| a + b), v[2].zip(by[1]).map(|(a, b)| a + b)]
+    };
+    let income = |k: usize, c: usize| moved(k, [c, c + 1, c + 2].map(|c| Some(sum(k, c))));
     // 다음 해 1월 지급은 마감에서만 12월에 두며, 반기 신고서로는 다음 해 상반기다.
     let payouts = |kind: PayoutKind| -> Amounts {
         let now: Vec<_> = l
@@ -160,12 +176,12 @@ pub fn compare(book: &Book, filed: &Filed) -> Result<Comparison, String> {
         let sum = |i: usize| now.iter().map(|x| x.amounts[i]).sum();
         [Some(people.len() as i64), Some(sum(0)), Some(sum(1))]
     };
-    let daily_now = daily(book, of(1));
+    let daily_now = daily(l, of(1));
     let add =
         |parts: &[Amounts]| -> Amounts { [None, parts.iter().map(|a| a[1]).sum(), parts.iter().map(|a| a[2]).sum()] };
     let labor = add(&[salary, exits, daily_now, settled]);
     let rest = [
-        ("A20", "퇴직소득", retirement),
+        ("A20", "퇴직소득", moved(5, retirement)),
         ("A30", "사업소득", income(2, 17)),
         ("A40", "기타소득", income(3, 21)),
         ("A50", "이자소득", payouts(PayoutKind::Interest)),
@@ -190,12 +206,14 @@ pub fn compare(book: &Book, filed: &Filed) -> Result<Comparison, String> {
         .collect();
 
     if lines.iter().any(|x| x.code == "A03" && !x.matches())
-        && l.semiannual
-        && l.deferred
-        && let Some((name, other)) = other_daily_basis(book, p)
-        && [1, 2].iter().all(|&c| filed.value("A03", c).ok() == other[c])
+        && l.daily_follows_pay()
+        && let (months, name) = if p == Period::First { (1..=6, "1~6월") } else { (7..=12, "7~12월") }
+        && let by_pay = daily(l, months)
+        && [1, 2].iter().all(|&c| filed.value("A03", c).ok() == by_pay[c])
     {
-        notes.push(format!("일용직 신고를 ‘{name}’(으)로 바꿔 계산하면 신고서의 일용근로와 같습니다."));
+        notes.push(format!(
+            "신고서의 일용근로는 {name} 일용직과 같습니다. 급여와 같은 귀속월이 아니라 지급월로 신고한 것일 수 있습니다."
+        ));
     }
     for (code, label) in [
         ("A47", "연금소득"),
@@ -222,27 +240,16 @@ pub fn compare(book: &Book, filed: &Filed) -> Result<Comparison, String> {
     if l.exits.iter().any(|e| e.month.is_none()) {
         notes.push("퇴사월을 정하지 못한 중도퇴사자가 있어 대조에서 빠졌습니다.".into());
     }
-    for (paid, kind) in l.paid_later.iter().zip([TYPES[2], TYPES[3]]) {
-        if l.semiannual && paid.as_ref().is_some_and(|x| !x.crossing.is_empty()) {
-            notes.push(format!("{kind}에 귀속월과 다른 반기에 지급한 건이 있어 신고서와 다를 수 있습니다."));
+    for k in [2, 3] {
+        if l.shifts().iter().any(|s| s.kind == k && s.amounts[1].is_none()) {
+            notes.push(format!(
+                "{0}에 다른 반기에 지급한 건의 세액이 장부에 없습니다. ‘위하고에서 받기’로 {0}을 다시 받으세요.",
+                TYPES[k]
+            ));
         }
     }
     if l.payouts.iter().any(|x| x.kind == PayoutKind::Unknown) {
         notes.push("이자인지 배당인지 알 수 없는 지급이 있어 대조에서 빠졌습니다.".into());
     }
-    Ok(Comparison { period: p, lines, notes })
-}
-
-/// 일용직 신고 기준을 지금과 반대로 했을 때의 금액. 전년도 12월 일용직을 모르면 `맞춤` 쪽은 짐작하지 않는다.
-fn other_daily_basis(book: &Book, p: Period) -> Option<(&'static str, Amounts)> {
-    let l = book.ledger();
-    let first = p == Period::First;
-    if l.daily_follows {
-        let months = if first { 1..=6 } else { 7..=12 };
-        return Some(("지급월대로", daily(book, months)));
-    }
-    if first && l.v[0][14].is_none() {
-        return None;
-    }
-    Some(("급여 귀속월에 맞춤", daily(book, if first { 0..=5 } else { 6..=11 })))
+    Ok(Comparison { period: p, basis, lines, notes })
 }

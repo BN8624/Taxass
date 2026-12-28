@@ -1930,3 +1930,93 @@ test("카드매출: 에고라이트도 같은 작업공간·탭의 조회 전후
     assert.match(result.error,/확인|달라/);
   }
 });
+
+const TAX_RUN = { ...VAT_RUN, type: "runTax", calendar: 2026 };
+function taxServer(b, open, asked, change = () => {}) {
+  const row = (cd_acctit, date, nm_remark, debit, credit, balance) => ({
+    cd_acctit, nm_acctit: cd_acctit, da_date_all: date, da_date: date, nm_remark, cd_trade: "",
+    mn_bungae_cha: debit, mn_bungae_dae: credit, mn_balance: balance,
+  });
+  const data = {
+    [ACCOUNT_PRINT]: {
+      parameter: { "@@CO_NM": "회사명:가상상사", "@@DA_DATE": `${dot(asked[0])} ~ ${dot(asked[1])}` },
+      tables: { DataTable: [
+        row("25400", "20260131", "1월분 갑근세예수", 0, 1000, 1000),
+        row("25400", "", "[ 월 계 ]", 0, 1000, 1000),
+        row("13700", "", "전 기 이 월", 500, 0, 500),
+        row("13700", "20260228", "연말정산 갑근세환급액", 300, 0, 800),
+        row("12000", "", "전기이월", 0, 40, -40),
+      ] },
+    },
+    [TRIAL]: { main_rows: [
+      { gubun: 3, cd_acctit: "25400", llp: 0, rrp: 1000 },
+      { gubun: 3, cd_acctit: "13700", llp: 800, rrp: 0 },
+      { gubun: 3, cd_acctit: "12000", llp: 0, rrp: 40 },
+    ] },
+  };
+  change(data);
+  const s = vatServer(b, ({ u }) => data[u.pathname] ?? 404);
+  b.env.location.hash = b.env.location.hash.replace("2026010120261231", open.join(""));
+  return s;
+}
+
+for (const [name, open, asked, year] of [
+  ["12월 법인", ["20260101", "20261231"], ["20250101", "20261231"], 2026],
+  ["9월말 법인", ["20261001", "20270930"], ["20241001", "20261231"], 2026],
+  ["9월말 법인의 앞 기수", ["20251001", "20260930"], ["20241001", "20261231"], 2025],
+]) {
+  test("급여 원장: 전년도 1월 1일이 든 기수의 첫날부터 그 해 끝까지 조회만 한다 " + name, async () => {
+    const b = await vatBrowser();
+    const s = taxServer(b, open, asked);
+    assert.equal((await b.send({ type: "probeTax", id: 1 })).year, year);
+    assert.equal((await b.send({ ...TAX_RUN, year })).type, "started");
+    const done = await settled(b);
+    assert.equal(done.type, "done");
+    assert.deepEqual(Array.from(done.files), []);
+    const book = JSON.parse(JSON.stringify(b.sent.find((m) => m.type === "taxBook")));
+    assert.deepEqual(book, {
+      id: 2, type: "taxBook", from: asked[0], to: asked[1], gisu: 45, start: open[0], verified: true, opening: 460,
+      lines: [["25400", "20260131", "1월분 갑근세예수", 0, 1000], ["13700", "20260228", "연말정산 갑근세환급액", 300, 0]],
+    });
+    assert.deepEqual(s.calls.map((c) => [c.u.pathname, c.init.method]), [[ACCOUNT_PRINT, "POST"], [TRIAL, "GET"]]);
+    assert.equal(s.calls[0].form.get("cd_acctits"), "25400,13700,12000");
+    assert.deepEqual(["start_slip_date", "end_slip_date"].map((k) => s.calls[0].form.get(k)), asked);
+    assert.deepEqual(["ac_start_date", "search_date"].map((k) => s.calls[1].form.get(k)), asked);
+    assert.equal(s.saved.length, 0, "원장은 파일로 남기지 않는다");
+  });
+}
+
+test("급여 원장: 전표가 없거나 시산표와 다르면 그대로 알리고, 다른 업체·기간이면 넘기지 않는다", async () => {
+  const run = async (change) => {
+    const b = await vatBrowser();
+    taxServer(b, ["20260101", "20261231"], ["20250101", "20261231"], change);
+    await b.send({ type: "probeTax", id: 1 });
+    await b.send(TAX_RUN);
+    const done = await settled(b);
+    return [done.type, b.sent.find((m) => m.type === "taxBook")];
+  };
+  let [type, book] = await run((d) => { d[ACCOUNT_PRINT].tables = {}; });
+  assert.deepEqual([type, book.lines.length, book.verified, book.opening], ["done", 0, true, 0]);
+  [type, book] = await run((d) => { d[TRIAL].main_rows[0].rrp = 999; });
+  assert.deepEqual([type, book.lines.length, book.verified], ["done", 2, false]);
+  for (const bad of [
+    (d) => { d[ACCOUNT_PRINT].parameter["@@CO_NM"] = "회사명:가상다른"; },
+    (d) => { d[ACCOUNT_PRINT].parameter["@@DA_DATE"] = "2026.01.01 ~ 2026.12.31"; },
+    (d) => { d[ACCOUNT_PRINT].tables.DataTable[0].cd_acctit = "10100"; },
+    (d) => { d[ACCOUNT_PRINT].tables.DataTable[0].da_date_all = "20240101"; },
+  ]) {
+    [type, book] = await run(bad);
+    assert.deepEqual([type, book], ["failed", undefined]);
+  }
+});
+
+test("급여 원장: 인사 화면과 회계 화면의 업체 코드가 다르면 받지 않는다", async () => {
+  const b = await vatBrowser();
+  taxServer(b, ["20260101", "20261231"], ["20250101", "20261231"]);
+  b.tabs[0].url = "https://smarta.wehagot.com/#/smarta/account?wehagoT&cNum=7000001";
+  b.tabs.unshift({ id: 9, title: "메인화면(2026) - 가상상사", url: "https://smarta.wehagot.com/#/smarta/human?wehagoT&cNum=7000002" });
+  const refused = await b.send({ type: "probeTax", id: 1 });
+  assert.match(refused.error || refused.text || JSON.stringify(refused), /다릅니다/);
+  b.tabs[0].url = b.tabs[0].url.replace("7000002", "7000001");
+  assert.equal((await b.send({ type: "probeTax", id: 1 })).type, "site");
+});

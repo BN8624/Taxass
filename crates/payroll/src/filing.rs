@@ -115,13 +115,13 @@ fn read_status<'de, D: serde::Deserializer<'de>>(de: D) -> std::result::Result<[
 }
 
 impl Data {
-    fn new(name: &str, year: i32, semiannual: bool, deferred: bool, daily_follows: bool) -> Self {
+    fn new(name: &str, year: i32, semiannual: bool, deferred: bool) -> Self {
         let mut ledger = Ledger::empty();
         ledger.year = year;
         ledger.employer = name.into();
         ledger.semiannual = semiannual;
         ledger.deferred = semiannual && deferred;
-        ledger.daily_follows = ledger.deferred && daily_follows;
+        ledger.daily_follows = ledger.deferred;
         Self {
             ledger,
             status: [[Status::Missing; 13]; KINDS],
@@ -257,6 +257,7 @@ impl Data {
                 TYPES[k]
             ));
         }
+        let crossed = if k >= 2 { self.ledger.paid_later[k - 2].clone() } else { None };
         if k >= 2 {
             let old = &self.ledger.paid_later[k - 2];
             let new = &fresh.paid_later[k - 2];
@@ -272,6 +273,11 @@ impl Data {
             }
         }
         let mask = scope.mask(self);
+        if k >= 2 {
+            let new = if sheets.is_empty() { None } else { fresh.paid_later[k - 2].as_ref() };
+            let now = &mut self.ledger.paid_later[k - 2];
+            *now = merge_paid(now.as_ref(), crossed.as_ref(), new, self.ledger.year, |m| mask[k][m]);
+        }
         let c = 13 + 4 * (k - 1);
         for m in 0..=12 {
             if !mask[k][m] || (k == 1 && m == 0) {
@@ -433,6 +439,7 @@ impl Data {
             e.employee = e.match_employee(&l.employees).map(|p| p.code.clone());
             if touched[5] {
                 e.retirement = None;
+                e.payments.clear();
             }
         }
         if let Some(s) = inputs[5] {
@@ -448,6 +455,7 @@ impl Data {
             if let Some(old) = prior {
                 if !touched[5] || (inputs[5].is_none() && old.month.is_none()) {
                     e.retirement = old.retirement;
+                    e.payments = old.payments.clone();
                 }
                 e.reported_month = e.reported_month.or(old.reported_month);
             }
@@ -672,6 +680,22 @@ impl Scope {
     }
 }
 
+/// 월 값과 같은 범위로 지급 반기가 다른 건을 합친다. `take`인 귀속월은 `new`, 나머지는 `old`에서 가져온다.
+fn merge_paid(
+    base: Option<&crate::PaidLater>,
+    old: Option<&crate::PaidLater>,
+    new: Option<&crate::PaidLater>,
+    year: i32,
+    take: impl Fn(usize) -> bool,
+) -> Option<crate::PaidLater> {
+    let pick = |p: Option<&crate::PaidLater>, on: bool| -> Vec<crate::Moved> {
+        p.iter().flat_map(|p| &p.crossing).filter(|x| take(x.row(year)) == on).cloned().collect()
+    };
+    let crossing = [pick(old, false), pick(new, true)].concat();
+    let base = base.or(if crossing.is_empty() { None } else { old.or(new) })?;
+    Some(crate::PaidLater { crossing, ..base.clone() })
+}
+
 /// mapped는 사용자가 업체 매핑을 확인한 경우만 허용한다. 수동 미표기 연간 파일 또는
 /// 위하고의 원래 회사명과 탭을 재검증한 뒤 받은 파일명의 금지문자 치환에 한정한다.
 #[derive(Default)]
@@ -858,9 +882,19 @@ impl Book {
         let mask = self.scope(p)?.mask(self.active());
         Ok((0..=12).filter(|&m| mask[0][m] && (m != 0 || !self.carry_bound)).map(|m| m as u32).collect())
     }
-    /// 일용직 신고 기준을 바꿀 수 있는지. 마감·정정 중인 기간이 하나라도 있으면 신고한 묶음이 달라지므로 막는다. [PAY-D19]
-    pub fn can_change_daily(&self) -> bool {
-        self.ledger().semiannual && self.ledger().deferred && self.draft.is_none() && !self.locked.contains(&true)
+    /// 예전에 일용직을 지급월대로 묶던 익월지급 장부를 급여와 같은 귀속월로 바꾼다. 마감·정정 중인 기간이 있으면 이미
+    /// 신고한 묶음이 달라지므로 그대로 두고, 마감을 풀면 바꾼다. [PAY-D19]
+    fn unify_daily(&mut self) -> bool {
+        let l = &self.current.ledger;
+        if !l.semiannual || !l.deferred || l.daily_follows || self.draft.is_some() || self.locked.contains(&true) {
+            return false;
+        }
+        let data = &mut self.current;
+        data.ledger.daily_follows = true;
+        data.ledger.v[0][13..=16].fill(None);
+        data.status[DAILY_KIND][0] = Status::Missing;
+        self.daily_bound = false;
+        true
     }
     fn opens_prior_daily(&self, p: Period) -> bool {
         self.scope(p).is_ok_and(|s| s.mask(self.active())[DAILY_KIND][0])
@@ -907,6 +941,10 @@ impl Book {
                         out.v[m][c..c + 4].copy_from_slice(&old.v[m][c..c + 4]);
                     }
                 }
+            }
+            for k in 2..=3 {
+                let (then, now) = (old.paid_later[k - 2].as_ref(), self.ledger().paid_later[k - 2].as_ref());
+                out.paid_later[k - 2] = merge_paid(now, now, then, out.year, |m| mask[k][m]);
             }
             let is_locked = |e: &crate::Exit| e.month.is_some_and(|m| mask[4][m as usize]);
             out.exits.retain(|e| !is_locked(e));
@@ -1002,20 +1040,6 @@ impl Book {
                 target.import(&scope, batch)?;
                 ("import", p)
             }
-            Change::DailyFollows(on) => {
-                if !self.can_change_daily() || on == self.ledger().daily_follows {
-                    return Err(
-                        "일용직 신고 기준은 마감한 기간이 없는 반기·익월지급 장부에서만 바꿀 수 있습니다.".into()
-                    );
-                }
-                let data = &mut self.current;
-                data.ledger.daily_follows = on;
-                data.ledger.v[0][13..=16].fill(None);
-                data.ledger.notes.retain(|n| !n.starts_with(PRIOR_DAILY));
-                data.status[DAILY_KIND][0] = Status::Missing;
-                self.daily_bound = false;
-                ("daily_basis", Period::All)
-            }
             Change::Close(p, version) => {
                 self.reviewed(version)?;
                 if self.draft.is_some() || !self.periods().contains(&p) || self.locked(p) {
@@ -1100,8 +1124,6 @@ impl Book {
 
 pub enum Change<'a> {
     Import(Period, Batch<'a>),
-    /// 일용직을 급여 귀속월에 맞춰 신고할지(열린 장부에서 바꿈)
-    DailyFollows(bool),
     Close(Period, &'a Review),
     Correct(Period),
     Reopen(Period),
@@ -1130,6 +1152,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS history(code TEXT,year INTEGER,version INTEGER,event TEXT,period TEXT,
               filed_version INTEGER,snapshot TEXT,created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
               PRIMARY KEY(code,year,version),FOREIGN KEY(code,year) REFERENCES book(code,year));
+            CREATE TABLE IF NOT EXISTS tax_books(code TEXT,year INTEGER,state TEXT NOT NULL,PRIMARY KEY(code,year));
             CREATE TRIGGER IF NOT EXISTS history_no_edit BEFORE UPDATE ON history
               BEGIN SELECT RAISE(ABORT,'immutable'); END;
             DROP TRIGGER IF EXISTS history_no_delete;
@@ -1216,9 +1239,33 @@ impl Store {
             return Err("삭제할 장부를 찾지 못했습니다.".into());
         }
         tx.execute("DELETE FROM history WHERE code=?1 AND year=?2", params![code, year]).map_err(db_error)?;
+        tx.execute("DELETE FROM tax_books WHERE code=?1 AND year=?2", params![code, year]).map_err(db_error)?;
         tx.execute("DELETE FROM office WHERE code=?1 AND NOT EXISTS(SELECT 1 FROM book WHERE code=?1)", params![code])
             .map_err(db_error)?;
         tx.commit().map_err(db_error)
+    }
+
+    /// 회계 원장의 세금 줄. 장부 상태와 따로 두어 마감·정정·버전에 영향이 없다. [PAY-D22]
+    pub fn save_tax_books(&self, code: &str, year: i32, books: &crate::tax::Books) -> Result<()> {
+        let state = serde_json::to_string(books).map_err(codec)?;
+        self.0
+            .execute("INSERT OR REPLACE INTO tax_books VALUES(?1,?2,?3)", params![code, year, state])
+            .map_err(db_error)?;
+        Ok(())
+    }
+
+    pub fn tax_books(&self, code: &str, year: i32) -> Result<Option<crate::tax::Books>> {
+        let state: Option<String> = self
+            .0
+            .query_row("SELECT state FROM tax_books WHERE code=?1 AND year=?2", params![code, year], |r| r.get(0))
+            .optional()
+            .map_err(db_error)?;
+        state.map(|s| serde_json::from_str(&s).map_err(codec)).transpose()
+    }
+
+    /// 읽기만 한다. `load`와 달리 없는 장부를 만들지 않는다.
+    pub fn peek(&self, code: &str, year: i32) -> Result<Option<Ledger>> {
+        Ok(Self::read(&self.0, code, year)?.map(|b| b.ledger().clone()))
     }
 
     pub fn offices(&self) -> Result<Vec<Office>> {
@@ -1277,6 +1324,10 @@ impl Store {
         let y = b.ledger().year;
         let code = &b.office.code;
         b.locked[13] = Self::read(c, code, y + 1)?.is_some_and(|next| next.locked[1] && next.ledger().deferred);
+        if b.unify_daily() {
+            Self::persist(c, b, "daily_basis", Period::All, None)?;
+        }
+        let code = &b.office.code;
         if b.locked[1] || b.draft.is_some() {
             return Ok(());
         }
@@ -1383,19 +1434,8 @@ impl Store {
         Ok(())
     }
 
-    pub fn load(&mut self, office: Office, year: i32, semiannual: bool, deferred: bool) -> Result<Book> {
-        self.load_with(office, year, semiannual, deferred, false)
-    }
-
     /// 신고 방식은 새 장부에만 쓴다. 이미 있는 장부는 저장된 방식 그대로 연다.
-    pub fn load_with(
-        &mut self,
-        office: Office,
-        year: i32,
-        semiannual: bool,
-        deferred: bool,
-        daily_follows: bool,
-    ) -> Result<Book> {
+    pub fn load(&mut self, office: Office, year: i32, semiannual: bool, deferred: bool) -> Result<Book> {
         if office.code.trim().is_empty() || office.name.trim().is_empty() || !(1900..=9999).contains(&year) {
             return Err("업체 코드, 업체명, 연도를 확인하세요.".into());
         }
@@ -1411,7 +1451,7 @@ impl Store {
             found
         } else {
             let mut b = Book {
-                current: Data::new(&name, year, semiannual, deferred, daily_follows),
+                current: Data::new(&name, year, semiannual, deferred),
                 office,
                 creation_id: tx.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0)).map_err(db_error)?,
                 version: 0,
@@ -1439,12 +1479,9 @@ impl Store {
         if b.version() != book.version() || b.locked[13] != book.locked[13] {
             return Err("장부 또는 이월분이 변경됐습니다. 다시 불러오세요.".into());
         }
-        let carry = matches!(cmd, Change::DailyFollows(true));
         let (event, p, reference) = b.apply(cmd)?;
         Self::persist(&tx, &mut b, event, p, reference)?;
-        if carry {
-            Self::rollover(&tx, &mut b)?;
-        }
+        Self::rollover(&tx, &mut b)?;
         tx.commit().map_err(db_error)?;
         *book = b;
         Ok(())

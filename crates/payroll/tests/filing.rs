@@ -49,11 +49,10 @@ fn mock(kind: &'static str, m: u32, n: i64) -> Sheet {
     }
 }
 fn import(db: &mut Store, b: &mut Book, p: Period, files: &[Sheet], empty: &[u32], types: &[usize]) {
-    db.change(
-        b,
-        Change::Import(p, Batch { files, empty_pay: empty, empty_types: types, mapped: true, ..Default::default() }),
-    )
-    .unwrap();
+    // 일용직이 없다고 하면 전년도 12월 일용직도 없다고 확인한 것으로 본다.
+    let empty_prior_daily = types.contains(&1) && b.fetch_prior_daily(p);
+    let batch = Batch { files, empty_pay: empty, empty_types: types, empty_prior_daily, mapped: true };
+    db.change(b, Change::Import(p, batch)).unwrap();
 }
 fn close(db: &mut Store, b: &mut Book, p: Period) {
     let v = b.review("").unwrap().0;
@@ -260,8 +259,10 @@ fn current_december_does_not_reopen_other_types_after_both_locks() {
     close(&mut db, &mut b, First);
     close(&mut db, &mut b, Second);
     assert_eq!(b.months(All).unwrap(), [12]);
+    // 12월 일용직은 12월 급여와 함께 다음 해 상반기에 신고하므로 열려 있다.
     for k in 1..=3 {
-        assert!(db.change(&mut b, Change::Import(All, Batch { empty_types: &[k], ..Default::default() })).is_err());
+        let r = db.change(&mut b, Change::Import(All, Batch { empty_types: &[k], ..Default::default() }));
+        assert_eq!(r.is_ok(), k == 1, "{k}");
     }
     import(&mut db, &mut b, All, &[mock(MONTHLY, 12, 9)], &[], &[]);
     assert_eq!(b.ledger().v[12][3], Some(9));
@@ -907,7 +908,7 @@ fn daily_sheet(year: i32, lines: &[(u32, &str, i64)]) -> Sheet {
     s
 }
 fn following(db: &mut Store, year: i32) -> Book {
-    db.load_with(company("A"), year, true, true, true).unwrap()
+    db.load(company("A"), year, true, true).unwrap()
 }
 fn halves(b: &Book) -> (Vec<Option<i64>>, Vec<(String, String)>) {
     ((0..=12).map(|m| b.ledger().v[m][14]).collect(), payroll::output::guide_lines(b.ledger()))
@@ -976,57 +977,48 @@ fn the_first_half_waits_for_last_december_daily_pay_and_the_next_year_inherits_i
 }
 
 #[test]
-fn daily_pay_keeps_calendar_halves_unless_the_book_was_made_to_follow() {
-    let mut db = Store::open(Path::new(":memory:")).unwrap();
-    let mut b = db.load(company("A"), 2024, true, true).unwrap();
-    assert!(!b.fetch_prior_daily(All) && !b.prior_daily_missing(All));
-    let year: Vec<_> = (1..=12).map(|m| (m, "일용갑", 100)).collect();
-    import(&mut db, &mut b, First, &[daily_sheet(2024, &year)], &[], &[]);
-    assert_eq!((b.status()[1][6], b.status()[1][7]), (Status::Data, Status::Missing));
-    let last = daily_sheet(2023, &[(12, "일용갑", 5)]);
-    assert!(
-        db.change(&mut b, Change::Import(All, Batch { files: &[last], mapped: true, ..Default::default() })).is_err()
-    );
-    // 예전 장부에는 새 칸이 없다. 그대로 열리고 지급월대로 묶인다.
-    let mut old = serde_json::to_value(&b).unwrap();
-    old.as_object_mut().unwrap().remove("daily_bound");
-    old["current"]["ledger"].as_object_mut().unwrap().remove("daily_follows");
-    let old: Book = serde_json::from_value(old).unwrap();
-    assert!(!old.ledger().daily_follows && old.ledger() == b.ledger());
-    // 저장된 장부는 다시 열 때 고른 값과 상관없이 처음 방식 그대로다.
-    assert!(!following(&mut db, 2024).ledger().daily_follows);
-    let b = db.load_with(company("B"), 2024, true, false, true).unwrap();
-    assert!(!b.ledger().daily_follows, "당월지급이면 뜻이 없다");
-}
-
-#[test]
-fn an_open_book_can_switch_how_daily_pay_is_grouped_until_a_period_is_closed() {
-    let mut db = Store::open(Path::new(":memory:")).unwrap();
-    let mut b = db.load(company("A"), 2024, true, true).unwrap();
-    let year: Vec<_> = (1..=12).map(|m| (m, "일용갑", i64::from(m) * 1000)).collect();
-    import(&mut db, &mut b, All, &[daily_sheet(2024, &year)], &(0..=12).collect::<Vec<_>>(), &[2, 3, 4, 5, 6]);
+fn books_that_grouped_daily_pay_by_payment_month_join_the_salary_months_when_opened() {
+    let dir = std::env::temp_dir().join(format!("taxass-daily-basis-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("book.sqlite3");
+    let mut db = Store::open(&path).unwrap();
+    // 기준을 통일하기 전에 저장한 장부로 되돌린다.
+    let make_old = || {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let text: String =
+            c.query_row("SELECT state FROM book WHERE code='A' AND year=2024", [], |r| r.get(0)).unwrap();
+        let mut old: serde_json::Value = serde_json::from_str(&text).unwrap();
+        old["current"]["ledger"].as_object_mut().unwrap().remove("daily_follows");
+        c.execute("UPDATE book SET state=?1 WHERE code='A' AND year=2024", [old.to_string()]).unwrap();
+    };
     let sums = |b: &Book| {
         let sheets = payroll::output::preview(&payroll::output::review_bytes(b.ledger(), b.ledger()).unwrap()).unwrap();
         let text = format!("{sheets:?}");
         [21_000, 57_000, 15_000, 51_000].map(|n| text.contains(&payroll::num(n)))
     };
-    assert_eq!(sums(&b), [true, true, false, false], "지급월대로: 1~6월, 7~12월");
-    db.change(&mut b, Change::DailyFollows(true)).unwrap();
-    assert_eq!(sums(&b), [false, false, true, true], "급여 귀속월에 맞춤: 1~5월, 6~11월");
-    assert!(b.fetch_prior_daily(All) && b.prior_daily_missing(First));
-    import(&mut db, &mut b, All, &[daily_sheet(2023, &[(12, "일용갑", 700)])], &[], &[]);
-    assert_eq!((b.ledger().v[0][14], b.ledger().v[7][14]), (Some(700), Some(7000)));
+    let mut b = following(&mut db, 2024);
+    let year: Vec<_> = (1..=12).map(|m| (m, "일용갑", i64::from(m) * 1000)).collect();
+    import(&mut db, &mut b, All, &[daily_sheet(2024, &year)], &(0..=12).collect::<Vec<_>>(), &[2, 3, 4, 5, 6]);
+    assert_eq!(sums(&b), [false, false, true, true], "1~5월, 6~11월");
+    make_old();
 
-    let mut next = db.load(company("A"), 2025, true, true).unwrap();
-    db.change(&mut next, Change::DailyFollows(true)).unwrap();
-    assert_eq!(next.ledger().v[0][14], Some(12_000), "바꾸면 전년도 장부의 12월을 바로 이어받는다");
+    let mut b = following(&mut db, 2024);
+    assert!(b.ledger().daily_follows && b.fetch_prior_daily(All) && b.prior_daily_missing(First));
+    assert_eq!(sums(&b), [false, false, true, true]);
 
-    db.change(&mut b, Change::DailyFollows(false)).unwrap();
-    assert_eq!((b.ledger().v[0][14], b.status()[1][0]), (None, Status::Missing));
-    assert_eq!(sums(&b), [true, true, false, false]);
-    assert!(db.change(&mut b, Change::DailyFollows(false)).is_err());
+    // 지급월대로 이미 마감한 장부는 신고한 묶음 그대로 두고, 마감을 풀면 바꾼다.
+    db.change(&mut b, Change::Import(First, Batch { empty_prior_daily: true, ..Default::default() })).unwrap();
     close(&mut db, &mut b, First);
-    assert!(!b.can_change_daily() && db.change(&mut b, Change::DailyFollows(true)).is_err());
-    let mut same = db.load(company("B"), 2024, true, false).unwrap();
-    assert!(!same.can_change_daily() && db.change(&mut same, Change::DailyFollows(true)).is_err());
+    make_old();
+    let mut b = following(&mut db, 2024);
+    assert!(!b.ledger().daily_follows);
+    assert_eq!(sums(&b), [true, true, false, false]);
+    db.change(&mut b, Change::Reopen(First)).unwrap();
+    assert!(b.ledger().daily_follows && b.prior_daily_missing(First));
+    db.change(&mut b, Change::Import(First, Batch { empty_prior_daily: true, ..Default::default() })).unwrap();
+
+    let same = db.load(company("B"), 2024, true, false).unwrap();
+    assert!(!same.ledger().daily_follows, "당월지급이면 뜻이 없다");
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
 }

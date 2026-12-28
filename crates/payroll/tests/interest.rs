@@ -377,6 +377,7 @@ fn interest_follows_the_retirement_table() {
         month: Some(3),
         reported_month: None,
         retirement: Some([4_200_000, 63_000, 6_300]),
+        payments: vec![],
     }];
     let bytes = payroll::output::review_bytes(&l, &l).unwrap();
     if let Ok(path) = std::env::var("TAXASS_INTEREST_SAMPLE") {

@@ -23,6 +23,8 @@ pub struct Withholding {
     /// 대표자 칸. 위하고가 상호 뒤에 붙여 찍은 이름을 확인할 때만 쓴다.
     pub representative: Option<String>,
     pub semiannual: bool,
+    /// 수정신고서. `rows`는 고친 금액(검은 아랫줄)이다.
+    pub amended: bool,
     /// (연, 월). 반기 신고서의 귀속은 반기 첫 달, 지급은 마지막 달로 찍힌다.
     pub earned: (i32, u32),
     pub paid: (i32, u32),
@@ -84,6 +86,26 @@ fn cell_text(p: &Page, x: f64, y: f64, what: &str) -> Result<String, String> {
     Ok(text)
 }
 
+/// 수정신고서 한 줄의 고친 금액. 위하고는 한 칸에 당초(빨간 윗줄, 어둡지 않아 `readable`이 아니다)와 정정(검은 아랫줄)을
+/// 쓰고 아랫줄은 칸 아래 테두리를 조금 넘는다. 기준선으로 줄을 나눠 이웃 줄의 금액과 섞지 않는다.
+fn corrected(p: &Page, row: Rect, min: f64, max: f64) -> Result<i64, String> {
+    clear_layer(p, Rect::new(min, row.y, max, row.b + 1.5))?;
+    if p.marked(interior(Rect::new(min, row.y, max, row.b))) {
+        return Err("금액 칸의 도형·부호를 확인하세요.".into());
+    }
+    let mut g: Vec<_> =
+        p.chars.iter().filter(|g| g.x < max && g.end > min && g.y - row.y > 3.5 && g.y - row.b <= 3.5).collect();
+    if g.iter().any(|g| g.x < min || g.end > max) {
+        return Err("금액 위치가 칸 경계에 걸려 있습니다.".into());
+    }
+    g.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let (before, after): (Vec<_>, Vec<_>) = g.into_iter().partition(|g| g.y - row.y <= 9.5);
+    if before.iter().any(|g| g.readable) || (after.is_empty() && !before.is_empty()) {
+        return Err("당초 금액과 고친 금액을 구분하지 못했습니다.".into());
+    }
+    money(after, p.one_glyph_per_object())
+}
+
 fn parse(p: &Page) -> Result<Withholding, String> {
     let ls = lines(p);
     let find = |label: &str| ls.iter().find_map(|l| l.span(label).map(|(x, r)| (l.y, x, r)));
@@ -116,9 +138,7 @@ fn parse(p: &Page) -> Result<Withholding, String> {
         (false, true) => true,
         _ => return Err("신고서의 매월·반기 표시를 구분하지 못했습니다.".into()),
     };
-    if choice("수정")? {
-        return Err("수정신고서는 대조하지 않습니다. 정기신고서를 선택하세요.".into());
-    }
+    let amended = choice("수정")?;
 
     let (y, _, label_end) = find("법인명(상호)").ok_or("신고서의 상호 칸을 찾지 못했습니다.")?;
     let (_, rep_x, rep_end) = find("대표자").ok_or("신고서의 대표자 칸을 찾지 못했습니다.")?;
@@ -141,19 +161,25 @@ fn parse(p: &Page) -> Result<Withholding, String> {
             return Err(format!("신고서에 {code} 줄이 두 번 있습니다."));
         }
         // 인원 칸은 좁아 테두리로 찾지 못한다. 코드 열과 총지급액 칸 사이를 읽는다.
-        let left = p.bounds(pay_x, a.y).ok_or_else(|| format!("신고서의 {code} 줄 칸을 확인할 수 없습니다."))?.x;
-        rows.push(Row {
-            people: money(region(p, code_end + 8., left, a.y, 2.5), p.one_glyph_per_object()),
-            pay: cell_amount(p, pay_x, a.y),
-            tax: cell_amount(p, tax_x, a.y),
-            code,
-        });
+        let cell = |x: f64| p.bounds(x, a.y).ok_or_else(|| format!("신고서의 {code} 줄 칸을 확인할 수 없습니다."));
+        let pay = cell(pay_x)?;
+        let [people, pay, tax] = if amended {
+            let tax = cell(tax_x)?;
+            [corrected(p, pay, code_end + 8., pay.x), corrected(p, pay, pay.x, pay.r), corrected(p, tax, tax.x, tax.r)]
+        } else {
+            [
+                money(region(p, code_end + 8., pay.x, a.y, 2.5), p.one_glyph_per_object()),
+                cell_amount(p, pay_x, a.y),
+                cell_amount(p, tax_x, a.y),
+            ]
+        };
+        rows.push(Row { people, pay, tax, code });
     }
     if let Some(code) = NEEDED.iter().find(|c| !rows.iter().any(|r| r.code == **c)) {
         return Err(format!("신고서에서 {code} 줄을 찾지 못했습니다. 지원하는 서식인지 확인하세요."));
     }
     rows.sort_by_key(|r| r.code.clone());
-    Ok(Withholding { name, representative, semiannual, earned, paid, rows })
+    Ok(Withholding { name, representative, semiannual, amended, earned, paid, rows })
 }
 
 pub fn read_bytes(bytes: &[u8]) -> Result<Withholding, String> {
@@ -257,10 +283,9 @@ mod tests {
     }
 
     #[test]
-    fn unclear_or_amended_returns_are_refused() {
+    fn unclear_returns_are_refused() {
         assert!(parse(&form(&[], &VALUES)).unwrap_err().contains("매월·반기"));
         assert!(parse(&form(&[47., 77.], &VALUES)).unwrap_err().contains("매월·반기"));
-        assert!(parse(&form(&[77., 105.], &VALUES)).unwrap_err().contains("수정신고서"));
         let mut p = form(&[77.], &VALUES);
         p.chars.retain(|g| !(g.y > 193. && g.y < 195. && g.x > 137. && g.x < 152.));
         assert!(parse(&p).unwrap_err().contains("A01"), "줄이 없으면 0으로 보지 않는다");
@@ -270,6 +295,44 @@ mod tests {
         let r = parse(&p).unwrap();
         assert!(r.row("A01").unwrap().people.is_err() && r.row("A01").unwrap().pay.is_err());
         assert_eq!(r.row("A01").unwrap().tax, Ok(340_000));
+    }
+
+    /// 실제 수정신고서처럼 윗줄은 칸 위에서 6.9(빨강), 아랫줄은 아래 테두리보다 0.7 아래에 쓴다.
+    fn amended(rows: &[(&str, bool, &str, &str, &str)]) -> Page {
+        let mut p = form(&[77., 105.], &[]);
+        for (code, corrected, people, pay, tax) in rows {
+            let top = 185. + 12. * CODES.iter().position(|c| c == code).unwrap() as f64;
+            let from = p.chars.len();
+            for (x, v) in [(178., people), (194., pay), (252., tax)] {
+                put(&mut p, x, top + if *corrected { 12.7 } else { 6.9 }, v);
+            }
+            p.chars[from..].iter_mut().for_each(|g| g.readable = *corrected);
+        }
+        p
+    }
+
+    #[test]
+    fn an_amended_return_gives_the_corrected_line_and_never_a_neighbour_or_the_first_amount() {
+        let rows = [
+            ("A01", false, "3", "12,000,000", "340,000"),
+            ("A01", true, "4", "13,000,000", "350,000"),
+            ("A02", false, "1", "500,000", "-1,000"),
+            ("A02", true, "2", "700,000", "-2,000"),
+            ("A03", true, "5", "900,000", "6,000"),
+            ("A05", false, "7", "800,000", "7,000"),
+        ];
+        let p = amended(&rows);
+        let r = parse(&p).unwrap();
+        assert!(r.amended && !parse(&form(&[77.], &VALUES)).unwrap().amended);
+        let of = |c: &str| r.row(c).map(|r| (r.people.clone(), r.pay.clone(), r.tax.clone())).unwrap();
+        assert_eq!(of("A01"), (Ok(4), Ok(13_000_000), Ok(350_000)));
+        assert_eq!(of("A02"), (Ok(2), Ok(700_000), Ok(-2_000)));
+        assert_eq!(of("A03"), (Ok(5), Ok(900_000), Ok(6_000)), "당초에 없던 줄");
+        assert_eq!(of("A04"), (Ok(0), Ok(0), Ok(0)));
+        assert!(r.row("A05").unwrap().pay.is_err(), "당초만 있으면 0으로 보지 않는다");
+        let mut p = amended(&rows);
+        p.chars.iter_mut().for_each(|g| g.readable = true);
+        assert!(parse(&p).unwrap().row("A01").unwrap().pay.is_err(), "색이 없으면 가려 읽지 않는다");
     }
 
     #[test]
@@ -297,7 +360,14 @@ mod tests {
                 assert_eq!(parts, total);
                 assert!(total > 0);
             }
-            println!("ok semiannual={} earned={:?} paid={:?} rows={}", r.semiannual, r.earned, r.paid, r.rows.len());
+            println!(
+                "ok semiannual={} amended={} earned={:?} paid={:?} rows={}",
+                r.semiannual,
+                r.amended,
+                r.earned,
+                r.paid,
+                r.rows.len()
+            );
         }
     }
 }

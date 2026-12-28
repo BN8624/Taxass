@@ -208,6 +208,7 @@ fn retirement_rows_match_people_not_positions_and_show_added_people_in_red() {
             month: Some(month),
             reported_month: None,
             retirement: Some([amount, amount / 100, amount / 1000]),
+            payments: vec![],
         });
     }
     let mut cur = old.clone();
@@ -385,6 +386,7 @@ fn print_salary_on_page_one_other_income_next_and_exits_last() {
         reported_month: None,
         employee: None,
         retirement: Some([1_000_000, 0, 0]),
+        payments: vec![],
     });
     let bytes = review_bytes(&l, &l).unwrap();
     assert_eq!(names(&bytes), ["반기별", OTHER_SHEET, EXIT_SHEET]);
@@ -493,6 +495,7 @@ fn every_kind_of_correction_gets_a_red_line() {
             month: Some(month),
             reported_month: None,
             retirement: Some([amount, amount / 100, amount / 1000]),
+            payments: vec![],
         });
     }
     let mut cur = old.clone();

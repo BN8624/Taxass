@@ -47,8 +47,8 @@ fn sheet_preview(bytes: &[u8], path: &str) -> Result<Preview, String> {
         .elements()
         .map(|xf| {
             let font = xf.attr("fontId").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
-            let accounting = xf.attr("numFmtId").and_then(|v| v.parse().ok()) == Some(ACCOUNTING_FORMAT);
-            (fonts.get(font) == Some(&true), accounting)
+            let format = xf.attr("numFmtId").and_then(|v| v.parse().ok());
+            (fonts.get(font) == Some(&true), format)
         })
         .collect();
     let mut index = HashMap::new();
@@ -74,23 +74,30 @@ fn sheet_preview(bytes: &[u8], path: &str) -> Result<Preview, String> {
         for c in row.children_named("c") {
             let Some(&i) = index.get(&col_index(c.attr("r").ok_or("셀 주소 오류")?)) else { continue };
             let style = c.attr("s").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
-            let &(red, accounting) = formats.get(style).ok_or("셀 서식 번호 오류")?;
+            let &(red, format) = formats.get(style).ok_or("셀 서식 번호 오류")?;
             let value = c.child("v").map(Element::text).unwrap_or_default();
             let text = match c.attr("t") {
                 Some("inlineStr") => c.child("is").map(Element::text).unwrap_or_default(),
                 Some("s") => {
                     value.parse::<usize>().ok().and_then(|n| strings.get(n)).ok_or("문자열 번호 오류")?.clone()
                 }
-                _ if accounting && !value.is_empty() => match value.parse::<i64>().map_err(|_| "숫자 형식 오류")?
-                {
-                    0 => "-".into(),
-                    n if n < 0 => format!("({})", num(-n)),
-                    n => num(n),
-                },
+                _ if format == Some(shifts::STAR_FORMAT) && !value.is_empty() => value + shifts::STAR,
+                _ if format == Some(ACCOUNTING_FORMAT) && !value.is_empty() => {
+                    match value.parse::<i64>().map_err(|_| "숫자 형식 오류")? {
+                        0 => "-".into(),
+                        n if n < 0 => format!("({})", num(-n)),
+                        n => num(n),
+                    }
+                }
                 _ => value,
             };
             out[i] = (text, red);
         }
+    }
+    // 표 아래 작은 표는 화면이 `Ledger::shift_rows`로 따로 그린다. 긴 글이 월별 표의 열을 넓히지 않게 뺀다.
+    if let Some(r) = result.iter().position(|row| row.first().is_some_and(|v| v.0.starts_with(crate::shift::TITLE))) {
+        result.truncate(r.saturating_sub(1));
+        hidden.retain(|h| *h <= result.len());
     }
     for r in hidden.into_iter().rev() {
         result.remove(r - 1);

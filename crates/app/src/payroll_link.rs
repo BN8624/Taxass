@@ -119,6 +119,43 @@ fn ledger_site(v: &Value) -> Option<LedgerSite> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct TaxBook {
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    /// 합계잔액시산표와 잔액이 같은지
+    pub verified: bool,
+    /// 화면에 열린 기수와 그 첫날
+    pub gisu: i32,
+    pub start: NaiveDate,
+    /// 가지급금·미수금 기초잔액의 합
+    pub opening: i64,
+    pub lines: Vec<payroll::tax::Line>,
+}
+
+#[cfg(any(windows, test))]
+fn tax_book(v: &Value) -> Option<TaxBook> {
+    let day = |v: &Value| NaiveDate::parse_from_str(v.as_str()?, "%Y%m%d").ok();
+    let lines = v["lines"].as_array()?.iter().map(|r| {
+        Some(payroll::tax::Line {
+            account: r[0].as_str()?.into(),
+            date: day(&r[1])?,
+            memo: r[2].as_str()?.into(),
+            debit: r[3].as_i64()?,
+            credit: r[4].as_i64()?,
+        })
+    });
+    Some(TaxBook {
+        from: day(&v["from"])?,
+        to: day(&v["to"])?,
+        verified: v["verified"] == true,
+        gisu: v["gisu"].as_i64()?.try_into().ok()?,
+        start: day(&v["start"])?,
+        opening: v["opening"].as_i64()?,
+        lines: lines.collect::<Option<_>>()?,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub enum Event {
     LedgerAccounts(LedgerSite),
@@ -140,6 +177,8 @@ pub enum Event {
         month: u32,
         state: String,
     },
+    /// 급여 표와 맞춰 볼 원장. Done보다 먼저 온다. [PAY-D22]
+    TaxBook(TaxBook),
     /// 진행 기록 한 줄. bad면 손으로 확인할 줄.
     Log {
         text: String,
@@ -207,6 +246,9 @@ fn parse(v: &Value) -> Option<Result<Event, Hello>> {
         "ledgerAccounts" => ledger_site(v)
             .map(Event::LedgerAccounts)
             .unwrap_or_else(|| Event::Refused("위하고 기수와 초기이월 계정 목록을 확인하지 못했습니다.".into())),
+        "taxBook" => {
+            tax_book(v).map(Event::TaxBook).unwrap_or_else(|| Event::Failed("받은 원장을 읽지 못했습니다.".into()))
+        }
         "started" => Event::Started,
         "refused" if text("message").starts_with("알 수 없는 요청:") => Event::Refused(format!(
             "Taxass 도우미 {} 이상이 필요합니다. 크롬은 chrome://extensions, 엣지는 edge://extensions에서 도우미를 새로고침해 주세요.",
@@ -738,6 +780,19 @@ impl Link {
         self.request(Request::Run, json!({"type":"runVat", "company":company, "year":year, "tabId":tab_id}))
     }
 
+    /// 급여 표와 맞춰 볼 원장: 회계 메인화면을 확인한다. 답은 Site(연도는 기수 시작 연도) 또는 Refused.
+    pub fn probe_tax(&self) -> Result<(), String> {
+        self.request(Request::Probe, json!({"type": "probeTax"}))
+    }
+
+    /// calendar는 급여 장부의 연도다. 답은 Started 뒤 TaxBook과 Done, 또는 Failed.
+    pub fn run_tax(&self, company: &str, year: i32, tab_id: i64, calendar: i32) -> Result<(), String> {
+        self.request(
+            Request::Run,
+            json!({"type": "runTax", "company": company, "year": year, "tabId": tab_id, "calendar": calendar}),
+        )
+    }
+
     pub fn probe_ledger(&self, company: &str, gisu: u32, company_code: &str) -> Result<(), String> {
         if company.trim().is_empty() || gisu == 0 {
             return Err("대조할 업체명과 기수를 지정하세요.".into());
@@ -886,7 +941,7 @@ impl Link {
                                 | (Some(Request::Probe), Event::Site { .. })
                                 | (Some(Request::LedgerAccounts), Event::LedgerAccounts(_))
                                 | (Some(Request::Run), Event::Done { .. }) => true,
-                                (Some(Request::Run), Event::Started | Event::Status(_) | Event::Log { .. } | Event::Progress { .. }) => false,
+                                (Some(Request::Run), Event::Started | Event::Status(_) | Event::Log { .. } | Event::Progress { .. } | Event::TaxBook(_)) => false,
                                 _ => continue,
                             };
                             if terminal {

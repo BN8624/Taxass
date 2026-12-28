@@ -781,6 +781,35 @@ fn business_income_is_counted_by_attribution_month_with_halves_cut_at_the_filing
         .collect();
     assert_eq!(crossing.len(), 1, "{guide:?}");
     assert!(crossing[0].contains("2024-06 귀속·2024-06-30 지급(500,000원)"), "{crossing:?}");
+    // [PAY-D23] 표는 그대로 두고, 신고서에 적을 금액만 작은 표에 따로 낸다.
+    let rows = split.shift_rows(false);
+    let seen: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.text.as_str(), r.amounts, r.filing)).collect();
+    let won = |a: i64| [Some(a), Some(a / 100 * 3), Some(a / 1000 * 3)];
+    assert_eq!(
+        seen,
+        [
+            ("사업소득", "6월 귀속 · 6/30 지급 → 상반기 신고서", won(500_000), false),
+            ("상반기 신고서", "사업소득 전년도 귀속 + 상반기 계 + 500,000", won(3_500_000), true),
+            ("하반기 신고서", "사업소득 하반기 계 − 500,000", won(700_000), true),
+        ]
+    );
+    assert!(split.shift_rows(true).is_empty());
+    let bytes = payroll::workbook_bytes(&split).unwrap();
+    let sheets = payroll::output::preview(&bytes).unwrap();
+    let marked: Vec<_> = {
+        let mut m: Vec<_> = payroll::output::shift_cells(&sheets, &split.shifts()).into_iter().collect();
+        m.sort_unstable();
+        m.iter().map(|&(s, r, c)| sheets[s].1[r][c].0.clone()).collect()
+    };
+    assert_eq!(marked, ["6 *", "2", "1,200,000", "36,000", "3,600"]);
+    assert!(!sheets.iter().any(|(_, s)| s.iter().flatten().any(|v| v.0.contains("신고서에") || v.0.contains("→"))));
+    let xml = part(&bytes, &sheet_path(&bytes, OTHER));
+    for text in ["* 귀속과 다른 반기에 지급한 건", "6월 귀속 · 6/30 지급 → 상반기 신고서", "<v>3500000</v>"]
+    {
+        assert!(xml.contains(text), "{text}");
+    }
+    let plain = part(&payroll::workbook_bytes(&l).unwrap(), &sheet_path(&bytes, OTHER));
+    assert!(!plain.contains("귀속과 다른 반기에"), "그런 건이 없으면 표를 붙이지 않는다");
 
     // 월별 신고는 무조건 귀속월 1~12(7~18행, 19행 총계). 전년도 이전 귀속분은 넣지 않고 알린다.
     l.semiannual = false;

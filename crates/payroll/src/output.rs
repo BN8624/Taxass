@@ -16,7 +16,9 @@ use crate::xml::{self, Element, Node};
 
 mod filing;
 mod people;
+mod shifts;
 pub use filing::{Preview, Sheets, preview};
+pub use shifts::shift_cells;
 
 /// 작성 안내에서 실물과 대조할 사원 줄의 제목
 pub const REVIEW_KEY: &str = "확인할 사원";
@@ -631,7 +633,7 @@ fn text_width(text: &str) -> f64 {
 const OTHER_INCOME_FIRST_COL: usize = 13;
 // [PAY-D08] 2026-12-21 user decision: salary, other income and the exit list are separate sheets,
 // each made only when it has values. The other-income sheet keeps the A month labels, then M~X from B.
-const OTHER_SHEET: &str = "일용·사업·기타";
+pub const OTHER_SHEET: &str = "일용·사업·기타";
 const EXIT_SHEET: &str = "퇴직소득";
 /// 이자배당소득이 있을 때의 이름 [PAY-D18]
 const EXIT_INTEREST_SHEET: &str = "퇴직·이자배당";
@@ -1059,7 +1061,7 @@ pub fn guide_lines(ledger: &Ledger) -> Vec<(String, String)> {
             line(
                 CHECK_KEY,
                 format!(
-                    "{name} {}-{:02} 귀속·{} 지급({}원)은 지급 반기와 놓인 행(귀속월)의 반기가 다릅니다. 반기 신고서와 대조할 때 옮겨서 보세요.",
+                    "{name} {}-{:02} 귀속·{} 지급({}원)은 지급 반기와 놓인 행(귀속월)의 반기가 다릅니다. 신고서에 적을 금액은 표 아래 ‘귀속과 다른 반기에 지급한 건’을 보세요.",
                     x.year,
                     x.month,
                     x.paid,
@@ -1454,6 +1456,8 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
             None => Ok(vec![]),
         }
     };
+    let shifted = ledger.shifts();
+    let notice = if shifted.is_empty() { None } else { Some(shifts::Styles::new(&mut styles)?) };
     let has_other = (0..3).any(|g| group_visible(base, g));
     let exit_cols = EXIT_FIRST_COL..=EXIT_LAST_COL;
     let has_exits = !writer.lists.is_empty() || !changes.part(exit_cols.clone()).is_empty();
@@ -1483,6 +1487,10 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
             let grid = ws.child_mut("sheetData").expect("sheetData");
             *cell(grid, "A1") = text_cell("A", 1, &base.employer);
         }
+        if let Some(n) = &notice {
+            n.paint(&mut ws, &shifted, layout, &month_columns, keep_a, &other_rows);
+            n.table(&mut ws, &ledger.shift_rows(false), corrected.is_some());
+        }
         sheets.push((OTHER_SHEET.to_string(), ws));
     }
     if has_exits {
@@ -1494,6 +1502,9 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
         if !base.employer.is_empty() {
             let grid = ws.child_mut("sheetData").expect("sheetData");
             *cell(grid, "A1") = text_cell("A", 1, &base.employer);
+        }
+        if let Some(n) = &notice {
+            n.table(&mut ws, &ledger.shift_rows(true), corrected.is_some());
         }
         let interest = !ledger.payouts.is_empty() || !base.payouts.is_empty();
         sheets.push((if interest { EXIT_INTEREST_SHEET } else { EXIT_SHEET }.to_string(), ws));

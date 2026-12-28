@@ -68,6 +68,16 @@ pub struct Exit {
     pub employee: Option<String>,
     /// 퇴직소득 자료의 [퇴직금, 퇴직소득세, 퇴직지방소득세]. 자료가 없으면 None(빈칸).
     pub retirement: Option<[i64; 3]>,
+    /// 퇴직소득 자료의 지급년월별 금액. 지급년월이 없는 자료와 예전 장부는 비어 있다. [PAY-D23]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub payments: Vec<RetirementPaid>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct RetirementPaid {
+    pub year: i32,
+    pub month: u32,
+    pub amounts: [i64; 3],
 }
 
 impl Exit {
@@ -160,6 +170,9 @@ pub struct Moved {
     pub month: u32,
     pub paid: NaiveDate,
     pub amount: i64,
+    /// 소득세·지방소득세. 저장하지 않던 때 받은 건은 None [PAY-D23]
+    #[serde(default)]
+    pub taxes: Option<[i64; 2]>,
 }
 
 /// 반기 계의 경계를 지급일로 정한다. 경계 달(6월·12월) 귀속분을 그 반기 안에 준 건이 다음 신고로 넘겨 준 건보다
@@ -259,7 +272,8 @@ pub struct Ledger {
     /// 급여를 다음 달에 지급(귀속월 ≠ 지급월)하면 true. 반기 신고에서만 쓴다. 급여 열은 귀속월 기준으로 두고
     /// 맨 위에 전년도 12월(귀속) 한 줄(`v[0]`)을 더하며, 반기 계는 1~5월·6~11월이 된다.
     pub deferred: bool,
-    /// 일용직(귀속 = 지급)을 익월지급 급여의 귀속월과 같은 달로 묶어 신고한다. 익월지급일 때만 뜻이 있다. [PAY-D19]
+    /// 일용직을 급여 귀속월과 같은 달로 묶어 신고한다. 익월지급이면 늘 true다. false인 익월지급 장부는 기준을 통일하기
+    /// 전에 지급월대로 마감한 것뿐이다(`Book::unify_daily`). [PAY-D19]
     #[serde(default)]
     pub daily_follows: bool,
     pub year: i32,
@@ -555,7 +569,15 @@ impl Ledger {
             if code.is_empty() {
                 continue;
             }
-            let mut exit = Exit { code, name, month: None, reported_month: None, employee: None, retirement: None };
+            let mut exit = Exit {
+                code,
+                name,
+                month: None,
+                reported_month: None,
+                employee: None,
+                retirement: None,
+                payments: vec![],
+            };
             exit.record_date(s, row, &date_cols, self.year)?;
             exits.push(exit);
         }
@@ -588,7 +610,15 @@ impl Ledger {
                 return Err(s.err(row + 2, "정산년월의 연도가 일치하지 않습니다."));
             }
             let name = s.at(row + 1, name_col).to_string();
-            exits.push(Exit { code, name, month: None, reported_month: Some(m), employee: None, retirement: None });
+            exits.push(Exit {
+                code,
+                name,
+                month: None,
+                reported_month: Some(m),
+                employee: None,
+                retirement: None,
+                payments: vec![],
+            });
         }
         self.set_exits(exits);
         Ok(())
@@ -612,6 +642,7 @@ impl Ledger {
         let code_col = s.need(1, "Code")?;
         let name_col = s.need(1, "사원명")?;
         let date_cols = exit_date_columns(s);
+        let paid_col = s.header(1, "지급년월");
         let cols = [s.need(1, "퇴직금")?, s.need(1, "소득세")?, s.need(1, "지방소득세")?];
         let rows = s.rows_after(1);
         // 같은 이름으로 서로 다른 사원코드가 들어오면 성명만으로 금액을 합치지 않는다.
@@ -656,6 +687,12 @@ impl Ledger {
                     let total = self.exits[i].retirement.get_or_insert([0; 3]);
                     for (t, v) in total.iter_mut().zip(values) {
                         *t += v;
+                    }
+                    let paid = if paid_col > 0 { s.at(row, paid_col).trim() } else { "" };
+                    if !paid.is_empty() {
+                        let (year, month) = parse_year_month(paid, s.date1904)
+                            .ok_or_else(|| s.err(row, "퇴직소득의 지급년월을 확인하세요."))?;
+                        self.exits[i].payments.push(RetirementPaid { year, month, amounts: values });
                     }
                 }
                 None => self.retirement_unmatched.push((code, name)),
@@ -1124,7 +1161,7 @@ impl Ledger {
                 } else {
                     2
                 };
-                items.push((ar, half, Moved { year: ay, month: am, paid: day, amount: g }));
+                items.push((ar, half, Moved { year: ay, month: am, paid: day, amount: g, taxes: Some([t, l]) }));
             }
             if total_row != 0
                 && (all[0] != s.money(total_row, gross, false)?

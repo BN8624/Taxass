@@ -11,6 +11,7 @@ use payroll::{Ledger, MONTHLY, SETTLEMENT, Sheet, TYPES};
 use std::path::PathBuf;
 use std::time::Duration;
 
+mod ledger_check;
 mod receive;
 mod return_check;
 
@@ -62,6 +63,7 @@ struct Fetch {
     settlement: bool,
     /// 받는 동안 표에 보일 진행. 열쇠는 (TYPES 순서, 달), 연간 자료의 달은 0
     marks: std::collections::BTreeMap<(usize, u32), receive::Mark>,
+    tax: ledger_check::TaxFetch,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -114,6 +116,11 @@ struct Rendered {
     /// 보고 있는 결과 시트(엑셀 시트 순서)
     sheet: usize,
     checked: bool,
+    /// 다른 반기에 지급한 건의 노란 칸과, 표 아래 작은 표(사업·기타, 퇴직) [PAY-D23]
+    noted: std::collections::HashSet<(usize, usize, usize)>,
+    shifts: [Vec<payroll::shift::Row>; 2],
+    /// 원장과 맞춰 본 결과. 원장을 받은 적이 없으면 None
+    tax: Option<ledger_check::Checked>,
 }
 
 pub struct PayrollTab {
@@ -133,7 +140,6 @@ pub struct PayrollTab {
     semiannual: bool,
     deferred: bool,
     /// 일용직을 급여 귀속월에 맞춰 신고 [PAY-D19]
-    daily_follows: bool,
     employer: String,
     employers: EmployerNames,
     period: Period,
@@ -147,6 +153,10 @@ pub struct PayrollTab {
     diagnose: crate::diagnose::Panel,
     wehago: Option<Wehago>,
     chosen: [bool; 6],
+    /// 받을 자료의 `원장`
+    tax_on: bool,
+    /// 저장된 원장의 세금 줄 [PAY-D22]
+    tax: Option<payroll::tax::Books>,
     fetch: Fetch,
     retry: Option<Retry>,
     /// 다 받은 뒤 위에 보일 결과. 장부가 그 뒤 바뀌면 보이지 않는다.
@@ -171,7 +181,6 @@ impl Default for PayrollTab {
             db_rows: None,
             semiannual: true,
             deferred: false,
-            daily_follows: false,
             employer: String::new(),
             employers: EmployerNames::new(paths::payroll_employers_file()),
             period: Period::All,
@@ -185,6 +194,8 @@ impl Default for PayrollTab {
             diagnose: Default::default(),
             wehago: None,
             chosen: [true; 6],
+            tax_on: true,
+            tax: None,
             fetch: Fetch::default(),
             retry: None,
             received: None,
@@ -255,12 +266,6 @@ fn shell_print(_: &std::path::Path) -> Result<(), String> {
     Err("인쇄는 윈도우에서만 됩니다.".into())
 }
 
-fn daily_basis(ui: &mut egui::Ui, follows: &mut bool) {
-    ui.label("일용직 신고");
-    ui.selectable_value(follows, false, "지급월대로").on_hover_text("1~6월 지급분은 상반기, 7~12월 지급분은 하반기");
-    ui.selectable_value(follows, true, "급여 귀속월에 맞춤").on_hover_text("전년도 12월~5월은 상반기, 6~11월은 하반기");
-}
-
 fn confirm_reopen(company: &str, year: i32, p: Period) -> bool {
     confirm(
         "마감 해제",
@@ -309,17 +314,17 @@ impl PayrollTab {
     fn open_book(&mut self, office: Office, year: i32) -> Result<(), String> {
         self.init_db()?;
         let db = self.db.as_mut().unwrap();
-        let b = db.load_with(office.clone(), year, self.semiannual, self.deferred, self.daily_follows)?;
+        let b = db.load(office.clone(), year, self.semiannual, self.deferred)?;
         self.offices = db.offices()?;
         self.code = office.code;
         self.company = office.name;
         self.year = year;
         self.semiannual = b.ledger().semiannual;
         self.deferred = b.ledger().deferred;
-        self.daily_follows = b.ledger().daily_follows;
         self.employer = self.employers.get(&self.company);
         self.period = b.draft().unwrap_or(Period::All);
         self.book = Some(b);
+        self.load_tax();
         self.years_of = None;
         self.view = View::Sources;
         self.invalidate();
@@ -359,7 +364,17 @@ impl PayrollTab {
             return Ok(());
         }
         let (version, cells) = book.review(&self.employer)?;
-        self.preview = Some(Rendered { version, cells, sheet: 0, checked: false });
+        // 정정 중에는 새 값(정정값)을 원장과 맞춘다.
+        let tax = self.tax.as_ref().map(|t| {
+            // 전년도 장부를 못 읽어도 올해 대조는 한다. 그때 못 찾은 환급은 `확인할 것`에 남는다.
+            let year = book.ledger().year - 1;
+            let prior = self.db.as_ref().and_then(|db| db.peek(&book.office().code, year).ok().flatten());
+            ledger_check::Checked::new(book.ledger(), prior.as_ref(), t, &cells)
+        });
+        let l = book.ledger();
+        let noted = payroll::output::shift_cells(&cells, &l.shifts());
+        let shifts = [false, true].map(|retirement| l.shift_rows(retirement));
+        self.preview = Some(Rendered { version, cells, sheet: 0, checked: false, noted, shifts, tax });
         Ok(())
     }
 
@@ -734,8 +749,8 @@ impl PayrollTab {
             let cycle = if l.semiannual {
                 match (l.deferred, l.daily_follows) {
                     (false, _) => "반기 · 당월지급",
-                    (true, false) => "반기 · 익월지급",
-                    (true, true) => "반기 · 익월지급 · 일용직은 급여 귀속월에 맞춤",
+                    (true, true) => "반기 · 익월지급",
+                    (true, false) => "반기 · 익월지급 · 일용직은 지급월대로 마감함",
                 }
             } else {
                 "월별 · 귀속월 기준"
@@ -758,27 +773,6 @@ impl PayrollTab {
                 ui.label(RichText::new("이 PC에만 저장").small().color(style::MUTED));
             });
         }
-        // 신고 묶음이 틀린 것을 표를 보다가 알게 되므로 장부가 열려 있으면 어느 화면에서든 바꿀 수 있게 둔다. [PAY-D19]
-        if let Some(b) = self.book.as_ref().filter(|b| b.can_change_daily()) {
-            let before = b.ledger().daily_follows;
-            let mut follows = before;
-            ui.horizontal_wrapped(|ui| daily_basis(ui, &mut follows));
-            if follows != before {
-                let r = self.set_daily_basis(follows);
-                self.notify(r);
-            }
-        }
-    }
-
-    fn set_daily_basis(&mut self, follows: bool) -> Result<(), String> {
-        self.change(Change::DailyFollows(follows))?;
-        self.daily_follows = follows;
-        if self.selected()?.prior_daily_missing(self.period) {
-            self.status =
-                "일용직을 급여 귀속월에 맞춰 다시 묶었습니다. ‘위하고에서 받기’로 전년도 12월 일용직을 받으세요."
-                    .into();
-        }
-        Ok(())
     }
 
     fn setup_ui(&mut self, ui: &mut egui::Ui) {
@@ -817,11 +811,6 @@ impl PayrollTab {
                 self.notify(r);
             }
         });
-        if self.semiannual && self.deferred {
-            ui.horizontal_wrapped(|ui| {
-                daily_basis(ui, &mut self.daily_follows);
-            });
-        }
         ui.label(RichText::new("위하고에서 받기나 엑셀 넣기만 해도 업체명과 코드를 채워 장부를 엽니다. 저장한 업체를 고르면 저장된 연도에서 고릅니다. 새 장부는 여기서 고른 신고 주기로 만듭니다.").small().color(style::MUTED));
     }
 
@@ -831,7 +820,6 @@ impl PayrollTab {
             return match (self.semiannual, self.deferred) {
                 (false, _) => "월별 신고".into(),
                 (true, false) => "반기 신고 · 당월지급".into(),
-                (true, true) if self.daily_follows => "반기 신고 · 익월지급 · 일용직은 급여 귀속월에 맞춤".into(),
                 (true, true) => "반기 신고 · 익월지급".into(),
             };
         };
@@ -923,9 +911,10 @@ impl PayrollTab {
         }
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            let all = !self.chosen.contains(&false);
+            let all = !self.chosen.contains(&false) && self.tax_on;
             if ui.button(if all { "전체 해제" } else { "전체 선택" }).clicked() {
                 self.chosen.fill(!all);
+                self.tax_on = !all;
             }
             for ((key, title), on) in FETCH_KINDS.iter().zip(&mut self.chosen) {
                 let check = ui.checkbox(on, *title);
@@ -933,6 +922,7 @@ impl PayrollTab {
                     check.on_hover_text("중도퇴사자 명단도 함께 받습니다");
                 }
             }
+            ui.checkbox(&mut self.tax_on, "원장").on_hover_text("위하고에 이 업체의 회계 메인화면도 열어 두세요");
         });
         if let Some(r) = self.retry.as_ref().zip(self.book.as_ref()).and_then(|(r, b)| r.left(b)) {
             ui.horizontal_wrapped(|ui| {
@@ -944,7 +934,8 @@ impl PayrollTab {
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            let on = self.chosen.contains(&true) && self.queued.sheets.is_empty();
+            let tax_only = self.tax_on && self.book.is_some();
+            let on = (self.chosen.contains(&true) || tax_only) && self.queued.sheets.is_empty();
             let name = "위하고에서 받기";
             let receive = if self.ready() { egui::Button::new(name) } else { widgets::main_button(name) };
             if ui.add_enabled(on, receive).clicked() {
@@ -1024,8 +1015,13 @@ impl PayrollTab {
                         }
                         ui.end_row();
                     }
+                    self.tax_row(ui, busy);
                 });
             });
+            // 줄 오른쪽에 두면 기본 창 폭에서 잘려 표 바로 밑에 둔다.
+            if let Some(terms) = self.tax.as_ref().and_then(|b| b.terms(self.year)) {
+                ui.label(RichText::new(format!("원장: {terms}")).small().color(style::MUTED));
+            }
             let legend = if busy {
                 "✓ 받음   /   반영: 전에 장부에 저장됨. 이번에 받은 것은 다 받은 뒤 한꺼번에 넣습니다."
             } else {
@@ -1104,6 +1100,7 @@ impl PayrollTab {
             ui.set_width(ui.available_width());
             let using = [
                 "크롬에서 위하고 T에 로그인해 받을 업체·연도를 열고 메인화면에 둔 채 '위하고에서 받기'를 누릅니다.",
+                "원장까지 받으려면 같은 업체의 인사 메인화면과 회계 메인화면을 둘 다 열어 둡니다.",
                 "고른 자료(허용한 월의 급여대장(구분 2)과 중도퇴사자, 일용직, 사업·기타·퇴직·이자배당소득)를 차례로 받아 여기에 바로 넣습니다. 받은 엑셀은 다운로드 폴더에 남기지 않습니다. 2분쯤 걸립니다. 크롬 창은 다른 창 뒤에 있어도 되지만 최소화하지 않으며, 끝날 때까지 위하고 탭을 건드리지 않습니다.",
                 "빨간 줄(확인 필요)이 있으면 그 자료만 위하고에서 손으로 받아 넣습니다.",
             ];
@@ -1158,8 +1155,45 @@ impl PayrollTab {
         let pending = b.pending().clone();
         let mut action = None;
         let token = rendered.version.clone();
-        egui::Panel::bottom("payroll_close").frame(egui::Frame::new()).show_separator_line(false).show(ui, |ui| {
+        if let Some(tax) = &mut rendered.tax {
+            tax.strip_ui(ui);
+        }
+        let red = rendered.cells.iter().any(|(_, rows)| rows.iter().flatten().any(|(_, red)| *red));
+        ui.horizontal_wrapped(|ui| {
+            // 결과 엑셀처럼 값이 있는 시트만 탭으로 보인다.
+            if rendered.cells.len() > 1 {
+                for (i, (name, rows)) in rendered.cells.iter().enumerate() {
+                    let red = rows.iter().flatten().any(|(_, red)| *red);
+                    let label = if red { format!("{name} (정정)") } else { name.clone() };
+                    let wrong = rendered.tax.as_ref().map_or(0, |t| t.marks[i].len());
+                    ui.selectable_value(&mut rendered.sheet, i, ledger_check::tab_label(ui, &label, wrong));
+                }
+            }
+            ui.add(egui::Slider::new(&mut self.zoom, 0.55..=1.5).show_value(false).text("배율"));
+            if red {
+                ui.label(RichText::new("빨간색 윗줄: 정정값").color(style::ERROR));
+                ui.label("검은색: 당초 신고값");
+            }
+        });
+        let sheet = rendered.sheet.min(rendered.cells.len().saturating_sub(1));
+        // 표를 줄이지 않고 끝까지 펼친 뒤 환급과 신고 마감을 잇는다. 아래에 고정하면 표가 잘린다(사용자 2026-12-24). [PAY-D22]
+        egui::ScrollArea::vertical().id_salt("payroll_summary").auto_shrink([false; 2]).show(ui, |ui| {
+            if let Some((name, rows)) = rendered.cells.get(sheet) {
+                let marks = rendered.tax.as_ref().and_then(|t| t.marks.get(sheet));
+                let clicked = draw_preview(ui, name, rows, self.zoom, marks, |r, c| rendered.noted.contains(&(sheet, r, c)));
+                let kind = if name == payroll::output::OTHER_SHEET { Some(0) } else { name.starts_with("퇴직").then_some(1) };
+                if let Some(k) = kind {
+                    shift_table(ui, &rendered.shifts[k], self.zoom);
+                }
+                if let Some(tax) = &mut rendered.tax {
+                    tax.window(ui.ctx(), clicked);
+                }
+            }
             ui.add_space(8.0);
+            if let Some(tax) = &rendered.tax {
+                card(ui, |ui| tax.refund_ui(ui));
+                ui.add_space(8.0);
+            }
             card(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("신고 마감").font(style::bold(15.0)).color(style::INK));
@@ -1224,26 +1258,6 @@ impl PayrollTab {
                 }
             });
         });
-        let red = rendered.cells.iter().any(|(_, rows)| rows.iter().flatten().any(|(_, red)| *red));
-        ui.horizontal_wrapped(|ui| {
-            // 결과 엑셀처럼 값이 있는 시트만 탭으로 보인다.
-            if rendered.cells.len() > 1 {
-                for (i, (name, rows)) in rendered.cells.iter().enumerate() {
-                    let red = rows.iter().flatten().any(|(_, red)| *red);
-                    let label = if red { format!("{name} (정정)") } else { name.clone() };
-                    ui.selectable_value(&mut rendered.sheet, i, label);
-                }
-            }
-            ui.add(egui::Slider::new(&mut self.zoom, 0.55..=1.5).show_value(false).text("배율"));
-            if red {
-                ui.label(RichText::new("빨간색 윗줄: 정정값").color(style::ERROR));
-                ui.label("검은색: 당초 신고값");
-            }
-        });
-        let sheet = rendered.sheet.min(rendered.cells.len().saturating_sub(1));
-        if let Some((name, rows)) = rendered.cells.get(sheet) {
-            draw_preview(ui, name, rows, self.zoom);
-        }
         if let Some(cmd) = action {
             let r = self.change(cmd);
             self.notify(r);
@@ -1263,7 +1277,16 @@ fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         });
 }
 
-fn draw_preview(ui: &mut egui::Ui, sheet: &str, rows: &Preview, zoom: f32) {
+/// 원장과 다른 칸(`marks`)은 빨갛게 칠하고, 누른 칸의 번호를 돌려준다.
+fn draw_preview(
+    ui: &mut egui::Ui,
+    sheet: &str,
+    rows: &Preview,
+    zoom: f32,
+    marks: Option<&ledger_check::Marks>,
+    noted: impl Fn(usize, usize) -> bool,
+) -> Option<(usize, egui::Pos2)> {
+    let mut clicked = None;
     // Excel 셀 텍스트를 그대로 한 시트로 보여 준다. 숫자를 줄이거나 끝자리를 생략하지 않는다.
     let font = egui::FontId::proportional(13. * zoom);
     let mut widths = vec![42. * zoom; rows.iter().map(Vec::len).max().unwrap_or(0)];
@@ -1279,7 +1302,7 @@ fn draw_preview(ui: &mut egui::Ui, sheet: &str, rows: &Preview, zoom: f32) {
         }
     }
     let width: f32 = widths.iter().sum();
-    egui::ScrollArea::both().id_salt(("payroll_excel", sheet)).auto_shrink([false; 2]).show(ui, |ui| {
+    egui::ScrollArea::horizontal().id_salt(("payroll_excel", sheet)).auto_shrink([false, true]).show(ui, |ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let lines: Vec<_> =
             heights.iter().map(|h| ui.allocate_exact_size(egui::vec2(width, *h), egui::Sense::hover()).0).collect();
@@ -1313,6 +1336,23 @@ fn draw_preview(ui: &mut egui::Ui, sheet: &str, rows: &Preview, zoom: f32) {
             for (c, (text, red)) in row.iter().enumerate() {
                 let cell = egui::Rect::from_min_size(egui::pos2(x, line.top()), egui::vec2(widths[c], heights[r]));
                 if ui.is_rect_visible(cell) {
+                    if noted(r, c) {
+                        ui.painter().rect_filled(cell, 0., NOTED);
+                    }
+                    let differs = marks.and_then(|m| m.get(&(r, c))).copied();
+                    if let Some(i) = differs {
+                        ui.painter().rect(
+                            cell,
+                            0.,
+                            style::ERROR_SOFT,
+                            egui::Stroke::new(1.5, style::ERROR),
+                            egui::StrokeKind::Inside,
+                        );
+                        let hit = ui.interact(cell, ui.scope_id().with(("tax", r, c)), egui::Sense::click());
+                        if hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            clicked = Some((i, cell.right_bottom() + egui::vec2(8., 4.)));
+                        }
+                    }
                     ui.painter().vline(x, line.y_range(), stroke);
                     let color = if *red { Color32::from_rgb(185, 28, 28) } else { Color32::BLACK };
                     let right =
@@ -1322,12 +1362,65 @@ fn draw_preview(ui: &mut egui::Ui, sheet: &str, rows: &Preview, zoom: f32) {
                     } else {
                         (cell.center(), egui::Align2::CENTER_CENTER)
                     };
-                    ui.painter().text(at, align, text, font.clone(), color);
+                    let font = if differs.is_some() { style::bold(font.size) } else { font.clone() };
+                    ui.painter().text(at, align, text, font, color);
                 }
                 x += widths[c];
             }
             if !is_old {
                 ui.painter().hline(line.x_range(), line.bottom(), stroke);
+            }
+        }
+    });
+    clicked
+}
+
+const NOTED: Color32 = Color32::from_rgb(255, 242, 204);
+
+/// 귀속과 다른 반기에 지급한 건과 신고서에 적을 금액. 엑셀의 작은 표와 같은 줄이다. [PAY-D23]
+fn shift_table(ui: &mut egui::Ui, rows: &[payroll::shift::Row], zoom: f32) {
+    use payroll::shift::{HEADERS, TITLE};
+    if rows.is_empty() {
+        return;
+    }
+    let mut lines = vec![(HEADERS.map(String::from), style::ACCENT_SOFT)];
+    for r in rows {
+        let [pay, tax, local] = r.amounts.map(|v| match v {
+            None => "모름".to_string(),
+            Some(0) => "-".into(),
+            Some(n) => payroll::num(n),
+        });
+        lines.push((
+            [r.name.clone(), r.text.clone(), pay, tax, local],
+            if r.filing { Color32::from_rgb(225, 241, 234) } else { NOTED },
+        ));
+    }
+    ui.add_space(10.0);
+    ui.label(RichText::new(TITLE).font(style::bold(13. * zoom)));
+    let font = egui::FontId::proportional(13. * zoom);
+    let mut widths = [0f32; 5];
+    for (line, _) in &lines {
+        for (w, text) in widths.iter_mut().zip(line) {
+            *w = w.max(ui.painter().layout_no_wrap(text.clone(), font.clone(), style::INK).size().x + 24.);
+        }
+    }
+    let height = 25. * zoom;
+    egui::ScrollArea::horizontal().id_salt("payroll_shifts").auto_shrink([false, true]).show(ui, |ui| {
+        let size = egui::vec2(widths.iter().sum(), height * lines.len() as f32);
+        let (area, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        for (r, (line, fill)) in lines.iter().enumerate() {
+            let mut x = area.left();
+            for (c, (text, width)) in line.iter().zip(widths).enumerate() {
+                let at = egui::pos2(x, area.top() + height * r as f32);
+                let cell = egui::Rect::from_min_size(at, egui::vec2(width, height));
+                ui.painter().rect(cell, 0., *fill, egui::Stroke::new(1., style::LINE), egui::StrokeKind::Middle);
+                let (at, align) = if r > 0 && c >= 2 {
+                    (cell.right_center() - egui::vec2(8., 0.), egui::Align2::RIGHT_CENTER)
+                } else {
+                    (cell.center(), egui::Align2::CENTER_CENTER)
+                };
+                ui.painter().text(at, align, text, font.clone(), style::INK);
+                x += width;
             }
         }
     });
