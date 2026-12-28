@@ -24,7 +24,7 @@ fn raw_book(bytes: Vec<u8>, label: &str) -> Result<RawBook> {
         .collect()
 }
 
-fn compact(value: &str) -> String {
+pub(crate) fn compact(value: &str) -> String {
     value.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
@@ -36,7 +36,7 @@ pub fn cell_text(cell: &Data) -> String {
     }
 }
 
-fn label_value(raw: &str) -> Option<(&str, &str)> {
+pub(crate) fn label_value(raw: &str) -> Option<(&str, &str)> {
     raw.split_once([':', '：']).map(|(key, val)| (key.trim(), val.trim()))
 }
 
@@ -80,14 +80,14 @@ fn full_date(s: &str) -> Option<NaiveDate> {
 }
 
 type Dates = (NaiveDate, NaiveDate);
-fn period_field(raw: &str) -> Option<Dates> {
+pub(crate) fn period_field(raw: &str) -> Option<Dates> {
     let raw = label_value(raw)
         .filter(|(key, _)| matches!(compact(key).as_str(), "조회기간" | "기간"))
         .map_or(raw, |(_, v)| v);
     let (a, b) = raw.split_once(['~', '～'])?;
     Some((full_date(a)?, full_date(b)?))
 }
-fn year_field(raw: &str) -> Option<i32> {
+pub(crate) fn year_field(raw: &str) -> Option<i32> {
     let (key, value) = label_value(raw)?;
     matches!(compact(key).as_str(), "년도" | "연도").then(|| value.trim_end_matches('년').trim().parse().ok()).flatten()
 }

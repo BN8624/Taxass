@@ -1,6 +1,46 @@
 use super::*;
 use rust_xlsxwriter::Workbook;
 
+#[test]
+fn mixed_ledgers_do_not_match_by_amount_alone() -> anyhow::Result<()> {
+    let dir = std::env::temp_dir().join(format!("card-mixed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let a = dir.join("account.xlsx");
+    let b = dir.join("partner.xlsx");
+    let mut w = Workbook::new();
+    w.add_worksheet()
+        .write_row(0, 0, ["회사명: 가상A", "2026-01-01 ~ 2026-11-30"])?
+        .write_row(1, 0, ["거래처", "전기(월)이월", "차변", "대변", "잔액"])?
+        .write_row(2, 0, ["국민카드", "0", "1000", "0", "1000"])?;
+    w.save(&b)?;
+    for (owner, range, valid) in [
+        ("가상A", "2026-01-01 ~ 2026-11-30", true),
+        ("가상B", "2026-01-01 ~ 2026-11-30", false),
+        ("가상A", "2025-01-01 ~ 2025-11-30", false),
+        ("가상A", "2026-10-01 ~ 2026-11-30", false),
+    ] {
+        let mut w = Workbook::new();
+        w.add_worksheet()
+            .write(0, 0, format!("회사명: {owner}"))?
+            .write(0, 1, range)?
+            .write_row(1, 0, ["일자", "적요", "거래처", "차변", "대변"])?
+            .write_row(2, 0, ["11-30", "", "국민카드", "1000", ""])?;
+        w.save(&a)?;
+        let result = review(&a, &b, &[], day(1));
+        if valid {
+            assert_eq!(result?[0].status, Status::Matched);
+        } else {
+            assert!(result.is_err(), "{owner} {range}");
+        }
+    }
+    assert!(partner_balances(&b, day(1)).is_ok());
+    assert!(partner_balances(&b, day(1).pred_opt().unwrap()).is_err());
+    std::fs::remove_file(a)?;
+    std::fs::remove_file(b)?;
+    std::fs::remove_dir(dir)?;
+    Ok(())
+}
+
 fn day(d: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 11, d).unwrap()
 }
@@ -95,7 +135,9 @@ fn reads_original_sheet_in_ledger_order_and_reconciles_net_by_trade_date() -> an
     )?;
     let cards = review(&account, &partners, std::slice::from_ref(&detail), day(1))?;
     assert_eq!(cards.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["삼성카드", "국민카드"]);
-    assert!(cards.iter().all(|c| c.status == Status::Matched));
+    assert!(
+        cards.iter().all(|c| c.status == Status::Check && c.issues.iter().any(|reason| reason.contains("조회 기간")))
+    );
     assert_eq!(cards[0].payments[0].sources, [(None, 10)]);
     assert_eq!(cards[1].payments[0].sources, [(Some(day(26)), 30), (Some(day(27)), 30)]);
     assert_eq!(cards[1].scheduled, Some(Daily::from([(day(30), 30)])));

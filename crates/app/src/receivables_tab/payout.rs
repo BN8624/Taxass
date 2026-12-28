@@ -61,6 +61,7 @@ pub(super) fn compare(
     balances: &[(String, i64)],
     data: &Summary,
     manual_confirmed: bool,
+    manual_ledger: bool,
 ) -> Result<Vec<Card>> {
     let rows = data
         .records
@@ -76,7 +77,15 @@ pub(super) fn compare(
     } else {
         None
     };
-    let cards = receivables::compare_payouts(balances, month, rows, warning)?;
+    let mut cards = receivables::compare_payouts(balances, month, rows, warning)?;
+    if manual_ledger {
+        for card in &mut cards {
+            card.issues.push("엑셀 원장의 업체와 마감월이 선택한 매입내역과 같은지 확인하세요.".into());
+            if card.status == receivables::Status::Matched {
+                card.status = receivables::Status::Check;
+            }
+        }
+    }
     let details: Vec<_> = cards
         .iter()
         .map(|c| {
@@ -257,6 +266,9 @@ impl Panel {
                         });
                     if month != self.month {
                         self.month = month;
+                        if self.partner.take().is_some() {
+                            self.balances = None;
+                        }
                         self.invalidate();
                     }
                 } else {
@@ -272,7 +284,7 @@ impl Panel {
                     self.id.clear();
                     self.balances = None;
                     self.partner = None;
-                    match receivables::partner_balances(&file) {
+                    match receivables::partner_balances(&file, self.month) {
                         Ok(rows) => {
                             self.balances = Some(rows);
                             self.partner = Some(file);
@@ -467,8 +479,16 @@ impl Panel {
         {
             self.selected = None;
             self.result = Some(
-                compare(&self.db, &self.id, self.month, self.balances.as_ref().unwrap(), data, self.confirmed)
-                    .map_err(|e| format!("{e:#}")),
+                compare(
+                    &self.db,
+                    &self.id,
+                    self.month,
+                    self.balances.as_ref().unwrap(),
+                    data,
+                    self.confirmed,
+                    self.company.is_none(),
+                )
+                .map_err(|e| format!("{e:#}")),
             );
         }
     }
@@ -495,7 +515,7 @@ mod tests {
             .collect::<std::collections::BTreeMap<_, _>>()
             .into_iter()
             .collect::<Vec<_>>();
-        let cards = compare(&path, "A", month, &rows, &summary, false)?;
+        let cards = compare(&path, "A", month, &rows, &summary, false, true)?;
         assert!(cards.iter().all(|c| !c.issues.is_empty()));
         assert_eq!(read(&path, "A", month, &[])?.records, summary.records);
         Ok(())

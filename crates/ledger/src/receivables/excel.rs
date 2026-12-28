@@ -1,5 +1,5 @@
 use super::{Book, Card};
-use crate::import::{cell_text, count_money, won};
+use crate::import::{cell_text, compact, count_money, label_value, period_field, won, year_field};
 use crate::model::Period;
 use anyhow::{Context, Result, bail, ensure};
 use calamine::{Data, DataType, Reader, open_workbook_auto_from_rs};
@@ -8,9 +8,80 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
+#[derive(Default)]
+struct Origin {
+    company: Option<String>,
+    number: Option<String>,
+    period: bool,
+}
+
+impl Origin {
+    fn read(&mut self, row: &[Data], expected: &Period) -> Result<()> {
+        let values = row.iter().map(cell_text).collect::<Vec<_>>();
+        for (i, text) in values.iter().enumerate() {
+            let (key, value) = label_value(text).unwrap_or((text, ""));
+            let value = if value.is_empty() {
+                values.iter().skip(i + 1).find(|s| !s.trim().is_empty()).map_or("", String::as_str)
+            } else {
+                value
+            };
+            match compact(key).as_str() {
+                "회사명" | "업체명" | "상호" | "상호명" if !value.trim().is_empty() => {
+                    let name = compact(value);
+                    ensure!(
+                        self.company.as_ref().is_none_or(|old| old == &name),
+                        "원장에 서로 다른 회사명이 있습니다."
+                    );
+                    self.company = Some(name);
+                }
+                "사업자등록번호" | "사업자번호" if !value.trim().is_empty() => {
+                    let id = compact(value).replace('-', "");
+                    ensure!(
+                        self.number.as_ref().is_none_or(|old| old == &id),
+                        "원장에 서로 다른 사업자번호가 있습니다."
+                    );
+                    if id.len() == 10 && id.bytes().all(|b| b.is_ascii_digit()) {
+                        self.number = Some(id);
+                    }
+                }
+                "연도" | "년도" => {
+                    let year = year_field(text).or_else(|| value.trim().trim_end_matches('년').parse().ok());
+                    ensure!(year == Some(expected.end.year()), "원장 연도가 선택한 연도와 다릅니다.");
+                }
+                _ => {}
+            }
+            let period = period_field(text).or_else(|| {
+                if matches!(compact(key).as_str(), "조회기간" | "기간") { period_field(value) } else { None }
+            });
+            if let Some((start, end)) = period {
+                ensure!(
+                    start == expected.start && end == expected.end,
+                    "원장 기간 {start} ~ {end}이 선택한 기간 {}과 다릅니다.",
+                    expected.label()
+                );
+                self.period = true;
+            } else if matches!(compact(key).as_str(), "조회기간" | "기간")
+                && !value.is_empty()
+                && value.contains(['~', '～'])
+            {
+                bail!("원장 조회기간을 읽을 수 없습니다.");
+            }
+        }
+        Ok(())
+    }
+    fn agrees(&self, other: &Self) -> Result<bool> {
+        let same_number = self.number.as_ref().zip(other.number.as_ref());
+        let same_name = self.company.as_ref().zip(other.company.as_ref());
+        ensure!(same_number.is_none_or(|(a, b)| a == b), "계정별원장과 거래처원장의 사업자번호가 다릅니다.");
+        ensure!(same_name.is_none_or(|(a, b)| a == b), "계정별원장과 거래처원장의 회사명이 다릅니다.");
+        Ok((same_number.is_some() || same_name.is_some()) && self.period && other.period)
+    }
+}
+
 fn rows<const N: usize>(
     path: &Path,
     headers: [&str; N],
+    scope: Option<(&Period, &mut Origin)>,
     mut visit: impl FnMut([&Data; N]) -> Result<()>,
 ) -> Result<()> {
     let label = path.file_name().unwrap_or_default().to_string_lossy();
@@ -18,6 +89,7 @@ fn rows<const N: usize>(
     crate::open_bounded(path, &label)?.read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= crate::MAX_FILE, "{label} 용량 초과");
     let mut book = open_workbook_auto_from_rs(Cursor::new(bytes)).with_context(|| format!("{label} 열기 실패"))?;
+    let mut scope = scope;
     let mut found = false;
     for name in book.sheet_names() {
         let range = book.worksheet_range(&name)?;
@@ -29,6 +101,11 @@ fn rows<const N: usize>(
             }
             ensure!(!found, "{label}에 같은 양식의 시트가 여러 개입니다. 원본 한 시트만 선택하세요.");
             found = true;
+            if let Some((period, origin)) = scope.take() {
+                for title in range.rows().take(i) {
+                    origin.read(title, period).with_context(|| format!("{label} / {name}"))?;
+                }
+            }
             let cols = cols.map(Option::unwrap);
             for (j, row) in range.rows().enumerate().skip(i + 1) {
                 if row.iter().all(DataType::is_empty) {
@@ -71,37 +148,58 @@ fn date(cell: &Data, year: i32) -> Result<NaiveDate> {
 }
 
 pub fn review(account: &Path, partners: &Path, purchases: &[PathBuf], month: NaiveDate) -> Result<Vec<Card>> {
-    let end = Period::through_month_of(month)?.end;
-    let (mut books, order, opening, mut total) = partner_books(partners)?;
+    let period = Period::through_month_of(month)?;
+    let end = period.end;
+    let mut partner = Origin::default();
+    let mut account_origin = Origin::default();
+    let (mut books, order, opening, mut total) = partner_books(partners, &period, &mut partner)?;
     let mut carried = None;
     let mut last = None;
-    rows(account, ["일자", "적요", "거래처", "차변", "대변"], |[day, note, name, d, c]| {
-        let label = cell_text(note).replace(' ', "");
-        if matches!(label.as_str(), "[월계]" | "[누계]" | "[일계]") {
-            return Ok(());
-        }
-        let (d, c) = (won(d)?, won(c)?);
-        count_money(&mut total, &[d, c])?;
-        if label == "전기이월" {
-            ensure!(carried.replace(d - c).is_none(), "전기이월이 중복됩니다.");
-            return Ok(());
-        }
-        let date = date(day, end.year())?;
-        ensure!(
-            date.year() == end.year() && date <= end,
-            "{date} 거래가 선택 기간을 벗어납니다. 마감월까지의 원장을 선택하세요."
-        );
-        last = Some(last.map_or(date, |prev: NaiveDate| prev.max(date)));
-        let book = books.entry(card(name)?).or_default();
-        book.adjustment |= d < 0 || c < 0;
-        let entry = book.days.entry(date).or_default();
-        entry[0] += d;
-        entry[1] += c;
-        Ok(())
-    })?;
+    rows(
+        account,
+        ["일자", "적요", "거래처", "차변", "대변"],
+        Some((&period, &mut account_origin)),
+        |[day, note, name, d, c]| {
+            let label = cell_text(note).replace(' ', "");
+            if matches!(label.as_str(), "[월계]" | "[누계]" | "[일계]") {
+                return Ok(());
+            }
+            let (d, c) = (won(d)?, won(c)?);
+            count_money(&mut total, &[d, c])?;
+            if label == "전기이월" {
+                ensure!(carried.replace(d - c).is_none(), "전기이월이 중복됩니다.");
+                return Ok(());
+            }
+            let date = date(day, end.year())?;
+            ensure!(
+                date.year() == end.year() && date <= end,
+                "{date} 거래가 선택 기간을 벗어납니다. 마감월까지의 원장을 선택하세요."
+            );
+            last = Some(last.map_or(date, |prev: NaiveDate| prev.max(date)));
+            let book = books.entry(card(name)?).or_default();
+            book.adjustment |= d < 0 || c < 0;
+            let entry = book.days.entry(date).or_default();
+            entry[0] += d;
+            entry[1] += c;
+            Ok(())
+        },
+    )?;
     ensure!(last.is_some_and(|d| d.month() == end.month()), "선택한 마감월의 계정별원장 거래가 없습니다.");
     ensure!(carried.unwrap_or_default() == opening, "계정별원장 전기이월과 거래처별 이월 합계가 다릅니다.");
-    finish(books, order, end, purchases, total)
+    let verified = account_origin.agrees(&partner)?;
+    let mut cards = finish(books, order, end, purchases, total)?;
+    if !verified {
+        for c in &mut cards {
+            c.issues.push(
+                "원장에 업체 또는 조회 기간 표시가 부족합니다. 같은 업체의 연초부터 마감월까지 자료인지 확인하세요."
+                    .into(),
+            );
+            if c.status == super::Status::Matched {
+                c.status = super::Status::Check;
+            }
+        }
+    }
+    Ok(cards)
 }
 
 type Books = BTreeMap<String, Book>;
@@ -118,6 +216,7 @@ fn finish(
         rows(
             path,
             ["거래일자", "카드사", "승인번호", "지급금액(A-B-C)", "지급예정일"],
+            None,
             |[day, name, id, amount, due]| {
                 let day = date(day, end.year())?;
                 if day.year() != end.year() || day.month() != end.month() {
@@ -215,31 +314,36 @@ pub fn review_direct(
     finish(books, order, end, purchases, total)
 }
 
-fn partner_books(partners: &Path) -> Result<(Books, Vec<String>, i64, u64)> {
+fn partner_books(partners: &Path, period: &Period, origin: &mut Origin) -> Result<(Books, Vec<String>, i64, u64)> {
     let mut books = BTreeMap::<String, Book>::new();
     let mut order = vec![];
     let mut total = 0;
     let mut opening = 0;
-    rows(partners, ["거래처", "전기(월)이월", "차변", "대변", "잔액"], |[name, o, d, c, b]| {
-        let name = card(name)?;
-        if name.replace(' ', "") == "합계" {
-            return Ok(());
-        }
-        ensure!(!cell_text(b).trim().is_empty(), "잔액이 비어 있습니다.");
-        let totals = [won(o)?, won(d)?, won(c)?, won(b)?];
-        count_money(&mut total, &totals)?;
-        opening += totals[0];
-        ensure!(!books.contains_key(&name), "{name} 거래처가 중복됩니다.");
-        order.push(name.clone());
-        books.insert(name, Book { totals: Some(totals), ..Default::default() });
-        Ok(())
-    })?;
+    rows(
+        partners,
+        ["거래처", "전기(월)이월", "차변", "대변", "잔액"],
+        Some((period, origin)),
+        |[name, o, d, c, b]| {
+            let name = card(name)?;
+            if name.replace(' ', "") == "합계" {
+                return Ok(());
+            }
+            ensure!(!cell_text(b).trim().is_empty(), "잔액이 비어 있습니다.");
+            let totals = [won(o)?, won(d)?, won(c)?, won(b)?];
+            count_money(&mut total, &totals)?;
+            opening += totals[0];
+            ensure!(!books.contains_key(&name), "{name} 거래처가 중복됩니다.");
+            order.push(name.clone());
+            books.insert(name, Book { totals: Some(totals), ..Default::default() });
+            Ok(())
+        },
+    )?;
     ensure!(!books.is_empty(), "거래처원장에 자료가 없습니다.");
     Ok((books, order, opening, total))
 }
 
-pub fn partner_balances(path: &Path) -> Result<Vec<(String, i64)>> {
-    let (books, order, _, _) = partner_books(path)?;
+pub fn partner_balances(path: &Path, month: NaiveDate) -> Result<Vec<(String, i64)>> {
+    let (books, order, _, _) = partner_books(path, &Period::through_month_of(month)?, &mut Origin::default())?;
     order
         .into_iter()
         .map(|name| {
