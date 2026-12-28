@@ -250,7 +250,7 @@ fn export(
 ) -> Result<FetchOutput> {
     std::fs::create_dir_all(&job.out)?;
     let path = output_path(&job.out, account.label(), ranges);
-    sheet::write_xlsx(&path, all)?;
+    let path = sheet::write_xlsx(&path, all)?;
     let held = all.iter().filter(|r| matches!(r.approval_no, sheet::Approval::Held { .. })).count();
     if held != 0 {
         log(format!(
@@ -359,7 +359,16 @@ mod tests {
         let out = export_saved(&job, &db, "manual:A", &|_| {}).unwrap();
         assert_eq!(out.rows, 1);
         assert!(out.path.to_string_lossy().contains("저장분_확인필요"));
-        assert!(std::fs::read(out.path).unwrap().starts_with(b"PK"));
+        let first = std::fs::read(&out.path).unwrap();
+        assert!(first.starts_with(b"PK"));
+        archive.register("manual:B", "A").unwrap();
+        let mut rows = archive.summary("manual:A", day, day).unwrap().records;
+        rows[0].payout += 25.;
+        archive.commit_range("manual:B", MonthRange { month: m, start: day, end: day }, rows).unwrap();
+        let second = export_saved(&job, &db, "manual:B", &|_| {}).unwrap();
+        assert_ne!(out.path, second.path);
+        assert_ne!(first, std::fs::read(&second.path).unwrap());
+        assert_eq!(first, std::fs::read(&out.path).unwrap());
     }
 
     #[test]
@@ -384,7 +393,8 @@ mod tests {
         assert_eq!(std::fs::read(&out).unwrap(), b"previous");
         std::fs::write(&input, include_bytes!("../tests/fixtures/synthetic-guides-and-detail.xls")).unwrap();
         assert_eq!(save().unwrap(), 1);
-        assert!(std::fs::read(&out).unwrap().starts_with(b"PK"));
+        assert_eq!(std::fs::read(&out).unwrap(), b"previous");
+        assert!(std::fs::read(dir.path().join("out (2).xlsx")).unwrap().starts_with(b"PK"));
     }
 
     #[test]

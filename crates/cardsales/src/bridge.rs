@@ -408,8 +408,10 @@ mod tests {
             let result = fetch_using(browser, &job, &|_| {}, month.last_day()).await;
             worker.await.unwrap();
             if phase == 0 {
-                assert_eq!(result.unwrap().rows, 2);
-                let mut wb: Xlsx<_> = open_workbook(&out).unwrap();
+                let saved = result.unwrap();
+                assert_eq!(saved.rows, 2);
+                assert_eq!(std::fs::read(&out).unwrap(), b"previous");
+                let mut wb: Xlsx<_> = open_workbook(&saved.path).unwrap();
                 let range = wb.worksheet_range_at(0).unwrap().unwrap();
                 assert_eq!(range[(1, 1)], Data::String("0007".into()));
                 assert_eq!(range[(2, 5)], Data::Float(300.0));

@@ -1,6 +1,6 @@
 // 사이트 상세 엑셀(.xls)을 읽어 '신용카드 매출' 양식의 .xlsx로 옮겨 쓰는 모듈
 use std::io::Cursor;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::approval::ApprovalFormats;
 
@@ -246,7 +246,7 @@ const HEADERS: [&str; 9] =
 const WIDTHS: [f64; 9] = [15.71, 20.71, 20.71, 35.71, 20.71, 20.71, 20.71, 20.71, 15.71];
 
 /// Record 목록을 샘플 양식과 같은 모양의 .xlsx로 저장한다.
-pub fn write_xlsx(path: &Path, records: &[Record]) -> Result<()> {
+pub fn write_xlsx(path: &Path, records: &[Record]) -> Result<PathBuf> {
     let mut wb = Workbook::new();
     let ws = wb.add_worksheet();
     ws.set_name(SHEET_NAME)?;
@@ -315,16 +315,26 @@ pub fn write_xlsx(path: &Path, records: &[Record]) -> Result<()> {
             review.write_string_with_format(row, 2, raw, &text)?;
         }
     }
-    let temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
     wb.save(temp.path())?;
-    if records.is_empty() {
-        temp.persist_noclobber(path)
-            .context("받은 내역이 없어 기존 파일을 덮어쓰지 않았습니다. 저장 폴더를 확인해 주세요")?;
-    } else {
-        temp.persist(path)
-            .with_context(|| format!("{} 저장 실패 (엑셀에서 열려 있으면 닫아 주세요)", path.display()))?;
+    let mut target = path.to_owned();
+    let mut suffix = 2u64;
+    loop {
+        match temp.persist_noclobber(&target) {
+            Ok(_) => return Ok(target),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if records.is_empty() {
+                    bail!("받은 내역이 없어 기존 파일을 덮어쓰지 않았습니다. 저장 폴더를 확인해 주세요");
+                }
+                temp = e.file;
+                let mut name = path.file_stem().context("파일명이 없습니다.")?.to_owned();
+                name.push(format!(" ({suffix}).xlsx"));
+                target = path.with_file_name(name);
+                suffix += 1;
+            }
+            Err(e) => return Err(e.error).with_context(|| format!("{} 저장 실패", target.display())),
+        }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -486,7 +496,7 @@ mod tests {
         assert_eq!(held[(1, 1)].as_i64(), Some(8));
         assert_eq!(held[(1, 2)], Data::String("101".to_owned()));
         drop(wb);
-        write_xlsx(&path, &records[..3]).unwrap();
+        let path = write_xlsx(&path, &records[..3]).unwrap();
         let wb: Xlsx<_> = open_workbook(&path).unwrap();
         assert_eq!(wb.sheet_names(), vec![SHEET_NAME.to_owned()]);
     }
@@ -568,7 +578,6 @@ mod tests {
     fn empty_export_preserves_previous_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("out.xlsx");
-        write_xlsx(&path, &[]).unwrap();
         write_xlsx(&path, &records_from_range(&site_range()).unwrap()).unwrap();
         let previous = std::fs::read(&path).unwrap();
         let result = write_xlsx(&path, &[]);
