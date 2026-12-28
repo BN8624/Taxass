@@ -127,13 +127,8 @@ pub fn compare(book: &Book, filed: &Filed) -> Result<Comparison, String> {
                 num(s.tax)
             ));
         }
-        if s.untaxed != 0 {
-            notes.push(format!(
-                "전년도 연말정산현황에 제출비과세 {}원이 있습니다. 장부의 연말정산 금액은 총급여만이라 신고서와 그만큼 다를 수 있습니다.",
-                num(s.untaxed)
-            ));
-        }
-        [Some(s.people), Some(s.pay), Some(s.tax)]
+        // 신고서 A04 총지급액은 총급여 + 제출비과세다. [PAY-D21]
+        [Some(s.people), Some(s.pay + s.untaxed), Some(s.tax)]
     } else if filed.blank("A04") && [l.extra("E1"), l.extra("E2")].iter().all(|v| v.unwrap_or(0) == 0) {
         [Some(0); 3]
     } else {
@@ -188,7 +183,9 @@ pub fn compare(book: &Book, filed: &Filed) -> Result<Comparison, String> {
         ("A60", "배당소득", payouts(PayoutKind::Dividend)),
         ("A80", "법인원천", payouts(PayoutKind::Corporate)),
     ];
-    let total = add(&[&[labor][..], &rest.map(|r| r.2)].concat());
+    // 신고서 총합계의 소득세에는 환급(음수)인 소득을 더하지 않는다. 환급액은 A10 같은 소득별 줄에만 남는다. [PAY-D20]
+    let payable = |[n, pay, tax]: Amounts| [n, pay, tax.map(|t| t.max(0))];
+    let total = add(&[&[payable(labor)][..], &rest.map(|r| payable(r.2))].concat());
 
     let mut all = vec![
         ("A01", "간이세액", salary),

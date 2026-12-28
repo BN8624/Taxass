@@ -48,10 +48,14 @@ fn daily(year: i32) -> Sheet {
     }
     sheet(DAILY, year, 0, rows)
 }
-/// 연말정산현황. 계속근무자 두 사람(총급여 5000·7000, 차감소득세 -100·30)과 사원코드가 빈 소계
 fn year_end(total: &str) -> Sheet {
+    year_end_untaxed(total, ["0"; 2], ["0"; 2])
+}
+/// 연말정산현황. 계속근무자 두 사람(총급여 5000·7000, 차감소득세 -100·30)과 사원코드가 빈 소계. 제출비과세는 02의 현·종전과 총계
+fn year_end_untaxed(total: &str, second: [&str; 2], sum: [&str; 2]) -> Sheet {
     let person = |no: &str, code: &str, pay: &str, tax: &str| {
-        text(&[&[no, code, pay, "0", tax], &["", "가상", "", "", "-5"], &["", "2025-02", "", "0", ""]])
+        let [now, before] = if code == "02" { second } else { ["0"; 2] };
+        text(&[&[no, code, pay, now, tax], &["", "가상", "", "", "-5"], &["", "2025-02", "", before, ""]])
     };
     let mut rows = text(&[
         &["No", "사원코드", "총급여", "제출비과세(현)", "차감소득세"],
@@ -61,7 +65,11 @@ fn year_end(total: &str) -> Sheet {
     rows.extend(person("1", "01", "5000", "-100"));
     rows.extend(person("2", "", "5000", "-100"));
     rows.extend(person("3", "02", "7000", "30"));
-    rows.extend(text(&[&[" ", "총  계", total, "0", "-70"], &["", "", "", "", "-10"], &["", "2명", "", "0", ""]]));
+    rows.extend(text(&[
+        &[" ", "총  계", total, sum[0], "-70"],
+        &["", "", "", "", "-10"],
+        &["", "2명", "", sum[1], ""],
+    ]));
     sheet(SETTLEMENT, 2024, 0, rows)
 }
 
@@ -184,12 +192,38 @@ fn monthly_returns_use_the_month_they_name_and_take_the_settlement_where_it_was_
         ("A03", 1, 200, 2),
         ("A04", 2, 12_000, -70),
         ("A10", 4, 13_100, -58),
-        ("A99", 4, 13_100, -58),
+        ("A99", 4, 13_100, 0),
     ];
     let c = compare(&b, &filed(false, 2, 3, &feb)).unwrap();
     assert_eq!((c.period, differing(&c)), (Period::Month(2), vec![]));
     let mar = [("A01", 1, 900, 10), ("A03", 1, 300, 2), ("A10", 2, 1200, 12), ("A99", 2, 1200, 12)];
     assert!(differing(&compare(&b, &filed(false, 3, 3, &mar)).unwrap()).is_empty());
+}
+
+// [PAY-D20] [PAY-D21]
+#[test]
+fn year_end_pay_includes_reported_untaxed_pay_and_a_refund_never_lowers_the_total_tax() {
+    let (mut db, mut b) = open(false, false);
+    let mut files: Vec<_> = (1..=12).map(|m| salary(2025, m)).collect();
+    files.extend([year_end_untaxed("12000", ["300", "40"], ["300", "40"]), split_business("500")]);
+    let batch = Batch { files: &files, empty_types: &[1, 3, 4, 5, 6], ..Default::default() };
+    db.change(&mut b, Change::Import(Period::All, batch)).unwrap();
+    let mut business = split_business("500");
+    for v in business.rows.values_mut().flatten().map(|c| &mut c.1).filter(|v| *v == "2025-06") {
+        *v = "2025-02".into();
+    }
+    let batch = Batch { files: &[business], ..Default::default() };
+    db.change(&mut b, Change::Import(Period::All, batch)).unwrap();
+    let feb = [
+        ("A01", 1, 900, 10),
+        ("A04", 2, 12_340, -70),
+        ("A10", 3, 13_240, -60),
+        ("A30", 3, 1800, 45),
+        ("A99", 6, 15_040, 45),
+    ];
+    let c = compare(&b, &filed(false, 2, 2, &feb)).unwrap();
+    assert_eq!((differing(&c), c.notes.as_slice()), (vec![], &[][..]));
+    assert_eq!(b.output_pair("").unwrap().0.extra("D1"), Some(12_000), "결과표는 총급여 그대로");
 }
 
 #[test]
