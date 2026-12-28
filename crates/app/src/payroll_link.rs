@@ -155,9 +155,73 @@ fn tax_book(v: &Value) -> Option<TaxBook> {
     })
 }
 
+/// 위하고에 저장된 신고서. 대조 창에만 보이고 장부에는 넣지 않는다. [PAY-D25]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Returns {
+    Pay(Vec<PayReturn>),
+    Vat(Vec<VatReturn>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PayReturn {
+    /// (연, 월)
+    pub earned: (i32, u32),
+    pub paid: (i32, u32),
+    pub semiannual: bool,
+    /// 0 정기, 1 수정, 2 기한후, 3 기한후 수정
+    pub report: u8,
+    pub count: u32,
+    /// 코드, 인원·총지급액·소득세
+    pub rows: Vec<(String, [i64; 3])>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct VatReturn {
+    /// 0 정기, 그 밖은 수정 차수
+    pub count: u32,
+    pub late: bool,
+    /// 위하고 칸 번호 → 적힌 글자
+    pub cells: BTreeMap<String, String>,
+}
+
+#[cfg(any(windows, test))]
+fn returns(v: &Value) -> Option<Returns> {
+    let list = v["returns"].as_array()?;
+    let whole = |v: &Value| v.as_u64().and_then(|n| u32::try_from(n).ok());
+    if v["kind"] == "vat" {
+        let one = |r: &Value| {
+            let cells = r["cells"].as_object()?.iter().map(|(k, s)| Some((k.clone(), s.as_str()?.to_string())));
+            Some(VatReturn {
+                count: whole(&r["count"])?,
+                late: r["late"].as_bool()?,
+                cells: cells.collect::<Option<_>>()?,
+            })
+        };
+        return list.iter().map(one).collect::<Option<_>>().map(Returns::Vat);
+    }
+    let month = |v: &Value| {
+        let n: u32 = v.as_str().filter(|s| s.len() == 6)?.parse().ok()?;
+        (1..=12).contains(&(n % 100)).then_some(((n / 100) as i32, n % 100))
+    };
+    let one = |r: &Value| {
+        let row = |x: &Value| Some((x[0].as_str()?.to_string(), [x[1].as_i64()?, x[2].as_i64()?, x[3].as_i64()?]));
+        Some(PayReturn {
+            earned: month(&r["earned"])?,
+            paid: month(&r["paid"])?,
+            semiannual: r["half"].as_bool()?,
+            report: whole(&r["report"]).filter(|n| *n <= 3)? as u8,
+            count: whole(&r["count"])?,
+            rows: r["rows"].as_array()?.iter().map(row).collect::<Option<_>>()?,
+        })
+    };
+    (v["kind"] == "pay").then(|| list.iter().map(one).collect::<Option<_>>().map(Returns::Pay))?
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub enum Event {
+    /// 신고서 대조에 쓸 신고서. Done보다 먼저 온다.
+    Returns(Returns),
     LedgerAccounts(LedgerSite),
     /// 위하고 메인화면에서 읽은 정보. 파일명 변환 전의 업체명이다.
     Site {
@@ -248,6 +312,9 @@ fn parse(v: &Value) -> Option<Result<Event, Hello>> {
             .unwrap_or_else(|| Event::Refused("위하고 기수와 초기이월 계정 목록을 확인하지 못했습니다.".into())),
         "taxBook" => {
             tax_book(v).map(Event::TaxBook).unwrap_or_else(|| Event::Failed("받은 원장을 읽지 못했습니다.".into()))
+        }
+        "returns" => {
+            returns(v).map(Event::Returns).unwrap_or_else(|| Event::Failed("가져온 신고서를 읽지 못했습니다.".into()))
         }
         "started" => Event::Started,
         "refused" if text("message").starts_with("알 수 없는 요청:") => Event::Refused(format!(
@@ -793,6 +860,29 @@ impl Link {
         )
     }
 
+    /// 급여: probe로 확인한 인사 화면에서 calendar 연도의 저장된 신고서를 읽는다. 답은 Returns와 Done, 또는 Failed.
+    pub fn run_pay_returns(&self, company: &str, year: i32, tab_id: i64, calendar: i32) -> Result<(), String> {
+        self.request(
+            Request::Run,
+            json!({"type": "runPayReturns", "company": company, "year": year, "tabId": tab_id, "calendar": calendar}),
+        )
+    }
+
+    /// 부가세: probe_vat로 확인한 회계 화면에서 신고기간의 저장된 신고서를 읽는다.
+    pub fn run_vat_returns(
+        &self,
+        company: &str,
+        year: i32,
+        tab_id: i64,
+        (from, to): (NaiveDate, NaiveDate),
+    ) -> Result<(), String> {
+        let day = |d: NaiveDate| d.format("%Y%m%d").to_string();
+        self.request(
+            Request::Run,
+            json!({"type": "runVatReturns", "company": company, "year": year, "tabId": tab_id, "from": day(from), "to": day(to)}),
+        )
+    }
+
     pub fn probe_ledger(&self, company: &str, gisu: u32, company_code: &str) -> Result<(), String> {
         if company.trim().is_empty() || gisu == 0 {
             return Err("대조할 업체명과 기수를 지정하세요.".into());
@@ -941,7 +1031,7 @@ impl Link {
                                 | (Some(Request::Probe), Event::Site { .. })
                                 | (Some(Request::LedgerAccounts), Event::LedgerAccounts(_))
                                 | (Some(Request::Run), Event::Done { .. }) => true,
-                                (Some(Request::Run), Event::Started | Event::Status(_) | Event::Log { .. } | Event::Progress { .. } | Event::TaxBook(_)) => false,
+                                (Some(Request::Run), Event::Started | Event::Status(_) | Event::Log { .. } | Event::Progress { .. } | Event::TaxBook(_) | Event::Returns(_)) => false,
                                 _ => continue,
                             };
                             if terminal {
@@ -1130,6 +1220,35 @@ mod tests {
             json!({"type": "runVat", "id": 2, "direct":true, "company": "가상상사", "year": 2026, "tabId": 7})
         );
         assert!(link.probe().is_err(), "부가세를 받는 동안 급여 요청은 받지 않는다");
+    }
+
+    #[test]
+    fn saved_returns_are_read_whole_or_not_at_all() {
+        let read = |v: Value| match parse(&v.to_string()) {
+            Some(Ok(e)) => e,
+            _ => panic!("소식이어야 한다"),
+        };
+        let pay =
+            json!({"earned":"202407", "paid":"202412", "half":true, "report":1, "count":2, "rows":[["A01", 1, -5, 3]]});
+        let msg = |r: &Value| json!({"type":"returns", "id":2, "kind":"pay", "returns":[r]});
+        let one = PayReturn {
+            earned: (2024, 7),
+            paid: (2024, 12),
+            semiannual: true,
+            report: 1,
+            count: 2,
+            rows: vec![("A01".into(), [1, -5, 3])],
+        };
+        assert_eq!(read(msg(&pay)), Event::Returns(Returns::Pay(vec![one])));
+        for (key, bad) in [("earned", json!("202413")), ("report", json!(4)), ("rows", json!([["A01", 1, null, 3]]))] {
+            let mut wrong = pay.clone();
+            wrong[key] = bad;
+            assert!(matches!(read(msg(&wrong)), Event::Failed(_)), "{key}");
+        }
+        let vat = json!({"type":"returns", "id":2, "kind":"vat", "returns":[{"count":0, "late":false, "cells":{"3004":"-5"}}]});
+        let cells = [("3004".to_string(), "-5".to_string())].into();
+        assert_eq!(read(vat), Event::Returns(Returns::Vat(vec![VatReturn { count: 0, late: false, cells }])));
+        assert!(matches!(read(json!({"type":"returns", "id":2, "returns":[]})), Event::Failed(_)));
     }
 
     #[test]

@@ -266,7 +266,7 @@ fn month_list(months: &[u32]) -> String {
 
 impl PayrollTab {
     pub fn is_busy(&self) -> bool {
-        self.fetch.wait.is_some() || self.ask.is_some()
+        self.fetch.wait.is_some() || self.ask.is_some() || self.return_check.is_busy()
     }
 
     fn init_db(&mut self) -> Result<(), String> {
@@ -529,7 +529,7 @@ impl PayrollTab {
             ui.colored_label(style::ERROR, e);
             return;
         }
-        self.wehago();
+        let wehago = self.wehago().clone();
         self.poll_fetch();
         self.poll_print();
         self.ask_ui(ui.ctx());
@@ -537,7 +537,9 @@ impl PayrollTab {
         ui.ctx().request_repaint_after(Duration::from_millis(if busy { 300 } else { 1000 }));
         let drop: Vec<_> = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if let Some(b) = &self.book {
-            self.return_check.show(ui.ctx(), b, &self.employer, self.period, &drop);
+            self.return_check.show(ui.ctx(), b, &self.employer, self.period, &drop, &wehago);
+        } else {
+            self.return_check.close(&wehago.link);
         }
         if !drop.is_empty() && !self.return_check.open {
             self.import(drop, None);
@@ -1196,7 +1198,7 @@ impl PayrollTab {
                     ui.label(RichText::new("신고를 마친 뒤에만 누릅니다. 마감하면 값이 잠깁니다.").color(style::MUTED));
                 });
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("신고서 PDF로 대조").clicked() {
+                    if ui.button("신고서 대조").clicked() {
                         self.return_check.start();
                     }
                     ui.checkbox(&mut rendered.checked, "표를 실제 신고값과 대조했습니다");

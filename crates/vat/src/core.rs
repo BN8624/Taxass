@@ -77,11 +77,15 @@ impl Period {
         self.month_numbers().map(|m| format!("{}-{m:02}", self.year)).collect()
     }
 
-    pub fn covered_by(&self, (from, to): crate::parse::QueryRange) -> bool {
+    /// 신고기간의 첫날과 마지막 날
+    pub fn dates(&self) -> Option<(chrono::NaiveDate, chrono::NaiveDate)> {
         let months = self.month_numbers();
-        let Some(first) = chrono::NaiveDate::from_ymd_opt(self.year, months.start, 1) else { return false };
-        let last = first.checked_add_months(chrono::Months::new(months.len() as u32)).and_then(|d| d.pred_opt());
-        from <= first && last.is_some_and(|d| d <= to)
+        let first = chrono::NaiveDate::from_ymd_opt(self.year, months.start, 1)?;
+        Some((first, first.checked_add_months(chrono::Months::new(months.len() as u32))?.pred_opt()?))
+    }
+
+    pub fn covered_by(&self, (from, to): crate::parse::QueryRange) -> bool {
+        self.dates().is_some_and(|(first, last)| from <= first && last <= to)
     }
 
     pub fn label(&self) -> String {

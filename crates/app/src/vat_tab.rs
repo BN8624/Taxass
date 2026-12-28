@@ -455,7 +455,7 @@ impl Default for VatTab {
     }
 }
 
-fn confirm(title: &str, text: &str) -> bool {
+pub(crate) fn confirm(title: &str, text: &str) -> bool {
     rfd::MessageDialog::new()
         .set_title(title)
         .set_description(text)
@@ -774,6 +774,42 @@ impl VatTab {
         }
     }
 
+    /// 신고서와 비교할 지금 화면의 결과. 저장한 엑셀과 같은 양식으로 만들어 같은 계산으로 읽는다. [VAT-D06]
+    /// 저장할 때와 같은 확인을 거친다.
+    fn return_source(&mut self) -> Result<crate::vat_review::Source, String> {
+        let current = self.is_current();
+        let p = self.processed.as_mut().filter(|_| current).ok_or(
+            "먼저 이 업체의 매입매출장을 받아 처리하세요. 저장해 둔 결과 엑셀은 신고서 PDF와 대조할 수 있습니다.",
+        )?;
+        let asked = p.confirm_manual_checks(|message| {
+            confirm(
+                "수동 원장 확인",
+                &format!("{message}\n\n원본에서 위 항목을 확인했으면 '예'를 눌러 대조를 계속하세요."),
+            )
+        })?;
+        if !asked {
+            return Err("수동 원장 확인을 마치지 않아 대조하지 않았습니다.".into());
+        }
+        let period = p.result.period.ok_or("과세기간을 고르세요.")?;
+        Ok(crate::vat_review::Source {
+            company: p.company.clone(),
+            period: period.label(),
+            dates: period.dates().ok_or("과세기간을 확인하세요.")?,
+            xlsx: vat::workbook_bytes(&p.result)?,
+        })
+    }
+
+    fn start_review(&mut self) {
+        let source = self.return_source();
+        self.review.start(source);
+    }
+
+    /// 처리한 업체와 과세기간. 다시 처리해야 하면 None이다.
+    fn result_key(&self) -> Option<(String, String)> {
+        let p = self.processed.as_ref().filter(|_| self.is_current())?;
+        Some((p.company.clone(), p.result.period?.label()))
+    }
+
     pub fn tabs(&mut self, ui: &mut egui::Ui) {
         crate::shell::tabs(ui, &mut self.view, &[(View::Work, "자료 받기·처리"), (View::Result, "결과 요약")]);
     }
@@ -788,7 +824,13 @@ impl VatTab {
         if self.fetch.wait.is_none() {
             self.form_ui(&ctx);
         }
-        self.review.show(&ctx);
+        let wehago = self.wehago().clone();
+        if self.review.is_stale(self.result_key()) {
+            self.review.close(&wehago.link);
+        }
+        if self.review.show(&ctx, &wehago) {
+            self.start_review();
+        }
         self.wehago();
         self.poll_fetch(&ctx);
 
@@ -967,8 +1009,8 @@ impl VatTab {
                 if ui.add_enabled(self.processed.is_some(), save).clicked() {
                     self.save();
                 }
-                if ui.button("최종 신고서 대조").clicked() {
-                    self.review.start();
+                if ui.button("신고서 대조").clicked() {
+                    self.start_review();
                 }
             });
         });

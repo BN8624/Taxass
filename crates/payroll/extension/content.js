@@ -1675,11 +1675,24 @@
     const [from, to] = [found[0].slice(0, 8), found[0].slice(8)];
     return { from, to, year: from.slice(0, 4) };
   }
+  // 위하고가 과거데이터로 옮긴 기수는 oldview=0이면 오류 없이 빈 자료가 오고 oldview=1과 그 gisu로 물어야 온다(2026-12-28 확인).
+  // 어느 기수가 옮겨졌는지는 업체와 시기마다 달라, 기수마다 빈 자료일 때만 다시 묻는다. from~to에 걸친 기수를 기간만큼 잘라 준다.
+  function fiscalTerms(range, gisu, from, to) {
+    const start = range.from.slice(4);
+    const terms = [];
+    for (let y = Number(from.slice(0, 4)) - (from.slice(4) < start ? 1 : 0); `${y}${start}` <= to; y++) {
+      const last = new Date(Date.UTC(y + 1, Number(start.slice(0, 2)) - 1, Number(start.slice(2)) - 1));
+      const end = last.toISOString().slice(0, 10).replace(/-/g, "");
+      const n = gisu - Number(range.from.slice(0, 4)) + y;
+      if (n > 0) terms.push({ gisu: String(n), from: `${y}${start}` < from ? from : `${y}${start}`, to: end < to ? end : to });
+    }
+    return terms;
+  }
   function taxRange() {
     // 인사 연도 제목은 주소에 남은 회계기수를 확인해 주지 않는다.
     if (!/^메인화면\(\d+기\)/.test(document.title)) return null;
     const range = fiscalRange();
-    return range && { ...range, from: range.year + "0101" };
+    return range && { ...range, from: range.year + "0101", open: range };
   }
 
   // 매입의 비용·자산이 될 수 있는 계정: 재고자산 146~169, 투자·유형·무형자산 176~250, 원가·비용 451 이상.
@@ -1740,10 +1753,10 @@
     return { splits, solved };
   }
 
-  async function compoundJournal(keys, compound) {
+  async function compoundJournal(keysOf, compound) {
     const journal = [];
     for (const date of [...new Set(compound.map((r) => words(r.da_date)))]) {
-      const r = await wehago(keys, "/smarta/sabk0113/", { start_date: date, end_date: date }, true);
+      const r = await wehago(keysOf(date), "/smarta/sabk0113/", { start_date: date, end_date: date }, true);
       journal.push(...list(r?.data, "분개장"));
     }
     return journal;
@@ -1754,13 +1767,32 @@
     ctx.status("회사 환경설정");
     const env = list(await wehago(keys, "/smarta/sabc0101/environ/common/", {}), "회사 환경설정");
     ctx.status("매입매출장");
-    const r = await wehago(keys, "/smarta/sabk0116/tab_search/", {
-      from_slip_date: ctx.from, dm_fndbegin: ctx.from, dm_fndend: ctx.to, trade_gubun: "0", ty_mth: "0", ty_mth2: "0",
-      mth1: "1", detail_mth: "1", cd_notdedct: "0", mn_gubun: "0", cd_trades: "", yn_sum: "1", yn_sum_mon: "1",
-      yn_sum_qt: "1", yn_sum_half: "1", yn_sum_total: "1", ty_ye_sa: "0", ty_jeonjasend: "-1", ty_paper: "-1",
-      orderby: "1", tab: "0",
-    }, true);
-    const rows = list(r?.result, "매입매출장");
+    const search = async (own, from, to) => {
+      const r = await wehago(own, "/smarta/sabk0116/tab_search/", {
+        from_slip_date: from, dm_fndbegin: from, dm_fndend: to, trade_gubun: "0", ty_mth: "0", ty_mth2: "0",
+        mth1: "1", detail_mth: "1", cd_notdedct: "0", mn_gubun: "0", cd_trades: "", yn_sum: "1", yn_sum_mon: "1",
+        yn_sum_qt: "1", yn_sum_half: "1", yn_sum_total: "1", ty_ye_sa: "0", ty_jeonjasend: "-1", ty_paper: "-1",
+        orderby: "1", tab: "0",
+      }, true);
+      return list(r?.result, "매입매출장");
+    };
+    const within = (date, term) => date.slice(0, 6) >= term.from.slice(0, 6) && date.slice(0, 6) <= term.to.slice(0, 6);
+    let rows = await search(keys, ctx.from, ctx.to);
+    const past = [];
+    for (const term of fiscalTerms(ctx.open, Number(keys.gisu), ctx.from, ctx.to)) {
+      if (rows.some((r) => within(words(r.da_date), term))) continue;
+      ctx.status(`${term.gisu}기 과거 자료 확인`);
+      const own = { ...keys, gisu: term.gisu, oldview: "1" };
+      const found = await search(own, term.from, term.to);
+      if (!found.length) continue;
+      if (!found.every((r) => within(words(r.da_date), term))) throw new ApiError("조회기간 밖의 거래가 있습니다.");
+      past.push({ ...term, keys: own, rows: found });
+    }
+    if (past.length) {
+      rows = [...past.flatMap((p) => p.rows), ...rows].map((r, i) => [r, i])
+        .sort(([a, i], [b, j]) => words(a.da_date).slice(0, 6).localeCompare(words(b.da_date).slice(0, 6)) || i - j).map(([r]) => r);
+    }
+    const keysOf = (date) => past.find((p) => within(date, p))?.keys ?? keys;
     const totals = ledgerTotals(rows);
     const compound = rows.filter(isCompound);
     let splits = new Map(), split = null;
@@ -1768,7 +1800,7 @@
       ledgerGrid(rows, env); // 금액이 잘못된 자료면 분개장을 받기 전에 멈춘다.
       ctx.status("복수거래 계정 찾는 중");
       try {
-        const result = compoundSplits(rows, await compoundJournal(keys, compound));
+        const result = compoundSplits(rows, await compoundJournal(keysOf, compound));
         splits = result.splits;
         const left = compound.length - result.solved;
         split = { ok: !left, text: `복수거래 매입 ${compound.length}건 중 ${result.solved}건을 분개장에서 찾아 계정별로 나눴습니다.` +
@@ -1792,7 +1824,7 @@
     running = true;
     stopped = false;
     stopReason = DISCONNECTED;
-    const ctx = { year: range.year, from: range.from, to: range.to, company: safe(m[2]), owner: m[2], status: ui.status, log: ui.log };
+    const ctx = { year: range.year, from: range.from, to: range.to, open: range.open, company: safe(m[2]), owner: m[2], status: ui.status, log: ui.log };
     ctx.folder = `Taxass 부가세자료/${ctx.company} ${ctx.year}`;
     try {
       ui.log(`${m[2].trim()} 매입매출장(${yearMonthDay(range.from)} ~ ${yearMonthDay(range.to)})을 위하고 서버에서 받습니다.`);
@@ -1868,7 +1900,7 @@
     if (!range || range.from > range.to) throw new ApiError(STALE_PERIOD);
     ledgerDate(range.from);
     ledgerDate(range.to);
-    const keys = companyKeys(null);
+    let keys = companyKeys(null);
     if (flat(m[2]) !== flat(company || "") || !Number.isInteger(gisu) || gisu <= 0 || Number(keys.gisu) !== gisu ||
         (m[1].endsWith("기") && parseInt(m[1], 10) !== gisu)) {
       throw new ApiError("Taxass에서 선택한 업체·기수와 위하고 메인화면이 다릅니다.");
@@ -1878,19 +1910,23 @@
     confirmed = token;
     stopped = false;
     const accounts = new Map();
-    for (const [path, opening] of [["/smarta/sabm0109/bsflist_01/", true], ["/smarta/sabk0107/acctit_list/", false]]) {
-      const data = opening ? await wehago(keys, path, { ty_year: 0 }) :
-        await wehago(keys, path, { ...ledgerSearch(range.from, range.to), cd_acctits: "" }, true);
-      if (confirmed !== token || token.href !== location.href || token.title !== document.title) throw Error(CHANGED);
-      const rows = list(opening ? data?.result ?? data : data?.data ?? data?.result, "계정 목록");
-      for (const r of rows) {
-        const account = ledgerAccount(r, opening);
-        const known = accounts.get(account.code);
-        if (known) {
-          if (opening || flat(known.name) !== flat(account.name)) throw new ApiError("계정 코드가 중복되거나 이름이 다릅니다.");
-          continue;
+    for (const oldview of ["0", "1"]) {
+      if (accounts.size) break;
+      token.keys = keys = { ...keys, oldview };
+      for (const [path, opening] of [["/smarta/sabm0109/bsflist_01/", true], ["/smarta/sabk0107/acctit_list/", false]]) {
+        const data = opening ? await wehago(keys, path, { ty_year: 0 }) :
+          await wehago(keys, path, { ...ledgerSearch(range.from, range.to), cd_acctits: "" }, true);
+        if (confirmed !== token || token.href !== location.href || token.title !== document.title) throw Error(CHANGED);
+        const rows = list(opening ? data?.result ?? data : data?.data ?? data?.result, "계정 목록");
+        for (const r of rows) {
+          const account = ledgerAccount(r, opening);
+          const known = accounts.get(account.code);
+          if (known) {
+            if (opening || flat(known.name) !== flat(account.name)) throw new ApiError("계정 코드가 중복되거나 이름이 다릅니다.");
+            continue;
+          }
+          accounts.set(account.code, account);
         }
-        accounts.set(account.code, account);
       }
     }
     if (!accounts.size) throw new ApiError("이 기수에 원장 자료가 있는 계정이 없습니다.");
@@ -2068,17 +2104,6 @@
     if (all.some((r) => !TAX_ACCOUNTS.includes(accountCode(r)))) throw new ApiError("요청하지 않은 계정이 원장에 있습니다.");
     return { book, all };
   }
-  function taxTerms(range, gisu, from, to) {
-    const first = Number(from.slice(0, 4));
-    const terms = [];
-    for (let y = first; `${y}${from.slice(4)}` <= to; y++) {
-      const next = new Date(Date.UTC(y + 1, Number(from.slice(4, 6)) - 1, Number(from.slice(6)) - 1));
-      const end = next.toISOString().slice(0, 10).replace(/-/g, "");
-      const n = gisu - Number(range.from.slice(0, 4)) + y;
-      if (n > 0) terms.push({ gisu: String(n), from: `${y}${from.slice(4)}`, to: end < to ? end : to });
-    }
-    return terms;
-  }
   async function runTax(ui) {
     running = true;
     stopped = false;
@@ -2090,7 +2115,7 @@
       // 가지급금·미수금 기초잔액: 자료가 있는 첫 기수의 이월. 전표가 받은 기간보다 앞에 있는 환급은 여기에 있어야 한다. 줄이 없으면 0이다.
       let opening = null;
       let verified = true;
-      for (const term of taxTerms(range, gisu, from, to)) {
+      for (const term of fiscalTerms(range, gisu, from, to)) {
         ui.status(`${term.gisu}기 원장 조회 중`);
         let own = { ...keys, gisu: term.gisu };
         let { book, all } = await taxTable(own, term.from, term.to);
@@ -2128,6 +2153,100 @@
       front();
       await tell({ type: "taxBook", from, to, gisu, start: range.from, verified, opening, lines });
       ui.log(`원장 ${lines.length}줄을 받았습니다.`);
+      return { todo: [] };
+    } finally {
+      running = false;
+      ui.status("끝");
+    }
+  }
+
+  // ---------- 신고서 대조용 신고서 조회 [PAY-D25] ----------
+  // 저장·마감·삭제가 같은 주소의 PUT·POST·DELETE이므로 GET만 쓴다. 저장된 신고서만 목록에 온다.
+  // 본표 주소는 저장된 신고서가 없어도 급여로 새로 계산한 값을 주므로, 목록에 있는 것만 묻고 총합계를 목록과 맞춘다(2026-12-28 확인).
+  async function payReturns(ui) {
+    const base = companyKeys(scope.year);
+    const ty_report = words((await wehago(base, "/smarta/common/com/tyrpt/", {}))?.ty_report);
+    const found = new Map();
+    for (const year of [scope.calendar, scope.calendar + 1]) {
+      ui.status(`${year}년 신고서 목록 조회 중`);
+      for (const oldview of ["0", "1"]) {
+        const keys = { ...base, ym_insa: String(year), oldview };
+        const rows = list(await wehago(keys, "/smarta/swta0101/sglist/", { ty_gijun: "1" }), "신고서 목록");
+        for (const r of rows) {
+          const [from, to, payFrom, payTo] = ["ym_rvrsfrom", "ym_rvrsto", "ym_payfrom", "ym_payto"].map((k) => words(r[k]));
+          const [report, count] = [words(r.fg_report), Number(r.cnt_chasu || 1)];
+          if (![from, to, payFrom, payTo].every((m) => /^\d{6}$/.test(m)) || !/^[0-3]$/.test(report) || !(count > 0)) {
+            throw new ApiError("신고서 목록의 모양이 예전과 다릅니다.");
+          }
+          const half = payFrom !== payTo;
+          if (Number((half ? payTo : from).slice(0, 4)) !== scope.calendar) continue;
+          const key = [from, payTo, report, count].join();
+          if (!found.has(key)) found.set(key, { r, keys, from, to, payFrom, payTo, report, count, half });
+        }
+        if (rows.length) break;
+      }
+    }
+    const returns = [];
+    for (const { r, keys, from, to, payFrom, payTo, report, count, half } of found.values()) {
+      ui.status(`신고서 ${returns.length + 1}/${found.size} 조회 중`);
+      const sheet = await wehago(keys, "/smarta/swta0101/", {
+        ym_rvrsfrom: from, ym_rvrsto: to, ym_payfrom: payFrom, ym_payto: payTo, fg_report: report, cnt_chasu: count, ty_report, is_ai: "0", gubun: "",
+      });
+      // 수정신고서는 당초(mod_gu 1)와 정정(0) 줄이 함께 온다.
+      const rows = list(sheet?.grp1, "신고서").filter((x) => words(x.mod_gu) === "0")
+        .map((x) => [words(x.cd_srctax), ...["num_incompay", "am_totincom", "am_incomrtntax"].map((k) => ledgerWon(x[k] || 0))]);
+      const total = rows.find((x) => x[0] === "A99");
+      if (!total || total[2] !== ledgerWon(r.am_totincom || 0) || total[3] !== ledgerWon(r.am_incomrtntax || 0)) {
+        throw new ApiError(`${payTo.slice(0, 4)}년 ${Number(payTo.slice(4))}월 지급분 신고서의 총합계가 목록과 다릅니다. 위하고에서 신고서를 다시 저장한 뒤 가져오세요.`);
+      }
+      returns.push({ earned: from, paid: payTo, half, report: Number(report), count, rows });
+    }
+    return returns;
+  }
+  async function vatReturns(ui) {
+    const { from, to } = scope;
+    const base = companyKeys(null);
+    const terms = fiscalTerms(fiscalRange(), Number(base.gisu), from, to);
+    const returns = new Map();
+    for (const oldview of ["0", "1"]) {
+      for (const { gisu } of terms) {
+        const keys = { ...base, gisu, oldview };
+        // 0은 정기(ty_rpt 1), 1부터는 수정 차수(ty_rpt 3)다.
+        for (let count = 0; count < 30; count++) {
+          ui.status(count ? `수정 ${count}차 신고서 확인 중` : "정기 신고서 확인 중");
+          const type = count ? "3" : "1";
+          const ask = {
+            is_op: "F", da_fndbegin: from.slice(0, 6), da_fndend: to.slice(0, 6), ty_rpt: type, ty_united: "1", ty_simple: "1",
+            no_count: count, ty_rpt_change: "0", da_fndbegin_ymd: from, da_fndend_ymd: to,
+          };
+          if (!list(await wehago(keys, "/smarta/savf0101/vatrpt_exists/", ask), "신고서 목록").length) {
+            if (count) break;
+            continue;
+          }
+          if (returns.has(count)) continue;
+          const sheet = await wehago(keys, "/smarta/savf0101/vatrpt/", ask);
+          const rows = list(sheet?.div_1, "신고서");
+          if (!rows.length || !rows.every((r) => words(r.ty_rpt) === type && Number(r.no_count) === count &&
+              words(r.da_fndbegin).startsWith(ask.da_fndbegin) && words(r.da_fndend).startsWith(ask.da_fndend))) {
+            throw new ApiError("받은 신고서의 기간이나 차수가 요청과 다릅니다.");
+          }
+          const late = list(sheet.div_100_101_102_103, "신고서").some((r) => Number(r.no_div) === 100 && Number(r.no_cell) === 1001 && words(r.str_save) === "4");
+          returns.set(count, { count, late, cells: Object.fromEntries(rows.map((r) => [words(r.no_cell), words(r.str_save).trim()])) });
+        }
+      }
+      if (returns.size) break;
+    }
+    return [...returns.values()].sort((a, b) => a.count - b.count);
+  }
+  async function runReturns(ui) {
+    running = true;
+    stopped = false;
+    stopReason = DISCONNECTED;
+    try {
+      const returns = await (scope.vat ? vatReturns : payReturns)(ui);
+      front();
+      await tell({ type: "returns", returns });
+      ui.log(`신고서 ${returns.length}개를 읽었습니다.`);
       return { todo: [] };
     } finally {
       running = false;
@@ -2304,7 +2423,7 @@
       const nonce = crypto.randomUUID();
       confirmed = { nonce, href: location.href, title: document.title };
       reply({ nonce, year: Number(range.year), company: m[2].trim() });
-    } else if (msg.type === "runVat") {
+    } else if (msg.type === "runVat" || msg.type === "runVatReturns") {
       const token = confirmed;
       confirmed = null;
       const m = VAT_TITLE.exec(document.title);
@@ -2314,10 +2433,15 @@
           !m || !range || Number(range.year) !== msg.year || m[2].trim() !== msg.company) {
         return reply({ started: false, error: CHANGED });
       }
+      const returns = msg.type === "runVatReturns";
+      if (returns && !(/^\d{8}$/.test(msg.from) && /^\d{8}$/.test(msg.to) && msg.from < msg.to)) {
+        return reply({ started: false, error: "신고기간을 확인해 주세요." });
+      }
       scope = { ...msg, vat: true, vatTab: token };
-      start(scope, runVat, "Taxass 부가세 받기");
+      if (returns) start(scope, runReturns, "Taxass 신고서 가져오기");
+      else start(scope, runVat, "Taxass 부가세 받기");
       reply({ started: true });
-    } else if (msg.type === "runScoped") {
+    } else if (msg.type === "runScoped" || msg.type === "runPayReturns") {
       const token = confirmed;
       confirmed = null;
       const m = MAIN_TITLE.exec(document.title);
@@ -2325,6 +2449,12 @@
       if (!token || token.nonce !== msg.nonce || token.href !== location.href || token.title !== document.title ||
           !m || +m[1] !== msg.year || m[2].trim() !== msg.company) {
         return reply({ started: false, error: CHANGED });
+      }
+      if (msg.type === "runPayReturns") {
+        if (!Number.isInteger(msg.calendar)) return reply({ started: false, error: "장부의 연도를 확인해 주세요." });
+        scope = msg;
+        start(scope, runReturns, "Taxass 신고서 가져오기");
+        return reply({ started: true });
       }
       if (!Array.isArray(msg.months) || !msg.months.every((n) => Number.isInteger(n) && n >= (msg.prior ? 0 : 1) && n <= 12) ||
           new Set(msg.months).size !== msg.months.length || !Array.isArray(msg.kinds) ||

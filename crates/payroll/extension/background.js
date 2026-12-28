@@ -21,7 +21,7 @@ const MAIN_TITLE = /^메인화면\((\d{4})\)\s*-\s*(.+)$/;
 // 부가세 매입매출장은 화면을 옮기지 않고 서버에서만 받으므로 회계 메인화면('메인화면(24기) - 업체')도 받는다.
 // 이때 연도는 제목이 아니라 내용 스크립트가 주소의 기수 기간에서 읽어 알려 준다.
 const VAT_TITLE = /^메인화면\((?:\d{4}|\d+기)\)\s*-\s*(.+)$/;
-const REQUESTS = ["probe", "runScoped", "probeVat", "runVat", "probeLedger", "runLedger", "probeTax", "runTax"];
+const REQUESTS = ["probe", "runScoped", "probeVat", "runVat", "probeLedger", "runLedger", "probeTax", "runTax", "runPayReturns", "runVatReturns"];
 const KINDS = ["monthly", "exits", "daily", "business", "other", "retirement", "interest"];
 
 function browserName() {
@@ -250,10 +250,11 @@ function screenInfo(access, tabs, mains) {
 async function prepare(msg, previous) {
   const ledger = msg.type === "probeLedger" || msg.type === "runLedger";
   const tax = msg.type === "probeTax" || msg.type === "runTax";
-  const vat = ledger || tax || msg.type === "probeVat" || msg.type === "runVat";
-  if (msg.type === "runScoped") {
+  const vat = ledger || tax || msg.type === "probeVat" || msg.type === "runVat" || msg.type === "runVatReturns";
+  const returns = msg.type === "runPayReturns" || msg.type === "runVatReturns";
+  if (msg.type === "runScoped" || msg.type === "runPayReturns") {
     if (!sameSite(previous, msg) || previous.vat) throw Error(SITE_CHANGED);
-    if (!validScope(msg)) throw Error("받을 자료와 급여 귀속월을 다시 선택해 주세요.");
+    if (!returns && !validScope(msg)) throw Error("받을 자료와 급여 귀속월을 다시 선택해 주세요.");
   }
   if (vat && msg.type.startsWith("run") && (!sameSite(previous, msg) || !previous.vat || previous.ledger !== ledger || previous.tax !== tax)) throw Error(SITE_CHANGED);
   const tabs = await chrome.tabs.query({ url: SITES });
@@ -303,7 +304,7 @@ async function prepare(msg, previous) {
   // 확인 단계에서는 탭 활성화도 하지 않는다. 실제 요청 시에도 창은 앞으로 가져오지 않는다.
   await chrome.tabs.update(tab.id, { active: true });
   if (pending !== msg) return;
-  const current = { ...previous, id: msg.id, months: vat ? [] : msg.months, kinds: vat ? [ledger ? "ledger" : tax ? "tax" : "vat"] : msg.kinds, files: [], request: null, direct: msg.direct === true };
+  const current = { ...previous, id: msg.id, returns, months: vat || returns ? [] : msg.months, kinds: returns ? ["returns"] : vat ? [ledger ? "ledger" : tax ? "tax" : "vat"] : msg.kinds, files: [], request: null, direct: msg.direct === true };
   job = current;
   const reply = await chrome.tabs.sendMessage(tab.id, { ...msg, nonce: current.nonce });
   if (job !== current) return;
@@ -378,6 +379,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     job.booked = true;
     send({ id: job.id, type: "taxBook", from: msg.from, to: msg.to, gisu: msg.gisu, start: msg.start, verified: msg.verified === true, opening: msg.opening, lines: msg.lines });
     reply({ ok: true });
+  } else if (msg.type === "returns") {
+    if (!job.returns) return void reply({ ok: false });
+    job.booked = true;
+    send({ id: job.id, type: "returns", kind: job.vat ? "vat" : "pay", returns: msg.returns });
+    reply({ ok: true });
   } else if (msg.type === "forget") {
     const request = job.request;
     if (request && request.token === msg.token) {
@@ -386,13 +392,14 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     }
     reply({ ok: true });
   } else if (msg.type === "status" || msg.type === "log") {
-    if ((job.ledger || job.tax) && msg.type === "log" && msg.bad) job.error = msg.text;
+    if ((job.ledger || job.tax || job.returns) && msg.type === "log" && msg.bad) job.error = msg.text;
     send({ id: job.id, type: msg.type, text: msg.text, bad: !!msg.bad });
   } else if (msg.type === "finished") {
     if (job.ledger && (msg.todo?.length || job.files.length !== 2)) {
       return failJob(job.error || "계정별 원장과 거래처별 초기이월을 모두 받지 못했습니다. 위하고 탭의 기록을 확인하세요.");
     }
     if (job.tax && (msg.todo?.length || !job.booked)) return failJob(job.error || "원장을 받지 못했습니다.");
+    if (job.returns && (msg.todo?.length || !job.booked)) return failJob(job.error || "신고서를 가져오지 못했습니다.");
     const { id, files } = job;
     job = null;
     send({ id, type: "done", files, todo: msg.todo || [], empty: msg.empty || [], results: msg.results || {}, notes: msg.notes || [], trial: msg.trial });

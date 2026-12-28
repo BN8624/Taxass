@@ -93,6 +93,7 @@
 | 급여-이자-04 | 이자배당 유형이 없던 때의 장부 | 열리고 이자배당만 미입력 | 같음 | 창 | `books_saved_before_interest_was_added_still_open` |
 | 급여-대조-01 | 신고서 PDF: 정상, 인원만 다름, 금액 다름, 못 읽는 칸, 장부에 없는 자료 | 같음 / 같음 / 차이 / 비교 불가 / 비교 불가. 장부는 그대로 | 같음 | 창 | `the_return_window_compares_without_touching_the_book_or_the_checkbox`, `a_deferred_half_matches_the_return_and_people_never_count_as_a_difference`, `unknown_values_are_never_shown_as_equal` |
 | 급여-대조-02 | 다른 업체·연도·매월/반기·기간, 수정신고서, 다른 서식 | 이유를 알리고 대조하지 않음 | 같음 | 창 | `another_cycle_or_year_is_not_compared`, `unclear_or_amended_returns_are_refused`, `shipped_withholding_worker_refuses_another_form` |
+| 급여-대조-04 | 위하고에서 신고서 가져오기: 정기·수정, 다음 해에 낸 것, 과거데이터, 없음, 본표와 목록이 다름, 다른 업체, 장부를 바꿈 | 가장 나중 것부터 보임 / 고름 / 가져옴 / 없다고 알림 / 막힘 / 막힘 / 창을 닫고 멈춤 | 같음 | 창·파일 | `saved_returns_come_from_wehago_and_the_latest_is_shown_first`, `saved_returns_are_read_whole_or_not_at_all`, ext `급여 신고서:` |
 | 급여-대조-03 | 전년도 연말정산현황: 정상, 총계 다름, 다른 연도, 마감 뒤, 못 받음(옛 도우미 포함) | D1과 대조에 씀 / 막힘 / 막힘 / 막힘 / 나머지만 반영하고 알림 | 같음 | 창·파일 | `the_year_end_report_is_kept_once_and_fills_the_result_cell`, `last_years_settlement_comes_with_the_leavers_and_never_blocks_them`, ext `전년도 연말정산현황은` |
 
 ## 부가세 — `crates/vat`, `vat_tab`, 확장 부가세 받기
@@ -123,11 +124,12 @@
 | 부가세-C8-01 | 필수 열을 갖춘 원장 시트 둘 | 막힘 | 같음 | 창 | 사례 `오류-원장두개` |
 | 부가세-C9-01 | 처리 뒤 같은 경로 파일 교체 | 저장·기간 변경 막힘 | 같음 | 창 | `same_path_replaced_workbook_cannot_export_or_change_period` |
 | 부가세-C9-02 | 결과 뒤 업체 설정 파일 손상 | 막힘 | 같음 | 창 | `unreadable_settings_do_not_allow_export_of_cached_result` |
-| 부가세-C9-03 | 최종 신고서 대조 창에 엑셀·PDF를 끌어다 놓음(함께, 하나씩, 다른 형식) | 두 파일이 모이면 바로 읽고, 다른 형식은 빨간 안내 | 같음 | 창 | `files_dropped_on_the_open_dialog_are_compared` |
+| 부가세-C9-03 | 신고서 대조 창(`PDF로 대조`)에 엑셀·PDF를 끌어다 놓음(함께, 하나씩, 다른 형식) | 두 파일이 모이면 바로 읽고, 다른 형식은 빨간 안내 | 같음 | 창 | `files_dropped_on_the_open_dialog_are_compared` |
 | 부가세-C10-01 | 위하고 월계와 다르거나 맞춰 보지 못한 매입매출장으로 처리한 뒤 과세기간을 바꾸거나 저장하거나 다시 처리 | 화면 경고가 다시 받거나 다른 파일을 고를 때까지 남고, 결과 엑셀 검산 시트 첫 줄에 `확인 필요`로 남음 | 같음 | 파일·창 | `unmatched_totals_stay_on_screen_and_in_the_saved_workbook` |
 | 부가세-신고-01 | 신고서: 다른 업체 | 막힘 | 같음 | 창 | `wrong_company_blocks_even_when_all_amounts_match`, `shipped_worker_accepts_real_files_and_rejects_wrong_company` |
 | 부가세-신고-02 | 신고서: 다른 기간, 예정·확정 체크 없음, 회전 | 막힘 | 같음 | 창 | `wrong_period_unchecked_kind_and_rotation_are_blocked` |
 | 부가세-신고-03 | 신고서: 본지 중복, 글자 없음 | 막힘 | 같음 | 창 | `duplicate_body_and_missing_text_are_blocked` |
+| 부가세-신고-05 | 위하고에서 신고서 가져오기: 정기·수정 차수, 과거데이터, 없음, 기간이 다름, 칸이 없음, 녹색 칸을 채운 엑셀을 놓음 | 가장 나중 것부터 보임 / 가져옴 / 없다고 알림 / 막힘 / 비교 불가 / 그 값으로 비교(다른 업체·기간이면 막힘) | 같음 | 창·파일 | `saved_returns_are_compared_with_the_result_on_screen`, `wehago_cells_compare_like_the_printed_return`, `a_missing_or_unreadable_cell_is_never_zero`, `shipped_filed_worker_needs_the_same_company_and_period`, ext `부가세 신고서:` |
 | 부가세-신고-04 | 신고서: 위하고에서 인쇄한 PDF(글자마다 따로 그림, 상호 뒤에 대표자 이름) | 홈택스 PDF와 같은 값. 대표자 이름이 신고서의 대표자와 다르거나 모르는 개정 서식이면 막힘 | 같음 | 창 | `wehago_style_print_reads_the_same_return`, `separate_text_objects_join_only_when_the_whole_page_is_painted_that_way`, `a_narrow_next_column_is_not_the_table_edge`, `only_the_printed_representative_may_follow_the_business_name` |
 
 ## 거래처 원장 — `crates/ledger`, `ledger_tab`, 확장 원장 받기
@@ -274,7 +276,7 @@
 | 자료를 받는 중 업데이트 띠 보기 | 버튼이 꺼져 있음 | 앱-업데이트-04 | 2026-12-23 v0.1.11 (제로페이 받는 중 꺼지고 이유가 보임) |
 | Taxass를 켜 둔 채 또 실행 | 두 번째는 끝나고 창은 하나 | 앱-실행-01 | 2026-12-23 v0.1.3 |
 | 위하고에서 부가세와 거래처 원장 받기 | 받아지고 다운로드 폴더에 새 파일이 없음 | 확장-10 | 2026-12-23 `728cab7` 빌드(확장 0.11.19, 인사·회계 메인화면을 함께 열고 급여까지) |
-| `최종 신고서 대조` 창에 엑셀과 PDF 끌어다 놓기 | 두 파일이 모이면 바로 대조 | 부가세-C9-03 | 기록 없음 |
+| `신고서 대조`의 `PDF로 대조`에 엑셀과 PDF 끌어다 놓기 | 두 파일이 모이면 바로 대조 | 부가세-C9-03 | 기록 없음 |
 | 받지 못하는 PC에서 연결 진단 | 실제 원인과 할 일이 맞음 | 앱-진단-01 | 2026-12-23 v0.1.15 (탭 없음은 맞았으나 원인인 다른 위하고 주소는 짚지 못함. 도우미 0.11.22가 그 주소도 봄) |
 | 도우미의 사이트 액세스를 끄고 받기 | 허용 화면이 뜨고, 허용하면 받아짐 | 확장-09 | 기록 없음 |
 | 오래 쓰지 않아 잠든 카드매출 탭으로 받기(한 번만) | 탭이 다시 열리고 받아짐 | 카드-C2-02 | 기록 없음 |

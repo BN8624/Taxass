@@ -15,6 +15,7 @@ mod payroll_tab;
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 mod received;
 mod receiving;
+mod saved_returns;
 mod shell;
 mod single;
 mod startup;

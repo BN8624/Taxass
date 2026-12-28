@@ -1,6 +1,7 @@
 //! Final review of saved Taxass XLSX against a text-native general VAT return.
 //! All comparisons are read-only. No OCR, AI, network or credential access.
 mod eval;
+pub mod filed;
 mod font_ink;
 mod glyph;
 mod package;
@@ -48,7 +49,7 @@ pub struct Preview {
     rows: Vec<Row>,
     outside: Vec<String>,
 }
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Report {
     pub identity: Identity,
     pub rows: Vec<Row>,
@@ -126,12 +127,16 @@ pub fn prepare_bytes(xlsx: &[u8], pdf: &[u8]) -> Result<Preview, String> {
             r.end
         ));
     }
+    Ok(reconcile(&s, r))
+}
+/// 업체와 기간이 맞는 것으로 확인한 뒤에만 부른다.
+fn reconcile(s: &Summary, r: Return) -> Preview {
     let mut rows = Vec::new();
     let mut add = |label: &str, keys: &[&str], boxes: &[u8], cols: &[usize]| {
         for &c in cols {
             rows.push(Row {
                 item: format!("{} {}", label, ["공급가액", "세액"][c]),
-                workbook: input(&s, keys, c),
+                workbook: input(s, keys, c),
                 pdf: filed(&r, boxes, c),
             })
         }
@@ -183,10 +188,10 @@ pub fn prepare_bytes(xlsx: &[u8], pdf: &[u8]) -> Result<Preview, String> {
             outside.push(format!("({b}) {}: {msg}", ["공급가액", "세액"][c]));
         }
     }
-    Ok(Preview {
+    Preview {
         identity: Identity {
-            workbook_name: s.name,
-            workbook_validation: s.validation,
+            workbook_name: s.name.clone(),
+            workbook_validation: s.validation.clone(),
             return_name: r.name,
             period: s.period.label(),
             dates: format!("{} ~ {}", r.start, r.end),
@@ -195,7 +200,7 @@ pub fn prepare_bytes(xlsx: &[u8], pdf: &[u8]) -> Result<Preview, String> {
         },
         rows,
         outside,
-    })
+    }
 }
 fn read_limited(path: &Path, max: usize) -> Result<Vec<u8>, String> {
     let mut b = Vec::new();

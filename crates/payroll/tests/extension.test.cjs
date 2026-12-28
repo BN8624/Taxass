@@ -1507,16 +1507,61 @@ test("부가세 매입매출장을 받다 서버가 막히면 파일 없이 끝�
 test("9월말 법인은 기수 시작 연도 1월 1일부터 기수 끝까지 받고, 인사 연도가 달라도 이 탭의 업체 정보를 쓴다", async () => {
   const b = await browser(true);
   b.tabs[0].title = b.env.document.title = "메인화면(16기) - 가상상사";
-  const s = vatServer(b);
+  const s = vatServer(b, pastVat({}));
   b.env.location = new URL("https://smarta.wehagot.com/#/smarta/account?wehagoT&cNum=7000001&taxNum=900&taxAccounts=16&taxDate=2026100120270930");
   b.env.performance = { getEntriesByType: () => [{ name: "https://api.wehago.com/smarta/common/condition/?cno=7000001&ccode=biz0001&user_id=tester&gisu=16&ym_insa=2024&cno_taxnum=900" }] };
   assert.equal((await b.send({ type: "probeVat", id: 1 })).year, 2026);
   assert.equal((await b.send(VAT_RUN)).type, "started");
   const done = await settled(b);
   assert.deepEqual(Array.from(done.files), ["Taxass 부가세자료/가상상사 2026/가상상사-매입매출장-2026.xlsx"]);
-  for (const c of s.calls) assert.deepEqual(["gisu", "ym_insa"].map((k) => c.form.get(k)), ["16", "2024"]);
+  for (const c of s.calls) assert.deepEqual([c.form.get("gisu"), c.form.get("ym_insa")], [c.form.get("oldview") === "1" ? c.form.get("gisu") : "16", "2024"]);
+  assert.deepEqual(s.calls.filter((c) => c.form.get("oldview") === "1").map((c) => ["gisu", "dm_fndbegin", "dm_fndend"].map((k) => c.form.get(k))),
+    [["16", "20261001", "20270930"]], "거래가 있는 기수는 과거데이터로 다시 묻지 않는다");
   const f = s.calls[1].form;
   assert.deepEqual(["from_slip_date", "dm_fndbegin", "dm_fndend"].map((k) => f.get(k)), ["20260101", "20260101", "20270930"]);
+});
+
+// 과거데이터 기수(past)는 oldview=1과 그 기수로 물어야 온다.
+const pastVat = (past, now = LEDGER_ROWS) => ({ u, form }) => {
+  const old = form.get("oldview") === "1";
+  if (u.pathname === "/smarta/sabc0101/environ/common/") return LEDGER_ENV;
+  if (u.pathname === "/smarta/sabk0116/tab_search/") return { result: old ? past[form.get("gisu")] ?? [] : now };
+  return u.pathname === "/smarta/sabk0113/" ? { data: old ? PAST_JOURNAL : [] } : 404;
+};
+const PAST_JOURNAL = [["2024", 30000], ["2025", 30000]].map(([y, mn_bungae1]) => ({ da_date: y + "1105", no_acct: 9, cd_acctit: "82200", nm_acctit: "차량유지비", mn_bungae1, mn_bungae2: 0, no_exter2: 1 }));
+const pastRows = (y) => [
+  { ty_mth: 2, da_date: y + "1105", no_acct: 9, nm_trade: "가상과거", nm_good: "복수", mn_mnam: 30000, mn_vat: 3000, mn_sum: 33000, cd_acctit: "", nm_acctit: "복수거래" },
+  { ty_mth: 2, da_date: y + "1150", nm_trade: "[ 월 계 ]", nm_good: "1건", mn_mnam: 30000, mn_vat: 3000, mn_sum: 33000, ty_col: 1 },
+];
+const VAT_FILE = "Taxass 부가세자료/가상상사 2025/가상상사-매입매출장-2025.xlsx";
+async function pastFetch(past, now) {
+  const b = await vatBrowser();
+  const s = vatServer(b, pastVat(past, now));
+  b.env.location.hash = b.env.location.hash.replace("2026010120261231", "2025100120260930");
+  await b.send({ type: "probeVat", id: 1 });
+  await b.send({ ...VAT_RUN, year: 2025 });
+  const done = await settled(b);
+  return { b, s, done, sheet: s.bytes[VAT_FILE.split("/").pop()] };
+}
+
+test("부가세: 과거데이터로 옮긴 기수의 거래와 분개장도 받아 날짜순으로 합친다", async () => {
+  const { s, done, sheet } = await pastFetch({ 44: pastRows("2024").map((r) => ({ ...r, da_date: r.da_date.replace("202411", "202501") })) });
+  assert.equal(done.type, "done");
+  assert.deepEqual({ ...done.trial }, { state: "match", accounts: 3 });
+  const asked = s.calls.filter((c) => c.u.pathname.endsWith("tab_search/")).map((c) => ["oldview", "gisu", "dm_fndbegin", "dm_fndend"].map((k) => c.form.get(k)));
+  assert.deepEqual(asked, [["0", "45", "20250101", "20260930"], ["1", "44", "20250101", "20250930"]]);
+  const journal = s.calls.filter((c) => c.u.pathname === "/smarta/sabk0113/");
+  assert.deepEqual(journal.map((c) => ["oldview", "gisu", "start_date"].map((k) => c.form.get(k))), [["1", "44", "20250105"]]);
+  const xml = sheetXml(Buffer.from(await sheet.arrayBuffer()));
+  assert.ok(xml.indexOf("가상과거") > 0 && xml.indexOf("가상과거") < xml.indexOf("가상상회"));
+});
+
+test("부가세: 지금 열린 기수까지 과거데이터여도 받고, 다른 기간의 거래가 오면 멈춘다", async () => {
+  const { done, sheet } = await pastFetch({ 45: pastRows("2025") }, []);
+  assert.equal(done.type, "done");
+  assert.match(sheetXml(Buffer.from(await sheet.arrayBuffer())), /가상과거.*차량유지비/);
+  const wrong = await pastFetch({ 44: pastRows("2023") });
+  assert.deepEqual([wrong.done.files.length, Array.from(wrong.done.todo), wrong.s.saved.length], [0, ["전체"], 0]);
 });
 
 const ACCOUNT_LIST = "/smarta/sabm0109/bsflist_01/";
@@ -1537,7 +1582,7 @@ const UNFIT = [
 ];
 const PICK = { ...VAT_RUN, type: "runLedger", gisu: 45, codes: ["10800", "25300"] };
 const dot = (d) => `${d.slice(0, 4)}.${d.slice(4, 6)}.${d.slice(6)}`;
-function ledgerServer(b, from, to, change = () => {}) {
+function ledgerServer(b, from, to, change = () => {}, old = false) {
   const entry = (i, date, remark, debit, credit, balance) => ({
     ...ACCOUNTS[i], da_date_all: date, da_date: date && date.slice(4, 6) + "-" + date.slice(6),
     nm_remark: remark, mn_bungae_cha: debit, mn_bungae_dae: credit, mn_balance: balance,
@@ -1570,7 +1615,8 @@ function ledgerServer(b, from, to, change = () => {}) {
     },
   };
   change(data);
-  const s = vatServer(b, ({ u }) => data[u.pathname] ?? 404);
+  const empty = { [ACCOUNT_LIST]: [], [ALL_ACCOUNTS]: { data: [] } };
+  const s = vatServer(b, ({ u, form }) => (form.get("oldview") === (old ? "1" : "0") ? data : empty)[u.pathname] ?? 404);
   b.env.location.hash = b.env.location.hash.replace("2026010120261231", from + to);
   return s;
 }
@@ -1579,6 +1625,16 @@ async function ledgerProbe(b, changes = {}) {
   for (let i = 0; i < 200 && b.sent.at(-1)?.id !== 1; i++) await new Promise((r) => setTimeout(r, 2));
   return b.sent.at(-1);
 }
+
+test("거래처원장: 과거데이터로 옮긴 기수는 목록부터 원장까지 과거데이터로 받는다", async () => {
+  const b = await vatBrowser();
+  const s = ledgerServer(b, "20260101", "20261231", () => {}, true);
+  assert.equal((await ledgerProbe(b)).accounts.length, 6);
+  assert.equal((await b.send(PICK)).type, "started");
+  const done = await settled(b);
+  assert.deepEqual([done.type, done.files.length, done.trial.state], ["done", 2, "match"]);
+  assert.deepEqual(s.calls.map((c) => c.form.get("oldview")), ["0", "0", "1", "1", "1", "1", "1"]);
+});
 
 for (const [from, to] of [["20260101", "20261231"], ["20261001", "20270930"]]) {
   test("거래처원장: 두 계정의 기수 전체를 조회 전용으로 한 번씩 받는다 " + from, async () => {
@@ -2086,4 +2142,98 @@ test("급여 원장: 인사 화면과 회계 화면의 업체 코드가 다르�
   assert.match(refused.error || refused.text || JSON.stringify(refused), /다릅니다/);
   b.tabs[0].url = b.tabs[0].url.replace("7000002", "7000001");
   assert.equal((await b.send({ type: "probeTax", id: 1 })).type, "site");
+});
+
+// ---------- 신고서 대조용 신고서 조회 [PAY-D25] ----------
+const listed = (from, to, report = "0", count = null, tax = 30) => ({
+  ym_rvrsfrom: from, ym_rvrsto: to, ym_payfrom: from, ym_payto: to, fg_report: report, cnt_chasu: count, am_totincom: 1000, am_incomrtntax: tax,
+});
+const line = (cd_srctax, mod_gu, am_incomrtntax) => ({ cd_srctax, mod_gu, num_incompay: 2, am_totincom: 1000, am_incomrtntax });
+async function payReturns(lists, change = (g) => g) {
+  const b = await browser(true);
+  const s = server(b, ({ u, form }) => {
+    if (u.pathname.endsWith("/com/tyrpt/")) return { ty_report: "1" };
+    if (u.pathname.endsWith("/sglist/")) return lists[form.get("ym_insa") + "/" + form.get("oldview")] ?? [];
+    if (u.pathname !== "/smarta/swta0101/") return 404;
+    const now = Number(form.get("fg_report")) % 2 ? [line("A01", 1, 30), line("A01", 0, 40), line("A99", 1, 30), line("A99", 0, 40)] : [line("A01", 0, 30), line("A99", 0, 30)];
+    return { header: {}, grp1: change(now) };
+  });
+  b.env.window.vat.quiet();
+  await b.send({ type: "probe", id: 1 });
+  await b.send({ type: "runPayReturns", id: 2, company: "가상상사", year: 2026, tabId: 7, calendar: 2025 });
+  const done = await settled(b);
+  const found = b.sent.find((m) => m.type === "returns");
+  return { s, done, returns: found && JSON.parse(JSON.stringify(found.returns)) };
+}
+
+test("급여 신고서: 장부 연도의 저장된 신고서만 조회하고 수정신고는 정정값을 준다", async () => {
+  const { s, done, returns } = await payReturns({
+    "2025/1": [listed("202501", "202506"), listed("202501", "202506", "1", "1", 40)],
+    "2026/0": [listed("202601", "202606")],
+  });
+  assert.equal(done.type, "done");
+  assert.deepEqual(returns, [
+    { earned: "202501", paid: "202506", half: true, report: 0, count: 1, rows: [["A01", 2, 1000, 30], ["A99", 2, 1000, 30]] },
+    { earned: "202501", paid: "202506", half: true, report: 1, count: 1, rows: [["A01", 2, 1000, 40], ["A99", 2, 1000, 40]] },
+  ]);
+  assert.ok(s.calls.every((c) => c.init.method === "GET"), "저장·마감·삭제 주소와 같으므로 조회만 한다");
+  const sheets = s.calls.filter((c) => c.u.pathname === "/smarta/swta0101/");
+  assert.deepEqual(sheets.map((c) => ["ym_insa", "oldview", "fg_report"].map((k) => c.form.get(k))), [["2025", "1", "0"], ["2025", "1", "1"]]);
+  assert.equal(s.saved.length, 0);
+});
+
+test("급여 신고서: 저장된 신고서가 없으면 빈 목록이고 새로 계산한 값을 묻지 않는다", async () => {
+  const { s, done, returns } = await payReturns({});
+  assert.deepEqual([done.type, returns], ["done", []]);
+  assert.ok(s.calls.every((c) => c.u.pathname !== "/smarta/swta0101/"));
+});
+
+test("급여 신고서: 매월신고는 귀속 연도로 고르고, 본표 총합계가 목록과 다르면 넘기지 않는다", async () => {
+  const december = { ...listed("202512", "202512"), ym_payfrom: "202601", ym_payto: "202601" };
+  const { returns } = await payReturns({ "2026/0": [december, listed("202601", "202601")] });
+  assert.deepEqual(returns.map((r) => [r.earned, r.paid, r.half]), [["202512", "202601", false]]);
+  const wrong = await payReturns({ "2025/0": [listed("202501", "202506")] }, (g) => g.map((r) => ({ ...r, am_totincom: 1 })));
+  assert.equal(wrong.done.type, "failed");
+  assert.match(wrong.done.message, /총합계가 목록과 다릅니다/);
+  assert.equal(wrong.returns, undefined);
+});
+
+async function vatReturns(filed, change = {}) {
+  const b = await vatBrowser();
+  const s = vatServer(b, ({ u, form }) => {
+    const type = form.get("ty_rpt");
+    const hit = filed[[form.get("gisu"), form.get("oldview"), form.get("no_count")].join("/")];
+    if (u.pathname.endsWith("/vatrpt_exists/")) return hit ? [{ ty_rpt: type }] : [];
+    if (!u.pathname.endsWith("/vatrpt/")) return 404;
+    const row = { ty_rpt: type, no_count: Number(form.get("no_count")), da_fndbegin: "20260100", da_fndend: "20260300", ...change };
+    return {
+      div_1: [{ ...row, no_cell: 3004, str_save: hit }, { ...row, no_cell: 3006, str_save: "" }],
+      div_100_101_102_103: [{ no_div: 106, no_cell: 1001, str_save: "4" }, { no_div: 100, no_cell: 1001, str_save: hit === "700" ? "4" : "1" }],
+    };
+  });
+  await b.send({ type: "probeVat", id: 1 });
+  await b.send({ ...VAT_RUN, type: "runVatReturns", from: "20260101", to: "20260331" });
+  const done = await settled(b);
+  const found = b.sent.find((m) => m.type === "returns");
+  return { s, done, returns: found && JSON.parse(JSON.stringify(found.returns)) };
+}
+
+test("부가세 신고서: 정기와 수정 차수를 모두 조회만 한다", async () => {
+  const { s, done, returns } = await vatReturns({ "45/0/0": "500", "45/0/1": "600", "45/0/2": "700" });
+  assert.equal(done.type, "done");
+  assert.deepEqual(returns, [
+    { count: 0, late: false, cells: { 3004: "500", 3006: "" } },
+    { count: 1, late: false, cells: { 3004: "600", 3006: "" } },
+    { count: 2, late: true, cells: { 3004: "700", 3006: "" } },
+  ]);
+  assert.ok(s.calls.every((c) => c.init.method === "GET"));
+  assert.deepEqual([...new Set(s.calls.map((c) => c.form.get("da_fndbegin") + c.form.get("da_fndend")))], ["202601202603"]);
+});
+
+test("부가세 신고서: 과거데이터로 옮긴 기수는 그쪽에서 찾고, 없으면 빈 목록, 기간이 다르면 넘기지 않는다", async () => {
+  const past = await vatReturns({ "45/1/0": "500" });
+  assert.deepEqual(past.returns.map((r) => r.count), [0]);
+  assert.deepEqual((await vatReturns({})).returns, []);
+  const wrong = await vatReturns({ "45/0/0": "500" }, { da_fndend: "20260600" });
+  assert.deepEqual([wrong.done.type, wrong.returns], ["failed", undefined]);
 });

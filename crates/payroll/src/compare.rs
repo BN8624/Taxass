@@ -34,7 +34,7 @@ impl Filed {
         let name = |half: bool| if half { "반기" } else { "매월" };
         if self.semiannual != l.semiannual {
             return Err(format!(
-                "이 PDF는 {} 신고서이고 장부는 {} 신고입니다. 대조하지 않았습니다.",
+                "이 신고서는 {} 신고서이고 장부는 {} 신고입니다. 대조하지 않았습니다.",
                 name(self.semiannual),
                 name(l.semiannual)
             ));
@@ -42,7 +42,7 @@ impl Filed {
         // 위하고의 반기 신고서는 익월지급이어도 귀속을 그 반기 첫 달로 찍는다. 반기는 지급월로 정한다.
         let year = if self.semiannual { self.paid.0 } else { self.earned.0 };
         if year != l.year {
-            return Err(format!("이 PDF는 {year}년 신고서이고 장부는 {}년입니다. 대조하지 않았습니다.", l.year));
+            return Err(format!("이 신고서는 {year}년 것이고 장부는 {}년입니다. 대조하지 않았습니다.", l.year));
         }
         Ok(match (self.semiannual, self.paid.1) {
             (true, ..=6) => Period::First,

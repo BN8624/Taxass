@@ -927,7 +927,7 @@ fn the_return_window_compares_without_touching_the_book_or_the_checkbox() {
     t.import((1..=12).map(sal).collect(), None);
     assert!(t.error.is_empty(), "{}", t.error);
     t.view = View::Summary;
-    assert!(texts(&mut t).iter().any(|s| s == "신고서 PDF로 대조"));
+    assert!(texts(&mut t).iter().any(|s| s == "신고서 대조"));
     let v = t.selected().unwrap().ledger().v;
     let sum = |c: usize| (7..=12).map(|m| v[m][c].unwrap_or(0)).sum::<i64>();
     let pay = [sum(3) - sum(12), sum(8)];
@@ -957,6 +957,71 @@ fn the_return_window_compares_without_touching_the_book_or_the_checkbox() {
     t.period = Period::All;
     r.name = "다른상사".into();
     assert!(shown(&mut t, &r).iter().any(|s| s.contains("신고서의 업체는 ‘다른상사’")));
+}
+
+// [PAY-D25]
+#[test]
+fn saved_returns_come_from_wehago_and_the_latest_is_shown_first() {
+    use payroll_link::{PayReturn, Returns};
+    let mut t = tab();
+    t.import((1..=12).map(sal).collect(), None);
+    let v = t.selected().unwrap().ledger().v;
+    let sum = |c: usize| (7..=12).map(|m| v[m][c].unwrap_or(0)).sum::<i64>();
+    let (pay, tax) = ([sum(3) - sum(12), sum(8)], [sum(5), sum(9)]);
+    let filed = |paid: u32, report: u8, extra: i64| PayReturn {
+        earned: (2024, paid - 5),
+        paid: (2024, paid),
+        semiannual: true,
+        report,
+        count: 1,
+        rows: vec![
+            ("A01".into(), [1, pay[0], tax[0] + extra]),
+            ("A02".into(), [1, pay[1], tax[1]]),
+            ("A10".into(), [2, pay[0] + pay[1], tax[0] + tax[1] + extra]),
+            ("A99".into(), [2, pay[0] + pay[1], tax[0] + tax[1] + extra]),
+        ],
+    };
+    let version = t.selected().unwrap().version();
+    let (link, mut sent) = Link::connected();
+    let link = Arc::new(link);
+    t.wehago = Some(Wehago { link: link.clone(), extension: Ok(PathBuf::new()), register_error: None });
+    let fetch = |t: &mut PayrollTab, company: &str, list: Vec<PayReturn>| {
+        t.return_check.start();
+        texts(t);
+        assert!(t.is_busy());
+        link.push_for_test(Event::Site { company: company.into(), year: 2025, tab_id: 7 });
+        texts(t);
+        if t.is_busy() {
+            link.push_for_test(Event::Returns(Returns::Pay(list)));
+            link.push_for_test(done(vec![], &[], &[]));
+        }
+        texts(t);
+        texts(t)
+    };
+    let list = || vec![filed(12, 1, 7), filed(12, 0, 0), filed(6, 0, 0)];
+    let seen = fetch(&mut t, "가상상사", list());
+    assert!(sent.try_recv().unwrap().contains("probe"));
+    let run = sent.try_recv().unwrap();
+    assert!(run.contains("runPayReturns") && run.contains("\"calendar\":2024"), "{run}");
+    let at = |s: &str| seen.iter().position(|x| x == s).unwrap_or_else(|| panic!("{s} {seen:?}"));
+    assert!(at("상반기 정기") < at("하반기 정기") && at("하반기 정기") < at("하반기 수정 1차"));
+    assert!(seen.iter().any(|s| s == "-7"), "가장 나중 신고서를 먼저 보인다: {seen:?}");
+    assert!(seen.iter().any(|s| s == "PDF로 대조") && seen.iter().any(|s| s == "다시 가져오기"));
+    assert_eq!(t.selected().unwrap().version(), version);
+
+    t.period = Period::First;
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s == "상반기 정기") && !seen.iter().any(|s| s == "하반기 정기"));
+    let seen = fetch(&mut t, "가상상사", vec![]);
+    assert!(seen.iter().any(|s| s.contains("위하고에 저장된 2024년 상반기 신고서가 없습니다")), "{seen:?}");
+    let seen = fetch(&mut t, "다른상사", list());
+    assert!(seen.iter().any(|s| s.contains("위하고에 열린 업체는 ‘다른상사’")), "{seen:?}");
+
+    t.return_check.start();
+    texts(&mut t);
+    t.open_book(employee("002"), 2024).unwrap();
+    texts(&mut t);
+    assert!(!t.return_check.open && !t.is_busy(), "장부를 바꾸면 닫고 멈춘다");
 }
 
 fn tax_line(date: &str, memo: &str, debit: i64, credit: i64) -> payroll::tax::Line {
