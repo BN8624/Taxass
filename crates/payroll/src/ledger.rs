@@ -1214,6 +1214,17 @@ impl Ledger {
     }
 }
 
+/// 급여대장 마지막 등재월의 사원을 중도퇴사(G~J열)로 볼지.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ExitCall {
+    /// 퇴사 아님: 세액은 그 달 E·F열
+    Stay,
+    /// 대장으로 추정한 퇴사: 환급 세액만 I·J열
+    Inferred,
+    /// 중도퇴사자 명단에 있는 퇴사: 퇴사월 세액 전부(환급·추가 납부·0) I·J열
+    Listed,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1255,15 +1266,4 @@ mod tests {
         assert_eq!(parse_int("5a"), None);
         assert_eq!(parse_int(""), None);
     }
-}
-
-/// 급여대장 마지막 등재월의 사원을 중도퇴사(G~J열)로 볼지.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum ExitCall {
-    /// 퇴사 아님: 세액은 그 달 E·F열
-    Stay,
-    /// 대장으로 추정한 퇴사: 환급 세액만 I·J열
-    Inferred,
-    /// 중도퇴사자 명단에 있는 퇴사: 퇴사월 세액 전부(환급·추가 납부·0) I·J열
-    Listed,
 }
