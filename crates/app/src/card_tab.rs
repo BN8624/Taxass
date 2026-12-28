@@ -1,15 +1,13 @@
-// 카드매출 화면: 브라우저(크롬·엣지 확장 프로그램 또는 에고라이트)에 미리 로그인해 둔 cardsales.or.kr 계정의 매입내역을 받는다.
-//! 원본 card_sales `gui.rs`의 흐름(1 브라우저 로그인 → 2 기간 → 3 저장 폴더 → 4 받기)을 그대로 따른다.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use cardsales::archive::Archive;
 use cardsales::bridge::{self, Bridge};
 use cardsales::browser::{BrowserKind, Trouble, trouble};
 use cardsales::credentials::{self, Store};
-use cardsales::fetch::{Account, FetchJob, FetchOutput, SyncOptions, check_login, fetch};
+use cardsales::fetch::{Account, FetchJob, FetchOutput, SyncOptions, export_saved, fetch};
 use cardsales::launch::Launcher;
 use cardsales::native_host;
 use cardsales::period::Month;
@@ -22,7 +20,6 @@ use crate::widgets::section;
 
 enum Event {
     Log(String),
-    Checked(Result<Account, Failure>),
     Fetched(Result<FetchOutput, Failure>),
 }
 
@@ -36,12 +33,6 @@ impl From<anyhow::Error> for Failure {
     fn from(e: anyhow::Error) -> Self {
         Self { trouble: trouble(&e), text: format!("{e:#}") }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Busy {
-    Checking,
-    Fetching,
 }
 
 /// 브라우저 로그인 상태(마지막으로 확인한 것).
@@ -64,14 +55,54 @@ struct Ready {
     launchers: Vec<(Launcher, Option<PathBuf>)>,
 }
 
+#[derive(Default)]
+pub(crate) struct Preview {
+    key: Option<(String, Month, Month, bool, chrono::NaiveDate)>,
+    message: ResultText,
+}
+
+#[derive(Default)]
+struct ResultText {
+    text: String,
+    valid: bool,
+}
+
+impl Preview {
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui, db: &Path, id: &str, from: Month, to: Month, full: bool) -> bool {
+        let yesterday = chrono::Local::now().date_naive().pred_opt().unwrap();
+        let key = (id.to_owned(), from, to, full, yesterday);
+        if self.key.as_ref() != Some(&key) {
+            let plan = cardsales::period::month_ranges(from, to, yesterday)
+                .and_then(|ranges| if id.is_empty() { Ok(ranges) } else { Archive::open(db)?.plan(id, &ranges, full) });
+            self.message = match plan {
+                Ok(ranges) => {
+                    let prefix = if id.is_empty() && !full {
+                        "최대 조회 기간 (로그인 후 저장 내역에 따라 단축)"
+                    } else {
+                        "조회 예정"
+                    };
+                    let dates =
+                        ranges.iter().map(|r| format!("{} ~ {}", r.start, r.end)).collect::<Vec<_>>().join(", ");
+                    ResultText { text: format!("{prefix} · {dates}"), valid: !ranges.is_empty() }
+                }
+                Err(e) => ResultText { text: format!("{e:#}"), valid: false },
+            };
+            self.key = Some(key);
+        }
+        ui.label(&self.message.text);
+        self.message.valid
+    }
+}
+
 pub struct CardTab {
     ready: Option<Ready>,
     full: bool,
     from: Month,
     to: Month,
-    busy: Option<Busy>,
-    /// 확장 프로그램이 붙기를 잠깐 기다렸다가 로그인을 확인할 시각.
-    check_after: Option<Instant>,
+    online: bool,
+    accounts: Vec<(String, String)>,
+    selected: String,
+    preview: Preview,
     /// 확장 프로그램 설치 안내를 펼쳤는지.
     show_guide: bool,
     diagnose: crate::diagnose::Panel,
@@ -92,8 +123,10 @@ impl Default for CardTab {
             full: false,
             from: month,
             to: month,
-            busy: None,
-            check_after: None,
+            online: false,
+            accounts: vec![],
+            selected: String::new(),
+            preview: Preview::default(),
             show_guide: false,
             diagnose: Default::default(),
             rx: None,
@@ -117,10 +150,9 @@ fn previous_month() -> Month {
 
 impl CardTab {
     pub fn is_busy(&self) -> bool {
-        self.busy == Some(Busy::Fetching)
+        self.rx.is_some()
     }
 
-    /// 처음 열 때 한 번: 확장 프로그램 통로를 열고, 크롬·엣지에 연결 도우미를 등록하고, 로그인 확인을 예약한다.
     fn prepare(&mut self) {
         if self.ready.is_some() {
             return;
@@ -153,8 +185,15 @@ impl CardTab {
             extension,
             launchers,
         });
-        // 브라우저에 먼저 로그인해 두고 여는 방식이므로 열자마자 로그인된 계정을 확인한다.
-        self.check_after = Some(Instant::now());
+        self.refresh_accounts();
+    }
+
+    fn refresh_accounts(&mut self) {
+        match Archive::open(&crate::paths::cardsales_database()).and_then(|a| a.accounts()) {
+            Ok(list) => self.accounts = list,
+            Err(e) => self.last = Some(Err(format!("{e:#}"))),
+        }
+        self.preview = Preview::default();
     }
 
     fn ready(&self) -> &Ready {
@@ -176,43 +215,11 @@ impl CardTab {
         }
     }
 
-    /// 예약된 확인을 할 때가 됐으면 한다. 확장 프로그램은 붙을 때까지 최대 5초 기다린다.
-    fn run_scheduled_check(&mut self, ctx: &egui::Context) {
-        let Some(at) = self.check_after else { return };
-        let ready = match self.ready().settings.browser {
-            BrowserKind::Ego => true,
-            BrowserKind::Extension => {
-                !self.ready().bridge.browsers().is_empty() || at.elapsed() > Duration::from_secs(5)
-            }
-        };
-        if ready && self.busy.is_none() {
-            self.check_after = None;
-            self.check(ctx);
-        } else {
-            ctx.request_repaint_after(Duration::from_millis(300));
-        }
-    }
-
-    /// 브라우저에 로그인된 계정을 확인한다(작업 스레드에서).
-    fn check(&mut self, ctx: &egui::Context) {
-        if self.busy.is_some() {
-            return;
-        }
-        self.busy = Some(Busy::Checking);
-        let kind = self.ready().settings.browser;
-        let companies = self.ready().store.companies.clone();
-        self.rx = Some(spawn_job(ctx.clone(), move |_log| async move {
-            Event::Checked(check_login(kind, cardsales::BASE_URL, &companies).await.map_err(Failure::from))
-        }));
-    }
-
-    /// 로그인된 계정의 매입내역을 받는다(작업 스레드에서).
     fn start(&mut self, ctx: &egui::Context) {
-        if self.busy.is_some() {
+        if self.rx.is_some() {
             return;
         }
         settings::save(&self.ready().settings);
-        self.busy = Some(Busy::Fetching);
         self.last = None;
         self.log.clear();
         let job = FetchJob {
@@ -225,11 +232,13 @@ impl CardTab {
         };
         let database = crate::paths::cardsales_database();
         let full = self.full;
-        let expected = match &self.login {
-            LoginState::LoggedIn(a) => a.storage_key().ok(),
-            _ => None,
-        };
+        let online = self.online;
+        let selected = self.selected.clone();
         self.rx = Some(spawn_job(ctx.clone(), move |log| async move {
+            if !online {
+                return Event::Fetched(export_saved(&job, &database, &selected, &log).map_err(Failure::from));
+            }
+            let expected = (!selected.is_empty()).then_some(selected);
             let options = SyncOptions { database: &database, expected: expected.as_deref(), full };
             Event::Fetched(fetch(&job, options, &log).await.map_err(Failure::from))
         }));
@@ -241,63 +250,51 @@ impl CardTab {
         for ev in events {
             match ev {
                 Event::Log(s) => self.log.push(s),
-                Event::Checked(r) => {
-                    // 확장 프로그램이 연결되지 않았으면 설치 안내를 펼친다.
-                    if let Err(e) = &r {
-                        self.show_guide |= self.ready().settings.browser.needs_install_guide()
-                            && e.trouble == Some(Trouble::NotConnected);
-                    }
-                    self.login = match r {
-                        Ok(a) => LoginState::LoggedIn(a),
-                        Err(e) => LoginState::Problem(e.text),
-                    };
-                    self.finish_job();
-                }
                 Event::Fetched(r) => {
                     match &r {
                         Ok(o) => {
                             self.log.push(format!("완료: {} ({}건)", o.path.display(), o.rows));
-                            self.login = LoginState::LoggedIn(o.account.clone());
+                            if self.online {
+                                self.selected = o.account.storage_key().unwrap_or_default();
+                                self.login = LoginState::LoggedIn(o.account.clone());
+                            }
                             // 같은 파일을 다시 받았으면 예전 줄을 지우고 맨 위에 둔다.
                             self.history.retain(|h| h.path != o.path);
                             self.history.insert(0, o.clone());
                         }
                         Err(e) => {
                             self.log.push(format!("실패: {}", e.text));
+                            self.show_guide |= e.trouble == Some(Trouble::NotConnected);
                             if e.trouble == Some(Trouble::NotLoggedIn) {
                                 self.login = LoginState::Problem(e.text.clone());
                             }
                         }
                     }
                     self.last = Some(r.map_err(|e| e.text));
-                    self.finish_job();
+                    self.rx = None;
+                    if self.online {
+                        self.refresh_accounts();
+                    }
                 }
             }
         }
     }
 
-    fn finish_job(&mut self) {
-        self.busy = None;
-        self.rx = None;
-    }
-
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.prepare();
         self.poll();
-        let ctx = ui.ctx().clone();
-        self.run_scheduled_check(&ctx);
         if let Some(Err(e)) = &self.last {
             crate::widgets::strip(ui, Some(false), e, None);
             ui.add_space(6.0);
         }
         ui.label(
-            RichText::new("미리 로그인해 둔 브라우저에서 여신금융협회 카드매출(cardsales.or.kr) 매입내역을 받아 '신용카드 매출' 양식 엑셀로 저장합니다.")
+            RichText::new("저장 자료로 엑셀을 만들 때는 카드매출 사이트에 접속하지 않습니다. 새 자료가 필요하면 사이트 수집을 선택하세요.")
                 .color(style::MUTED),
         );
         ui.add_space(10.0);
         ui.columns(2, |cols| {
             egui::ScrollArea::vertical().id_salt("card_left").auto_shrink([false, false]).show(&mut cols[0], |ui| {
-                section(ui, "1. 브라우저 로그인", |ui| self.login_ui(ui));
+                section(ui, "1. 자료 선택", |ui| self.source_ui(ui));
                 ui.add_space(8.0);
                 self.log_ui(ui);
             });
@@ -306,7 +303,7 @@ impl CardTab {
                 ui.add_space(8.0);
                 section(ui, "3. 저장 폴더", |ui| self.folder_ui(ui));
                 ui.add_space(8.0);
-                section(ui, "4. 받기", |ui| self.run_ui(ui));
+                section(ui, "4. 실행", |ui| self.run_ui(ui));
             });
         });
     }
@@ -318,12 +315,49 @@ impl CardTab {
         }
     }
 
+    fn source_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_enabled_ui(self.rx.is_none(), |ui| {
+            let before = (self.online, self.selected.clone());
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.online, false, "저장 자료로 엑셀 만들기");
+                ui.selectable_value(&mut self.online, true, "사이트 수집");
+            });
+            if self.online && self.selected.starts_with("manual:") {
+                self.selected.clear();
+            }
+            let prompt = if self.online { "현재 로그인 계정" } else { "저장 업체 선택" };
+            let label = self.accounts.iter().find(|(id, _)| id == &self.selected).map_or(prompt, |(_, label)| label);
+            ui.horizontal_wrapped(|ui| {
+                egui::ComboBox::from_id_salt("saved_card_account").selected_text(label).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.selected, String::new(), prompt);
+                    for (id, label) in &self.accounts {
+                        if !self.online || !id.starts_with("manual:") {
+                            ui.selectable_value(&mut self.selected, id.clone(), label);
+                        }
+                    }
+                });
+            });
+            if ui.small_button("저장 목록 새로고침").clicked() {
+                self.refresh_accounts();
+            }
+            if before.0 != self.online || before.1 != self.selected {
+                self.login = LoginState::Unknown;
+                self.forget_failed_run();
+            }
+        });
+        if self.online {
+            self.login_ui(ui);
+        } else if self.accounts.is_empty() {
+            ui.small("저장된 업체가 없습니다. 카드미수금의 지급예정일 대조에서 엑셀을 올릴 수 있습니다.");
+        }
+    }
+
     fn login_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label("브라우저");
             let Some(ready) = self.ready.as_mut() else { return };
             let before = ready.settings.browser;
-            ui.add_enabled_ui(self.busy.is_none(), |ui| {
+            ui.add_enabled_ui(self.rx.is_none(), |ui| {
                 egui::ComboBox::from_id_salt("card_browser")
                     .selected_text(ready.settings.browser.label())
                     .width(220.0)
@@ -338,7 +372,6 @@ impl CardTab {
                 self.opened = None;
                 self.login = LoginState::Unknown;
                 self.forget_failed_run();
-                self.check_after = Some(Instant::now());
             }
         });
         let how = match self.ready().settings.browser {
@@ -355,18 +388,12 @@ impl CardTab {
             self.extension_ui(ui);
         }
         ui.add_space(4.0);
-        match (&self.login, self.busy) {
-            (_, Some(Busy::Checking)) => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("로그인된 계정을 확인하는 중…");
-                });
+        match &self.login {
+            LoginState::Unknown => {
+                ui.label(RichText::new("수집 시작을 누르면 로그인 계정을 확인합니다.").color(style::MUTED));
             }
-            (LoginState::Unknown, _) => {
-                ui.label(RichText::new("아직 확인하지 않았습니다").color(style::MUTED));
-            }
-            (LoginState::LoggedIn(a), _) => {
-                ui.label(RichText::new(format!("✔ {}", a.label())).font(style::bold(16.0)).color(style::OK));
+            LoginState::LoggedIn(a) => {
+                ui.label(RichText::new(format!("최근 수집 · {}", a.label())).font(style::bold(16.0)).color(style::OK));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("아이디").color(style::MUTED));
                     ui.label(RichText::new(a.id.as_deref().unwrap_or("확인 불가")).monospace());
@@ -375,18 +402,9 @@ impl CardTab {
                     ui.label(RichText::new(format!("가맹점그룹: {}", a.group)).color(style::MUTED).small());
                 }
             }
-            (LoginState::Problem(e), _) => {
+            LoginState::Problem(e) => {
                 ui.add(egui::Label::new(RichText::new(e).color(style::ERROR)).wrap());
             }
-        }
-        ui.add_space(2.0);
-        if ui
-            .add_enabled(self.busy.is_none(), egui::Button::new("로그인 다시 확인"))
-            .on_hover_text("브라우저에서 로그인하거나 다른 계정으로 바꾼 뒤 누르세요")
-            .clicked()
-        {
-            let ctx = ui.ctx().clone();
-            self.check(&ctx);
         }
     }
 
@@ -396,7 +414,7 @@ impl CardTab {
         ui.horizontal_wrapped(|ui| {
             ui.label("사이트 열기");
             for (launcher, exe) in &self.ready().launchers {
-                let button = ui.add_enabled(self.busy.is_none() && exe.is_some(), egui::Button::new(launcher.label()));
+                let button = ui.add_enabled(self.rx.is_none() && exe.is_some(), egui::Button::new(launcher.label()));
                 let button = match exe {
                     Some(exe) => button.on_hover_text(format!("{}에서 {} 열기", exe.display(), cardsales::BASE_URL)),
                     None => {
@@ -412,7 +430,7 @@ impl CardTab {
         });
         if let Some((launcher, exe)) = clicked {
             self.opened = Some(match launcher.open(&exe, cardsales::BASE_URL) {
-                Ok(()) => Ok(format!("{}에서 로그인한 뒤 [로그인 다시 확인]을 누르세요.", launcher.label())),
+                Ok(()) => Ok(format!("{}에서 로그인한 뒤 기간을 확인하고 [수집 시작]을 누르세요.", launcher.label())),
                 Err(e) => Err(format!("{e:#}")),
             });
             if let Some(ready) = self.ready.as_mut()
@@ -499,11 +517,13 @@ impl CardTab {
     fn period_ui(&mut self, ui: &mut egui::Ui) {
         let this_year = chrono::Local::now().year();
         let years: Vec<i32> = (this_year - 3..=this_year).collect();
-        ui.add_enabled_ui(self.busy != Some(Busy::Fetching), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.radio_value(&mut self.full, false, "이어받기 · 최근 7일 중복");
-                ui.radio_value(&mut self.full, true, "선택 기간 전체 재수집");
-            });
+        ui.add_enabled_ui(self.rx.is_none(), |ui| {
+            if self.online {
+                ui.horizontal_wrapped(|ui| {
+                    ui.radio_value(&mut self.full, false, "이어받기 · 최근 7일 중복");
+                    ui.radio_value(&mut self.full, true, "선택 기간 전체 재수집");
+                });
+            }
             egui::Grid::new("card_period").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 ui.label("시작");
                 ui.horizontal(|ui| month_picker(ui, "card_from", &mut self.from, &years));
@@ -543,7 +563,7 @@ impl CardTab {
         ui.add(egui::Label::new(RichText::new(dir.display().to_string()).monospace().small()).wrap())
             .on_hover_text(dir.display().to_string());
         ui.horizontal(|ui| {
-            if ui.add_enabled(self.busy != Some(Busy::Fetching), egui::Button::new("폴더 바꾸기")).clicked()
+            if ui.add_enabled(self.rx.is_none(), egui::Button::new("폴더 바꾸기")).clicked()
                 && let Some(d) = rfd::FileDialog::new().set_directory(&dir).pick_folder()
                 && let Some(ready) = self.ready.as_mut()
             {
@@ -557,11 +577,14 @@ impl CardTab {
     }
 
     fn run_ui(&mut self, ui: &mut egui::Ui) {
-        if self.busy == Some(Busy::Fetching) {
+        if self.rx.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("받는 중…").color(style::ACCENT));
+                ui.label(RichText::new("처리 중…").color(style::ACCENT));
             });
+            if !self.online {
+                return;
+            }
             let note = match self.ready().settings.browser {
                 BrowserKind::Ego => "받는 동안 에고라이트의 'card_sales' 탭은 건드리지 마세요",
                 BrowserKind::Extension => "받는 동안 브라우저의 cardsales.or.kr 탭을 닫지 마세요",
@@ -570,21 +593,28 @@ impl CardTab {
             return;
         }
 
-        let who = match &self.login {
-            LoginState::LoggedIn(a) => a.label().to_string(),
-            _ => "로그인된 계정".to_string(),
-        };
-        let enabled = self.busy.is_none() && self.period_problem().is_none();
-        let label = RichText::new(format!("받기  ·  {who}")).font(style::bold(16.0)).color(Color32::WHITE);
+        let mut enabled = self.period_problem().is_none();
+        if self.online && enabled {
+            enabled = self.preview.show(
+                ui,
+                &crate::paths::cardsales_database(),
+                &self.selected,
+                self.from,
+                self.to,
+                self.full,
+            );
+        } else if !self.online {
+            enabled &= !self.selected.is_empty();
+            ui.small("엑셀로 보충했거나 조회가 끝나지 않은 기간은 파일명에 ‘확인필요’로 표시합니다.");
+        }
+        let label = RichText::new(if self.online { "수집 시작" } else { "저장 자료로 엑셀 만들기" })
+            .font(style::bold(16.0))
+            .color(Color32::WHITE);
         let button = egui::Button::new(label)
             .fill(if enabled { style::ACCENT } else { Color32::from_gray(170) })
             .corner_radius(10.0)
             .truncate();
-        if ui
-            .add_enabled(enabled, button.min_size(egui::vec2(ui.available_width(), 40.0)))
-            .on_hover_text("누를 때 로그인된 계정을 다시 확인한 뒤 받습니다")
-            .clicked()
-        {
+        if ui.add_enabled(enabled, button.min_size(egui::vec2(ui.available_width(), 40.0))).clicked() {
             let ctx = ui.ctx().clone();
             self.start(&ctx);
         }
@@ -610,11 +640,9 @@ impl CardTab {
                 });
             });
         }
-        ui.label(
-            RichText::new("다른 계정은 브라우저에서 로그아웃하고 그 계정으로 로그인한 뒤 다시 [받기]를 누르세요.")
-                .color(style::MUTED)
-                .small(),
-        );
+        if self.online {
+            ui.small("다른 계정으로 받으려면 업체 목록에서 현재 로그인 계정 또는 해당 업체를 선택하세요.");
+        }
     }
 
     fn log_ui(&mut self, ui: &mut egui::Ui) {
@@ -692,6 +720,28 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_export_is_the_default() {
+        let ready = Ready {
+            since: std::time::Instant::now() - Duration::from_secs(10),
+            bridge: Arc::default(),
+            store: Store::default(),
+            settings: Settings::default(),
+            extension: Err(String::new()),
+            launchers: vec![],
+        };
+        let mut tab = CardTab { ready: Some(ready), ..Default::default() };
+        egui::__run_test_ui(|ui| tab.ui(ui));
+        assert!(!tab.online && !tab.is_busy());
+        tab.online = true;
+        for kind in BrowserKind::ALL {
+            tab.ready.as_mut().unwrap().settings.browser = kind;
+            egui::__run_test_ui(|ui| tab.ui(ui));
+            assert!(!tab.is_busy());
+            assert!(tab.preview.message.valid && tab.preview.message.text.contains("최대 조회 기간"));
+        }
+    }
 
     #[test]
     fn a_login_problem_is_told_by_its_kind_not_its_words() {

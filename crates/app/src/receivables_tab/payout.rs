@@ -111,6 +111,8 @@ pub(super) struct Panel {
     error: String,
     confirmed: bool,
     full: bool,
+    online: bool,
+    preview: crate::card_tab::Preview,
 }
 
 impl Panel {
@@ -139,6 +141,8 @@ impl Panel {
             error: String::new(),
             confirmed: false,
             full: false,
+            online: false,
+            preview: Default::default(),
             result: None,
             selected: None,
         };
@@ -154,6 +158,7 @@ impl Panel {
 
     fn refresh(&mut self) -> Result<()> {
         let db = Archive::open(&self.db)?;
+        self.preview = Default::default();
         self.accounts = db.accounts()?;
         self.linked = if let Some((code, _)) = &self.company { db.linked(code)? } else { None };
         Ok(())
@@ -346,20 +351,7 @@ impl Panel {
         let linked = self.company.is_none() || self.linked.as_ref() == Some(&self.id);
         ui.horizontal_wrapped(|ui| {
             let known = !self.id.is_empty();
-            if ui.add_enabled(known, egui::Button::new("저장 자료 사용")).clicked() {
-                self.load(vec![], false);
-            }
-            if ui.add_enabled(!self.id.starts_with("manual:"), egui::Button::new("자동 수집")).clicked() {
-                cardsales::bridge::start();
-                match cardsales::native_host::register(crate::payroll_link::EXTENSION_ID) {
-                    Ok(_) => {
-                        crate::payroll_link::shared();
-                        self.load(vec![], true);
-                    }
-                    Err(e) => self.error = format!("{e:#}"),
-                }
-            }
-            if ui.add_enabled(known && linked, egui::Button::new("엑셀 보충")).clicked()
+            if ui.add_enabled(known && linked, egui::Button::new("엑셀 업로드")).clicked()
                 && let Some(files) = super::dialog().pick_files()
             {
                 self.load(files, false);
@@ -370,21 +362,53 @@ impl Panel {
             {
                 self.load(previous.to_vec(), false);
             }
-            ui.radio_value(&mut self.full, false, "최근 7일 중복");
-            ui.radio_value(&mut self.full, true, "전체 재수집");
+            if ui.add_enabled(known, egui::Button::new("저장 자료 사용")).clicked() {
+                self.load(vec![], false);
+            }
+            if self.id.starts_with("manual:") {
+                self.online = false;
+            }
+            ui.add_enabled_ui(!self.id.starts_with("manual:"), |ui| {
+                ui.toggle_value(&mut self.online, "자동 수집 선택");
+            });
         });
+        if self.online && !self.busy() {
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut self.full, false, "최근 7일 중복");
+                ui.radio_value(&mut self.full, true, "전체 재수집");
+            });
+            let from = Month { year: self.month.year(), month: self.month.month() };
+            let ready = self.preview.show(ui, &self.db, &self.id, from, from.next(), self.full);
+            if ui
+                .add_enabled(
+                    ready && bounds(self.month, chrono::Local::now().date_naive()).is_ok(),
+                    egui::Button::new("수집 시작"),
+                )
+                .clicked()
+            {
+                cardsales::bridge::start();
+                match cardsales::native_host::register(crate::payroll_link::EXTENSION_ID) {
+                    Ok(_) => {
+                        crate::payroll_link::shared();
+                        self.load(vec![], true);
+                        self.online = false;
+                    }
+                    Err(e) => self.error = format!("{e:#}"),
+                }
+            }
+        }
         if let Ok((start, end)) = bounds(self.month, chrono::Local::now().date_naive()) {
             ui.small(format!("매입일자 {start} ~ {end} · 해당 월 거래 중 월말 이후 지급예정분만 집계합니다."));
         }
         if self.id.is_empty() {
-            ui.small("자동 수집은 카드매출에 로그인된 계정으로 진행합니다. 엑셀 보충은 계정을 선택하거나 엑셀 전용 업체를 등록하세요.");
+            ui.small("자동 수집은 카드매출에 로그인된 계정으로 진행합니다. 엑셀을 올리려면 계정을 선택하거나 엑셀 전용 업체를 등록하세요.");
         }
         if !linked && !self.id.is_empty() {
             ui.colored_label(style::ACCENT, "선택한 카드매출 계정과 위하고 업체가 같은지 확인한 뒤 연결을 저장하세요.");
         }
         let Some(data) = &self.data else { return };
         if data.last.is_empty() {
-            ui.label("이 기간에 저장된 자료가 없습니다. 자동 수집 또는 엑셀 보충을 선택하세요.");
+            ui.label("이 기간에 저장된 자료가 없습니다. 자동 수집 또는 엑셀 업로드를 선택하세요.");
             return;
         }
         ui.label(format!("마지막 수집 {}  ·  {}건  ·  변경 기록 {}건", data.last, data.records.len(), data.changed));

@@ -62,11 +62,26 @@ fn company_for<'a>(companies: &'a [Company], id: Option<&str>) -> Option<&'a Com
     companies.iter().find(|c| c.id.eq_ignore_ascii_case(id))
 }
 
-pub async fn check_login(kind: BrowserKind, site_url: &str, companies: &[Company]) -> Result<Account> {
-    let probe = Browser::new(kind, site_url).run(&[], true).await?;
-    let group = pick_group(&probe.groups)?;
-    let company = company_for(companies, probe.member_id.as_deref()).map(|c| c.name.clone());
-    Ok(Account { group_code: group.code.clone(), id: probe.member_id, group: group.name.clone(), company })
+pub fn export_saved(job: &FetchJob, database: &Path, id: &str, log: &dyn Fn(String)) -> Result<FetchOutput> {
+    let ranges = month_ranges(job.from, job.to, yesterday()?)?;
+    let db = Archive::open(database)?;
+    let (_, label) = db.accounts()?.into_iter().find(|(key, _)| key == id).context("저장 업체를 선택하세요.")?;
+    let saved = db.summary(id, ranges[0].start, ranges.last().unwrap().end)?;
+    if saved.records.is_empty() && !saved.missing.is_empty() {
+        bail!("선택 기간에 내보낼 저장 자료가 없습니다.");
+    }
+    let suffix = if saved.manual || !saved.missing.is_empty() || !saved.unresolved.is_empty() {
+        log(format!(
+            "확인 필요 · 미확인 날짜 {}일 · 변경 미확인 {}일 · 직접 올린 엑셀은 조회 범위를 확인하세요.",
+            saved.missing.len(),
+            saved.unresolved.len()
+        ));
+        "저장분_확인필요"
+    } else {
+        "저장분"
+    };
+    let account = Account { group: format!("{label}_{suffix}"), group_code: String::new(), id: None, company: None };
+    export(job, account, &saved.records, &ranges, log)
 }
 
 pub struct SyncOptions<'a> {
@@ -319,6 +334,33 @@ fn safe_file_part(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_only_export_marks_partial_data_and_never_uses_a_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("db.sqlite");
+        let mut archive = Archive::open(&db).unwrap();
+        archive.register("manual:A", "A").unwrap();
+        let file = dir.path().join("input.xls");
+        std::fs::write(&file, include_bytes!("../tests/fixtures/synthetic-guides-and-detail.xls")).unwrap();
+        let day = sheet::parse_upload(&std::fs::read(&file).unwrap()).unwrap()[0].purchase_date;
+        use chrono::Datelike;
+        let m = Month { year: day.year(), month: day.month() };
+        let job = FetchJob {
+            from: m,
+            to: m,
+            out: dir.path().into(),
+            site_url: String::new(),
+            browser: BrowserKind::Extension,
+            companies: vec![],
+        };
+        assert!(export_saved(&job, &db, "manual:A", &|_| {}).is_err());
+        archive.import("manual:A", &[file]).unwrap();
+        let out = export_saved(&job, &db, "manual:A", &|_| {}).unwrap();
+        assert_eq!(out.rows, 1);
+        assert!(out.path.to_string_lossy().contains("저장분_확인필요"));
+        assert!(std::fs::read(out.path).unwrap().starts_with(b"PK"));
+    }
 
     #[test]
     fn invalid_detail_amount_preserves_previous_monthly_export() {
