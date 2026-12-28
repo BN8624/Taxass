@@ -249,6 +249,9 @@ impl Extension {
                 Some("no_tab") => bail!("받는 중에 cardsales.or.kr 탭이 닫혔습니다"),
                 other => bail!("브라우저에서 알 수 없는 답: {}", other.unwrap_or("?")),
             }
+            if v["status"] != 200 {
+                bail!("카드매출 요청 실패 (HTTP {}). 수집을 중단했습니다.", v["status"]);
+            }
             let body = base64::engine::general_purpose::STANDARD
                 .decode(v["body"].as_str().unwrap_or_default())
                 .context("받은 내용을 풀 수 없습니다")?;
@@ -288,6 +291,61 @@ mod tests {
                 }
             });
             assert_eq!(run(Some(bridge)).await, kind, "{reply}");
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_second_month_keeps_first_and_resumes_with_overlap() {
+        use crate::{
+            browser::{Browser, BrowserKind},
+            fetch::{FetchJob, fetch_using},
+            period::Month,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let from = Month { year: 2026, month: 1 };
+        let job = FetchJob {
+            from,
+            to: from.next(),
+            out: dir.path().into(),
+            site_url: "https://example.invalid".into(),
+            browser: BrowserKind::Extension,
+            companies: vec![],
+        };
+        for stop in [true, false] {
+            let (tx, mut rx) = mpsc::unbounded_channel::<(Value, oneshot::Sender<Value>)>();
+            let bridge = Arc::new(Bridge::default());
+            bridge.clients.lock().unwrap().push(Client { id: 1, browser: Default::default(), tx });
+            let worker = tokio::spawn(async move {
+                let mut queried = vec![];
+                while let Some((msg, tx)) = rx.recv().await {
+                    let reply = if msg["type"] == "session" {
+                        json!({"type":"session","tabId":7,"memberId":"A","groups":[{"code":"G","codeName":"G"}]})
+                    } else {
+                        let url = url::Url::parse(&format!("https://example.invalid{}", msg["url"].as_str().unwrap()))
+                            .unwrap();
+                        let start = url.query_pairs().find(|(k, _)| k == "q.searchStrDate").unwrap().1.into_owned();
+                        queried.push(start.clone());
+                        let status = if stop && start == "2026-02-01" { 403 } else { 200 };
+                        let body = format!(
+                            r#"<form id="searchForm"><input id="oldSearchStrDate" value="{start}"><table><tbody id="tbodyMain"><tr><td>조회된 내역이 없습니다</td></tr></tbody></table></form>"#
+                        );
+                        json!({"type":"fetched","tabId":7,"status":status,"body":base64::engine::general_purpose::STANDARD.encode(body)})
+                    };
+                    tx.send(reply).unwrap();
+                }
+                queried
+            });
+            let browser =
+                Browser::Extension(Extension { base: job.site_url.clone(), bridge: Some(bridge), pinned: None });
+            let out = fetch_using(browser, &job, &|_| {}, job.to.last_day()).await;
+            let queried = worker.await.unwrap();
+            if stop {
+                assert!(out.unwrap_err().to_string().contains("403"));
+                assert_eq!(queried, ["2026-01-01", "2026-01-21", "2026-02-01"]);
+            } else {
+                assert_eq!(out.unwrap().rows, 0);
+                assert_eq!(queried, ["2026-01-25", "2026-02-01", "2026-02-21"]);
+            }
         }
     }
 

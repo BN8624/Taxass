@@ -15,9 +15,10 @@ pub struct Summary {
     pub records: Vec<Record>,
     pub missing: Vec<NaiveDate>,
     pub changed: usize,
-    pub unresolved: Vec<NaiveDate>,
+    pub unresolved: Vec<(NaiveDate, i64)>,
     pub last: String,
     pub manual: bool,
+    pub history: Vec<String>,
 }
 
 fn key(row: &Record) -> (&str, &str, &str, &str, bool) {
@@ -234,10 +235,19 @@ impl Archive {
         Ok(())
     }
 
+    pub fn acknowledge(&self, id: &str, day: NaiveDate, run: i64) -> Result<()> {
+        let n = self.0.execute(
+            "UPDATE days SET missing=0 WHERE account=? AND day=? AND run=? AND missing=1",
+            params![id, day.to_string(), run],
+        )?;
+        ensure!(n == 1, "자료가 변경되었습니다. 다시 조회하세요.");
+        Ok(())
+    }
+
     pub fn summary(&self, id: &str, start: NaiveDate, end: NaiveDate) -> Result<Summary> {
         let mut s = Summary::default();
         let mut stmt = self.0.prepare(
-            "SELECT day,records,missing,verified FROM days WHERE account=? AND day BETWEEN ? AND ? ORDER BY day",
+            "SELECT day,records,missing,verified,run FROM days WHERE account=? AND day BETWEEN ? AND ? ORDER BY day",
         )?;
         let args = params![id, start.to_string(), end.to_string()];
         let mut rows = stmt.query(args)?;
@@ -246,7 +256,7 @@ impl Archive {
             let day = r.get::<_, String>(0)?.parse::<NaiveDate>()?;
             days.insert(day);
             if r.get::<_, bool>(2)? {
-                s.unresolved.push(day);
+                s.unresolved.push((day, r.get(4)?));
             }
             s.manual |= !r.get::<_, bool>(3)?;
             s.records.extend(serde_json::from_str::<Vec<Record>>(&r.get::<_, String>(1)?)?);
@@ -257,7 +267,39 @@ impl Archive {
             args,
             |r| r.get(0),
         )?;
-        s.last=self.0.query_row("SELECT at || ' · ' || source || ' · ' || start || ' ~ ' || end FROM runs WHERE account=? AND end>=? AND start<=? ORDER BY id DESC LIMIT 1",args,|r|r.get(0)).optional()?.unwrap_or_default();
+        let last = "SELECT at || ' · ' || source || ' · ' || start || ' ~ ' || end FROM runs
+            WHERE account=? AND end>=? AND start<=? ORDER BY id DESC LIMIT 1";
+        s.last = self.0.query_row(last, args, |r| r.get(0)).optional()?.unwrap_or_default();
+        let history = "SELECT at,source,day,previous,current,c.missing FROM changes c JOIN runs r ON c.run=r.id
+            WHERE account=? AND day BETWEEN ? AND ? ORDER BY c.run DESC,day LIMIT 100";
+        s.history = self
+            .0
+            .prepare(history)?
+            .query_map(args, |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, bool>(5)?,
+                ))
+            })?
+            .map(|item| -> Result<_> {
+                let (at, source, day, old, new, missing) = item?;
+                let before: Vec<Record> = serde_json::from_str(&old)?;
+                let after: Vec<Record> = serde_json::from_str(&new)?;
+                let sum = |rows: &[Record]| rows.iter().map(|r| r.payout as i128).sum::<i128>();
+                let mark = if missing { " · 사라진 거래 있음" } else { "" };
+                Ok(format!(
+                    "{at} · {source} · {day} 매입 · {}건 {}원 → {}건 {}원{mark}",
+                    before.len(),
+                    sum(&before),
+                    after.len(),
+                    sum(&after)
+                ))
+            })
+            .collect::<Result<_>>()?;
         Ok(s)
     }
 }
@@ -301,8 +343,13 @@ mod tests {
         assert_eq!(db.linked("001")?.as_deref(), Some("A"));
         let s = db.summary("A", r.start, r.end)?;
         assert_eq!(s.records, records);
-        assert_eq!(s.unresolved, [removed.purchase_date]);
+        assert_eq!(s.unresolved.iter().map(|(d, _)| *d).collect::<Vec<_>>(), [removed.purchase_date]);
         assert_eq!(s.changed, 2);
+        assert_eq!(s.history.len(), 2);
+        let (day, run) = s.unresolved[0];
+        assert!(db.acknowledge("B", day, run).is_err());
+        db.acknowledge("A", day, run)?;
+        assert!(db.summary("A", r.start, r.end)?.unresolved.is_empty());
         assert!(db.summary("B", r.start, r.end)?.records.is_empty());
         Ok(())
     }

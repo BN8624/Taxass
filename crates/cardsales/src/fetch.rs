@@ -139,7 +139,10 @@ async fn collect(
         bail!("자동 수집이 완료되지 않았습니다.");
     }
     if !saved.unresolved.is_empty() {
-        log(format!("기존 거래가 사라진 날짜가 있습니다. 확인 필요 {:?}", saved.unresolved));
+        log(format!(
+            "기존 거래가 사라진 날짜가 있습니다. 확인 필요 {:?}",
+            saved.unresolved.iter().map(|(day, _)| *day).collect::<Vec<_>>()
+        ));
     }
     Ok((account, saved.records, ranges))
 }
