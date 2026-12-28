@@ -1478,8 +1478,7 @@ impl Store {
         if b.status()[0][1..].contains(&Status::Missing) {
             return Ok(None);
         }
-        let sum = |e: &crate::Employee| e.months[1..].iter().flatten().map(|m| m.tax[0]).sum();
-        Ok(Some(b.ledger().employees.iter().map(|e| (e.code.clone(), sum(e))).collect()))
+        Ok(Some(b.ledger().employees.iter().map(|e| (e.code.clone(), e.withheld())).collect()))
     }
 
     pub fn saved(&self, code: &str, year: i32) -> Result<Option<Saved>> {

@@ -111,9 +111,8 @@ struct Resettled {
 
 fn resettled(l: &Ledger, s: &crate::Settlement, prior: Option<&[(String, i64)]>) -> Resettled {
     let mut out = Resettled::default();
-    for (code, [prepaid, tax]) in &s.each {
-        let Some(e) = l.employees.iter().find(|e| same_code(&e.code, code)) else { continue };
-        let first = e.months[SETTLEMENT_MONTH].map_or(0, |m| m.annual);
+    for (code, [prepaid, tax, _]) in &s.each {
+        let first = l.first_settled(code);
         if first == 0 {
             continue;
         }

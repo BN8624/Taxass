@@ -197,9 +197,9 @@ pub struct Settlement {
     /// 차감소득세·차감지방소득세
     pub tax: i64,
     pub local: i64,
-    /// 사원코드와 주현소득세(기납부)·차감소득세. 예전 장부에는 없다. [PAY-D29]
+    /// 사원코드와 주현소득세(기납부)·차감소득세·차감지방소득세. 예전 장부에는 없다. [PAY-D29]
     #[serde(default)]
-    pub each: Vec<(String, [i64; 2])>,
+    pub each: Vec<(String, [i64; 3])>,
 }
 
 impl Settlement {
@@ -236,7 +236,8 @@ impl Settlement {
                 out.tax += one.tax;
                 out.local += one.local;
                 if prepaid > 0 {
-                    out.each.push((s.at(row, code).to_string(), [s.money(row, prepaid, false)?, one.tax]));
+                    let sums = [s.money(row, prepaid, false)?, one.tax, one.local];
+                    out.each.push((s.at(row, code).to_string(), sums));
                 }
             }
         }
@@ -408,6 +409,12 @@ impl Ledger {
             payouts: Vec::new(),
             settlement: None,
         }
+    }
+
+    /// 2월 급여대장에 적힌 그 사람의 연말정산소득세. 없으면 0 [PAY-D29]
+    pub(crate) fn first_settled(&self, code: &str) -> i64 {
+        let e = self.employees.iter().find(|e| same_code(&e.code, code));
+        e.and_then(|e| e.months[crate::filing::SETTLEMENT_MONTH]).map_or(0, |m| m.annual)
     }
 
     pub fn extra(&self, key: &str) -> Option<i64> {

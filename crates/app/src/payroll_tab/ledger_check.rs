@@ -50,6 +50,9 @@ impl Checked {
         if !r.no_ledger.is_empty() {
             parts.push(format!("{}월은 원장 없음", ranges(&r.no_ledger)));
         }
+        if !r.notes.is_empty() {
+            parts.push(format!("안내 {}건", r.notes.len()));
+        }
         if !self.verified {
             parts.push("원장 합계를 확인하지 못함".into());
         }
@@ -63,7 +66,8 @@ impl Checked {
 
     pub(super) fn strip_ui(&mut self, ui: &mut egui::Ui) {
         let (good, text) = self.line();
-        let any = !self.report.diffs.is_empty() || !self.report.unsure.is_empty();
+        let rows = !self.report.diffs.is_empty() || !self.report.unsure.is_empty();
+        let any = rows || !self.report.notes.is_empty();
         let button = any.then_some(if self.list { "접기" } else { "보기" });
         if widgets::strip(ui, good, &text, button) {
             self.list = !self.list;
@@ -72,6 +76,12 @@ impl Checked {
             ui.add_space(4.0);
             egui::ScrollArea::vertical().id_salt("payroll_tax_list").max_height(130.).show(ui, |ui| {
                 ui.spacing_mut().interact_size.y = 18.;
+                for note in &self.report.notes {
+                    ui.label(format!("· {note}"));
+                }
+                if !rows {
+                    return;
+                }
                 egui::Grid::new("payroll_tax_diffs").striped(true).spacing([22., 3.]).show(ui, |ui| {
                     for h in ["구분", "내용", "급여 자료", "원장", "차이"] {
                         ui.strong(h);

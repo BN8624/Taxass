@@ -76,6 +76,7 @@
 | 급여-C5-06 | 월별 신고이면서 익월지급 | 달별 급여는 그대로, 퇴사월만 정산월보다 한 달 앞. 전년 12월 대장은 요구하지 않음 | 같음 | 파일·창 | `monthly_filing_with_next_month_pay_moves_only_the_leavers`, `monthly_filing_can_choose_next_month_pay`, ext `월별 익월지급은` |
 | 급여-C5-07 | 같은 귀속월 정기신고가 지급월별로 둘 | 더해서 한 번 대조. 반기로 보지 않음 | 같음 | 창 | `split_returns_of_one_month_are_added_before_comparing`, ext `같은 귀속월을 두 달에 걸쳐` |
 | 급여-C5-08 | 인정상여 등으로 연말정산을 다시 한 사람 | 기납부세액으로 확인될 때만 첫 정산분을 더해 비교. 아니면 다름으로 두고 알림 | 같음 | 창 | `a_person_settled_again_adds_the_first_settlement_only_when_the_prepaid_tax_proves_it` |
+| 급여-C5-09 | 다시 정산한 추가 세금이나 올해 급여대장에 없는 사람의 환급이 원장에 있음 | 금액이 1원까지 같으면 맞음으로 보고 안내. 아니면 다름 | 같음 | 창 | `tax_collected_after_settling_again_is_not_april_pay_only_when_proven_to_the_won`, `a_year_end_refund_of_someone_missing_from_this_years_payroll_explains_the_gap` |
 | 급여-C5-03 | 전년 장부 없음·삭제 | 재조회 안내(전년 원천 다시 넣기), 마감된 이월은 유지 | 같음 | 창 | `audit_missing_previous_book_requires_verification_before_using_carry`, `removing_source_book_does_not_change_closed_carry` |
 | 급여-C6-01 | 서버 응답의 합계 키 없음·null, 사원 교체·중복 | 재조회 안내(그 달 미반영). 0원·순서 변경은 통과 | 같음 | 로그 | ext `서버 급여: 필수 합계 누락` |
 | 급여-C6-02 | 연말정산 세목 상세와 합계 다름 | 막힘 | 같음 | 창 | `audit_mismatched_annual_settlement_total_rejects_source` |
