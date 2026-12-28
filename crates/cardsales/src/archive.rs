@@ -104,6 +104,35 @@ fn merge(old: &[Record], fresh: &[Record], complete: bool) -> Result<(Vec<Record
     Ok((rows, missing))
 }
 
+fn ensure_trade_index(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    let indexed: bool =
+        tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='trade_days')", [], |r| {
+            r.get(0)
+        })?;
+    if indexed {
+        return Ok(());
+    }
+    tx.execute_batch(
+        "CREATE TABLE trade_days(account TEXT,trade TEXT,day TEXT,PRIMARY KEY(account,trade,day)) WITHOUT ROWID;
+         CREATE INDEX trade_days_purchase ON trade_days(account,day);
+         CREATE INDEX changes_run_day ON changes(run,day);
+         INSERT INTO trade_days SELECT DISTINCT d.account,json_extract(j.value,'$.trade_date'),d.day
+            FROM days d, json_each(d.records) j;
+         CREATE TRIGGER index_purchase AFTER INSERT ON days BEGIN
+            DELETE FROM trade_days WHERE account=NEW.account AND day=NEW.day;
+            INSERT INTO trade_days SELECT DISTINCT NEW.account,json_extract(value,'$.trade_date'),NEW.day FROM json_each(NEW.records);
+         END;
+         CREATE TRIGGER reindex_purchase AFTER UPDATE OF records,account,day ON days BEGIN
+            DELETE FROM trade_days WHERE account=OLD.account AND day=OLD.day;
+            INSERT INTO trade_days SELECT DISTINCT NEW.account,json_extract(value,'$.trade_date'),NEW.day FROM json_each(NEW.records);
+         END;
+         CREATE TRIGGER unindex_purchase AFTER DELETE ON days BEGIN
+            DELETE FROM trade_days WHERE account=OLD.account AND day=OLD.day;
+         END;"
+    )?;
+    Ok(())
+}
+
 impl Archive {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
@@ -286,15 +315,22 @@ impl Archive {
         let incoming = unique(days.values().flatten())?;
         let tx = self.0.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         Self::check_company(&tx, id, company)?;
+        ensure_trade_index(&tx)?;
         if !incoming.is_empty() {
-            let mut stmt = tx.prepare("SELECT day,records FROM days WHERE account=? AND records!='[]'")?;
-            let mut prior = stmt.query([id])?;
-            while let Some(row) = prior.next()? {
-                let date = row.get::<_, String>(0)?.parse::<NaiveDate>()?;
+            let mut lookup = tx.prepare("SELECT day FROM trade_days WHERE account=? AND trade=?")?;
+            let mut candidates = BTreeSet::new();
+            for trade in incoming.keys().map(|key| key.trade).collect::<BTreeSet<_>>() {
+                for day in lookup.query_map([id, trade], |row| row.get::<_, String>(0))? {
+                    candidates.insert(day?.parse::<NaiveDate>()?);
+                }
+            }
+            let mut prior = tx.prepare("SELECT records FROM days WHERE account=? AND day=?")?;
+            for date in candidates {
                 if complete && days.contains_key(&date) {
                     continue;
                 }
-                let saved: Vec<Record> = serde_json::from_str(&row.get::<_, String>(1)?)?;
+                let json: String = prior.query_row(params![id, date.to_string()], |r| r.get(0))?;
+                let saved: Vec<Record> = serde_json::from_str(&json)?;
                 for r in saved {
                     ensure!(
                         incoming.get(&identity(&r)).is_none_or(|new| *new == date),
@@ -419,6 +455,46 @@ impl Archive {
 mod tests {
     use super::*;
     use crate::period::{Month, month_ranges};
+    #[test]
+    fn open_connections_see_the_first_imports_index() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("shared.db");
+        let mut first = Archive::open(&file)?;
+        first.register("A", "가")?;
+        let mut second = Archive::open(&file)?;
+        first.commit_range("A", range(), sample())?;
+        second.commit_range("A", range(), sample())?;
+        assert_eq!(first.summary("A", range().start, range().end)?.records, sample());
+        Ok(())
+    }
+    #[test]
+    fn existing_days_are_indexed_once_and_replacements_remove_old_entries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("old.db");
+        let mut db = Archive::open(&file)?;
+        db.register("A", "가")?;
+        let original = sample().remove(0);
+        let day = original.purchase_date;
+        db.0.execute("INSERT INTO runs(account) VALUES('A')", [])?;
+        db.0.execute(
+            "INSERT INTO days VALUES('A',?,1,?,1,0)",
+            params![day.to_string(), serde_json::to_string(&[&original])?],
+        )?;
+        let mut moved = original.clone();
+        moved.purchase_date = day.succ_opt().unwrap();
+        let next = MonthRange { start: moved.purchase_date, end: moved.purchase_date, ..range() };
+        assert!(db.commit_range("A", next, vec![moved.clone()]).unwrap_err().to_string().contains("다른 매입일"));
+        let old = MonthRange { start: day, end: day, ..range() };
+        db.commit_range("A", old, vec![])?;
+        let mut reopened = Archive::open(&file)?;
+        reopened.commit_range("A", next, vec![moved.clone()])?;
+        assert!(reopened.commit_range("A", old, vec![original]).is_err());
+        assert_eq!(reopened.summary("A", old.start, next.end)?.records, [moved]);
+        let count: i64 = reopened.0.query_row("SELECT count(*) FROM trade_days", [], |r| r.get(0))?;
+        assert_eq!(count, 1);
+        Ok(())
+    }
+
     #[test]
     fn duplicate_and_shifted_purchases_cannot_double_the_payout() -> Result<()> {
         let dir = tempfile::tempdir()?;
