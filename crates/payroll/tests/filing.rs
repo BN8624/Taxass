@@ -809,6 +809,27 @@ fn monthly_filing_with_next_month_pay_moves_only_the_leavers() {
     assert!(same.ledger().exits.iter().any(|e| e.code == "02" && e.month != Some(6)));
 }
 
+// [PAY-D32]
+#[test]
+fn a_leaver_settled_in_the_month_of_leaving_is_not_moved_when_payroll_lists_that_month() {
+    for semiannual in [true, false] {
+        for (settled, month) in [("2024-06", Some(6)), ("2024-07", Some(6)), ("2024-08", None), ("2024-05", None)] {
+            let mut db = Store::open(Path::new(":memory:")).unwrap();
+            let mut b = db.load(company("A"), 2024, semiannual, true).unwrap();
+            let mut files: Vec<Sheet> = (1..=12).map(|m| salary_month(m, 6, 30)).collect();
+            files.push(settlement_status(&[("02", "가상을", settled)]));
+            import(&mut db, &mut b, All, &files, if semiannual { &[0] } else { &[] }, &[1, 2, 3, 5, 6]);
+            let l = b.ledger();
+            assert_eq!((l.exits.len(), l.exits[0].month), (1, month), "{semiannual} {settled}");
+            assert_eq!(notes(&b).contains("퇴사월 미확정"), month.is_none(), "{settled}: {}", notes(&b));
+            if month.is_some() {
+                let v = &l.v[6];
+                assert_eq!((v[7], v[8], v[9], v[10]), (Some(1), Some(12_000), Some(30), Some(3)), "{settled}");
+            }
+        }
+    }
+}
+
 #[test]
 fn with_deferred_pay_a_december_leaver_settled_next_january_is_a_december_exit() {
     let (mut db, mut b) = setup(true);

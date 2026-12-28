@@ -65,6 +65,9 @@ pub struct Exit {
     /// 원천에 명시된 퇴사년월. 퇴직금 지급일은 퇴사일이 아니다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_month: Option<u32>,
+    /// 익월지급에서 한 달 앞으로 옮기기 전의 정산월(같은 해일 때만). 급여대장에 이 달까지 있으면 이 달이 퇴사월이다. [PAY-D32]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_month: Option<u32>,
     pub employee: Option<String>,
     /// 퇴직소득 자료의 [퇴직금, 퇴직소득세, 퇴직지방소득세]. 자료가 없으면 None(빈칸).
     pub retirement: Option<[i64; 3]>,
@@ -81,10 +84,15 @@ pub struct RetirementPaid {
 }
 
 impl Exit {
+    /// 급여대장의 마지막 등재월이 `last`인 사람의 명단 퇴사월 [PAY-D32]
+    pub(crate) fn listed_month(&self, last: u32) -> Option<u32> {
+        self.settled_month.filter(|m| *m == last).or(self.reported_month)
+    }
+
     /// 명단의 퇴사월과 급여대장 마지막 등재월이 다르면 (명단 퇴사월, 마지막 등재월). 둘은 같아야 한다.
     pub fn month_conflict(&self, employees: &[Employee]) -> Option<(u32, u32)> {
-        let reported = self.reported_month?;
         let last = *self.match_employee(employees)?.listed().last()?;
+        let reported = self.listed_month(last)?;
         (reported != last).then_some((reported, last))
     }
 
@@ -593,6 +601,7 @@ impl Ledger {
                 name,
                 month: None,
                 reported_month: None,
+                settled_month: None,
                 employee: None,
                 retirement: None,
                 payments: vec![],
@@ -607,7 +616,8 @@ impl Ledger {
     /// 위하고 '연말정산현황 > 중도퇴직자 연말정산현황'(정산년월 1~12월) 엑셀. 한 사람이 세 줄이다:
     /// 사원코드 / 사원명 / 정산년월. 사원코드가 빈 묶음은 정산월별 합계, 맨 아래 '총 계' 묶음은 전체 합계다.
     /// 정산년월이 퇴사월이다. 익월지급이면 정산년월은 귀속월의 다음 달이므로 한 달 앞으로 옮긴다.
-    /// 그래서 익월지급의 정산년월 1월은 전년도 12월 퇴사자이고 이 해 명단이 아니다.
+    /// 퇴사한 달에 바로 정산한 사람은 옮기기 전의 달이 맞으므로 `settled_month`에 남긴다. [PAY-D32]
+    /// 익월지급의 정산년월 1월은 전년도 12월 퇴사자이고 이 해 명단이 아니다.
     fn read_settlements(&mut self, s: &Sheet) -> Result<(), String> {
         let no_col = s.need(1, "No")?;
         let code_col = s.need(1, "사원코드")?;
@@ -621,6 +631,7 @@ impl Ledger {
             }
             let text = s.at(row + 2, month_col).trim();
             let (y, m) = parse_year_month(text, s.date1904).ok_or_else(|| s.err(row + 2, "정산년월을 확인하세요."))?;
+            let settled = (self.pays_next_month() && y == self.year).then_some(m);
             let (y, m) = if self.pays_next_month() { if m == 1 { (y - 1, 12) } else { (y, m - 1) } } else { (y, m) };
             if self.pays_next_month() && y == self.year - 1 && m == 12 {
                 continue;
@@ -634,6 +645,7 @@ impl Ledger {
                 name,
                 month: None,
                 reported_month: Some(m),
+                settled_month: settled,
                 employee: None,
                 retirement: None,
                 payments: vec![],

@@ -718,7 +718,7 @@ fn the_top_line_shows_the_open_company_or_why_it_cannot_be_received() {
         serde_json::json!({"access":true, "tabs":1, "mains":1, "company":"가상상사", "year":2026, "gisu":16});
     link.show_for_test(open.clone());
     let seen = texts(&mut t);
-    assert!(seen.iter().any(|s| s.contains("가상상사 · 2026년 (인사)")), "{seen:?}");
+    assert!(seen.iter().any(|s| s == "● 위하고에 열린 업체  가상상사"), "{seen:?}");
     assert!(seen.iter().any(|s| s == "반기 신고 · 당월지급"));
     assert!(!seen.iter().any(|s| s == "업체 코드"), "평소에는 입력 칸을 펴지 않는다");
     open["year"] = serde_json::Value::Null;
@@ -728,6 +728,88 @@ fn the_top_line_shows_the_open_company_or_why_it_cannot_be_received() {
     assert!(seen.iter().any(|s| s.contains("지금 열린 화면은 회계입니다")), "{seen:?}");
     assert!(seen.iter().any(|s| s == "다시 확인"));
     assert!(seen.iter().any(|s| s == "업체 코드"));
+}
+
+// [PAY-D31]
+#[test]
+fn the_chosen_year_is_received_whatever_year_wehago_shows() {
+    let mut t = tab();
+    t.book = None;
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+    TODAY.with(|d| d.set(Some(today)));
+    let (link, mut sent) = Link::connected();
+    let link = Arc::new(link);
+    t.wehago = Some(Wehago { link: link.clone(), extension: Ok(PathBuf::new()), register_error: None });
+    let mut open = serde_json::json!({"access":true, "tabs":1, "mains":1, "company":"가상새로", "year":2025});
+    let has = |seen: &[String], s: &str| seen.iter().any(|x| x == s);
+
+    let seen = texts(&mut t);
+    assert!(has(&seen, "위하고에서 받기") && t.receive_year().is_none(), "화면을 모르면 연도를 지어내지 않는다");
+    link.show_for_test(open.clone());
+    let seen = texts(&mut t);
+    for s in ["2023년", "2024년", "2025년", "2026년", "다른 연도…", "위하고에서 2025년 받기"] {
+        assert!(has(&seen, s), "{s} {seen:?}");
+    }
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut t, vec![]);
+    let at = frame(&ctx, &mut t, vec![]).iter().find(|(s, _)| s == "2024년").unwrap().1.center();
+    press(&ctx, &mut t, at);
+    assert_eq!(t.receive_year(), Some(2024));
+    assert!(has(&texts(&mut t), "위하고에서 2024년 받기"));
+
+    let run = |t: &mut PayrollTab, shown: i32| {
+        t.start_fetch();
+        assert!(t.fetch.wait.is_some(), "{}", t.error);
+        t.wehago().link.push_for_test(Event::Site { company: "가상새로".into(), year: shown, tab_id: 7 });
+        t.poll_fetch();
+        shown_ask(t)
+    };
+    let (title, rows, buttons) = run(&mut t, 2025);
+    assert_eq!(title, "가상새로 · 2024년 새 장부");
+    assert_eq!(rows, ["신고 방식: 반기 신고 · 당월지급", "받을 자료: 전체"]);
+    assert_eq!(buttons, ["받기", "취소"]);
+    assert_eq!(t.db.as_ref().unwrap().offices().unwrap().len(), 1, "받기를 누르기 전에는 장부를 만들지 않는다");
+    t.answer(ask::Answer::Cancel);
+    assert!(t.book.is_none() && t.show_setup && t.error.contains("장부를 만들지 않았습니다"), "{}", t.error);
+
+    run(&mut t, 2025);
+    t.answer(ask::Answer::Go);
+    assert_eq!(t.selected().unwrap().ledger().year, 2024);
+    let last = |sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>| {
+        let mut found = serde_json::Value::Null;
+        while let Ok(line) = sent.try_recv() {
+            let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if v["type"] == "runScoped" {
+                found = v;
+            }
+        }
+        found
+    };
+    let asked = last(&mut sent);
+    assert_eq!((&asked["year"], &asked["target"]), (&2025.into(), &2024.into()));
+    t.stop_fetch();
+
+    // 장부를 연 뒤에는 위하고 화면이 몇 년이든 그 장부의 연도다.
+    open["year"] = 2026.into();
+    link.show_for_test(open.clone());
+    let seen = texts(&mut t);
+    assert!(has(&seen, "위하고에서 2024년 받기") && has(&seen, "전체 · 2024년 귀속 1~12월"), "{seen:?}");
+    assert!(!has(&seen, "받을 연도"));
+
+    // 고른 연도는 위하고에 열린 업체나 연도가 바뀌면 지운다.
+    t.book = None;
+    assert_eq!(t.receive_year(), Some(2026));
+    t.pick_year = Some(2019);
+    assert!(has(&texts(&mut t), "2019년"));
+    open["company"] = "가상다른".into();
+    link.show_for_test(open);
+    texts(&mut t);
+    assert_eq!(t.receive_year(), Some(2026));
+    TODAY.with(|d| d.set(None));
+}
+fn shown_ask(t: &PayrollTab) -> (String, Vec<String>, Vec<String>) {
+    let (title, rows, _, buttons) = shown(t);
+    (title, rows, buttons)
 }
 
 #[test]

@@ -158,7 +158,7 @@ pub struct Report {
     /// 넘어온 환급 가운데 발생 전표도, 금액이 같은 기초잔액도 없어 쓴 금액으로 거꾸로 셈한 금액(국세+지방세).
     /// 신고서와는 맞추지 않는다: 원천징수이행상황신고서에는 지방세가 없다(사용자 2026-12-24).
     pub missing: i64,
-    /// 급여대장에 없어도 연말정산현황으로 맞음이 확인된 금액과, 전년도 장부가 있어야 확인되는 금액 [PAY-D30]
+    /// 급여대장에 없어도 연말정산현황으로 맞음이 확인된 금액, 전년도 장부가 있어야 확인되는 금액 [PAY-D30], 비교하지 않은 인정상여 [PAY-D32]
     pub notes: Vec<String>,
 }
 
@@ -616,15 +616,54 @@ fn best(l: &Ledger, books: &Books, skip: &[usize]) -> Placed {
     if later { before } else { now }
 }
 
+/// 적요에 인정상여라고 적은 예수 전표들. 급여대장에 없는 소득이라 급여 세금과 비교하지 않고 알리기만 한다.
+/// 급여대장에 넣은 업체도 있으므로 빼서 맞던 칸이 틀어지면 쓰지 않는다. [PAY-D32]
+fn bonuses(l: &Ledger, books: &Books, notes: &mut Vec<String>) -> Vec<usize> {
+    let mut days: BTreeMap<NaiveDate, Vec<usize>> = BTreeMap::new();
+    for (i, x) in books.lines.iter().enumerate() {
+        let taken = x.account == WITHHELD && x.credit != 0 && x.date.year() == l.year;
+        if taken && is_tax(&x.memo) && flat(&x.memo).contains("인정상여") {
+            days.entry(x.date).or_default().push(i);
+        }
+    }
+    let mut skip = Vec::new();
+    for (date, lines) in days {
+        let next = [&skip[..], &lines].concat();
+        if best(l, books, &next).wrong() > best(l, books, &skip).wrong() {
+            continue;
+        }
+        let mut sums = [0; 2];
+        for i in &lines {
+            sums[is_local(&books.lines[*i].memo)] += books.lines[*i].credit;
+        }
+        notes.push(format!(
+            "{}/{} 인정상여 예수(소득세 {}원, 지방세 {}원)는 급여대장에 없는 세금이라 비교하지 않았습니다.",
+            date.month(),
+            date.day(),
+            num(sums[0]),
+            num(sums[1])
+        ));
+        skip = next;
+    }
+    skip
+}
+
 /// 연말정산을 다시 한 사람에게 추가로 받은 세금(소득세+지방세)과 금액이 똑같은 예수 전표들과 알림. 급여대장에는 없는 돈이다.
 /// 한 줄이거나 같은 날 줄의 합이다. 빼서 맞던 칸이 틀어지면 쓰지 않는다. [PAY-D30]
-fn settled_again(l: &Ledger, prior: Option<&Ledger>, books: &Books, notes: &mut Vec<String>) -> Vec<usize> {
-    let mut skip = Vec::new();
+/// `skip`은 이미 뺀 줄이고, 더 뺀 줄을 붙여 돌려준다.
+fn settled_again(
+    l: &Ledger,
+    prior: Option<&Ledger>,
+    books: &Books,
+    mut skip: Vec<usize>,
+    notes: &mut Vec<String>,
+) -> Vec<usize> {
     let mut days: BTreeMap<NaiveDate, Vec<usize>> = BTreeMap::new();
     let mut memos: BTreeMap<(NaiveDate, String), Vec<usize>> = BTreeMap::new();
     let mut bundles = Vec::new();
     for (i, x) in books.lines.iter().enumerate() {
-        if x.account == WITHHELD && x.credit > 0 && x.date.year() == l.year && is_tax(&x.memo) {
+        let taken = x.account == WITHHELD && x.credit > 0 && x.date.year() == l.year;
+        if taken && is_tax(&x.memo) && !skip.contains(&i) {
             bundles.push(vec![i]);
             memos.entry((x.date, flat(&x.memo))).or_default().push(i);
             days.entry(x.date).or_default().push(i);
@@ -692,7 +731,8 @@ pub fn check_with(l: &Ledger, prior: Option<&Ledger>, books: &Books) -> Report {
         _ => "미수금",
     };
     let prior = prior.filter(|p| p.year == l.year - 1);
-    let skip = settled_again(l, prior, books, &mut out.notes);
+    let skip = bonuses(l, books, &mut out.notes);
+    let skip = settled_again(l, prior, books, skip, &mut out.notes);
     let Placed { mut slots, free, value, month } = best(l, books, &skip);
     // 가지급금·미수금 줄이 놓인 세목. 적요가 아니라 맞은 칸을 따른다.
     let mut arose: BTreeMap<usize, [i64; 2]> = BTreeMap::new();

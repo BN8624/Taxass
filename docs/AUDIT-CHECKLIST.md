@@ -55,6 +55,8 @@
 | 급여-C1-03 | 같은 상호 두 업체 | 사용자 확인(업체코드 선택) | 같음 | 창 | `duplicate_company_name_requires_choosing_the_code` |
 | 급여-C1-04 | 확장 확인 뒤 탭·업체·기수 변경 | 막힘 | 같음 | 로그 | ext `확인만으로는 창 이동이나 다운로드가 없고` |
 | 급여-C1-05 | 이름에 업체가 없는 일용직·사업·기타 파일을 손으로 넣음 | 사용자 확인(원천 연결 확인 창 경고) | 같음 | 창 | 시험 없음 |
+| 급여-C1-06 | 위하고에 열린 연도와 받을 연도가 다름 | 고른 연도(장부가 열려 있으면 그 연도)로 받음. 서버가 막히면 화면을 움직이지 않고 연도를 바꿔 달라고 알림 | 같음 | 창·로그 | `the_chosen_year_is_received_whatever_year_wehago_shows`, ext `위하고 화면이 2026년이어도`, ext `받을 연도를 따로 정하면` |
+| 급여-C1-07 | 위하고가 과거데이터로 옮긴 연도 | 빈 답이면 과거데이터로 다시 묻고, 그래도 비어야 자료 없음 | 같음 | 파일 | ext `위하고 화면이 2026년이어도`, ext `익월지급이면 전년도 12월 급여대장도` |
 | 급여-C2-01 | 화면 방식, 이번 조회 응답 없이 남은 빈 표 | 재조회 안내(그 종류 미반영) | 같음 | 로그 | ext `화면의 빈 퇴직소득 표`, ext `조회 표를 못 찾은 경우와 빈 표를 구분` |
 | 급여-C2-02 | 늦은 예전 완료, 다른 달 파일, 받는 중 새로고침 | 반영 안 함 | 같음 | 로그 | ext `이전 요청의 늦은 완료`, ext `다른 달의 급여대장을`, ext `받는 도중 새로고침` |
 | 급여-C2-03 | 서버 길 막힘, 탭의 업체 정보 불일치 | 화면 방식으로 받음 | 같음 | 로그 | ext `서버 길이 막히거나` |
@@ -77,6 +79,8 @@
 | 급여-C5-07 | 같은 귀속월 정기신고가 지급월별로 둘 | 더해서 한 번 대조. 반기로 보지 않음 | 같음 | 창 | `split_returns_of_one_month_are_added_before_comparing`, ext `같은 귀속월을 두 달에 걸쳐` |
 | 급여-C5-08 | 인정상여 등으로 연말정산을 다시 한 사람 | 기납부세액으로 확인될 때만 첫 정산분을 더해 비교. 아니면 다름으로 두고 알림 | 같음 | 창 | `a_person_settled_again_adds_the_first_settlement_only_when_the_prepaid_tax_proves_it` |
 | 급여-C5-09 | 다시 정산한 추가 세금이나 올해 급여대장에 없는 사람의 환급이 원장에 있음 | 금액이 1원까지 같으면 맞음으로 보고 안내. 아니면 다름 | 같음 | 창 | `tax_collected_after_settling_again_is_not_april_pay_only_when_proven_to_the_won`, `a_year_end_refund_of_someone_missing_from_this_years_payroll_explains_the_gap` |
+| 급여-C5-10 | 원장에 인정상여라고 적은 예수 전표가 있음 | 급여대장에 없으면 비교하지 않고 금액을 안내. 급여대장에 들어 있으면 함께 비교 | 같음 | 창 | `tax_entered_as_recognized_bonus_is_told_apart_from_pay` |
+| 급여-C5-11 | 익월지급 업체에서 퇴사한 달에 바로 정산한 사람 | 급여대장이 정산한 달까지 있으면 그 달을 퇴사월로 봄. 아니면 한 달 앞, 둘 다 아니면 미확정 | 같음 | 창 | `a_leaver_settled_in_the_month_of_leaving_is_not_moved_when_payroll_lists_that_month` |
 | 급여-C5-03 | 전년 장부 없음·삭제 | 재조회 안내(전년 원천 다시 넣기), 마감된 이월은 유지 | 같음 | 창 | `audit_missing_previous_book_requires_verification_before_using_carry`, `removing_source_book_does_not_change_closed_carry` |
 | 급여-C6-01 | 서버 응답의 합계 키 없음·null, 사원 교체·중복 | 재조회 안내(그 달 미반영). 0원·순서 변경은 통과 | 같음 | 로그 | ext `서버 급여: 필수 합계 누락` |
 | 급여-C6-02 | 연말정산 세목 상세와 합계 다름 | 막힘 | 같음 | 창 | `audit_mismatched_annual_settlement_total_rejects_source` |

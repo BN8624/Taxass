@@ -574,6 +574,35 @@ fn tax_collected_after_settling_again_is_not_april_pay_only_when_proven_to_the_w
     }
 }
 
+// [PAY-D32]
+#[test]
+fn tax_entered_as_recognized_bonus_is_told_apart_from_pay() {
+    let bonus = |tax: i64, local: i64| {
+        let mut lines = good();
+        lines.push(held("2026-02-10", "인정상여소득세예수", tax));
+        lines.push(held("2026-02-10", "인정상여지방소득세예수", local));
+        lines.push(paid("2026-02-10", "인정상여소득세납부", tax));
+        lines
+    };
+    let r = check(&ledger(), &books(bonus(90_000, 9_000)));
+    assert!(r.diffs.is_empty() && r.unsure.is_empty(), "{r:?}");
+    assert!(r.notes.len() == 1 && r.notes[0].contains("2/10 인정상여 예수(소득세 90,000원, 지방세 9,000원)"), "{r:?}");
+
+    // 다른 줄이 틀리면 그 차이만 남는다
+    let mut lines = bonus(90_000, 9_000);
+    lines[3].credit = 9_990;
+    let r = check(&ledger(), &books(lines));
+    let got: Vec<_> = r.diffs.iter().map(|d| (d.income, d.month, d.tax, d.payroll, d.ledger)).collect();
+    assert_eq!(got, [(Income::Salary, 2, 0, 10_000, 9_990)]);
+
+    // 급여대장에 인정상여까지 넣은 업체는 함께 비교한다
+    let mut l = ledger();
+    l.v[2][5] = Some(100_000);
+    l.v[2][6] = Some(10_000);
+    let r = check(&l, &books(bonus(90_000, 9_000)));
+    assert!(r.diffs.is_empty() && r.notes.is_empty(), "{r:?}");
+}
+
 #[test]
 fn a_year_end_refund_of_someone_missing_from_this_years_payroll_explains_the_gap() {
     let mut p = ledger();

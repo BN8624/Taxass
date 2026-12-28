@@ -166,7 +166,7 @@ impl Data {
         let months: Vec<Sheet> = self.salary.range(1..).map(|(&m, v)| sheet(m, v)).collect();
         // 중도퇴사 명단은 한 해 전체이고, 다음 달 자료 미입력은 퇴사가 아니다.
         let listed: std::collections::HashMap<_, _> =
-            l.exits.iter().filter_map(|e| Some((e.employee.as_deref()?, e.reported_month))).collect();
+            l.exits.iter().filter_map(|e| Some((e.employee.as_deref()?, e))).collect();
         let given = l.exits_given;
         fresh.read_months(
             &months.iter().collect::<Vec<_>>(),
@@ -174,8 +174,8 @@ impl Data {
             |code, m, refund| {
                 use crate::ledger::ExitCall::{Inferred, Listed, Stay};
                 let absent_next = m < 12 && self.status[0][m + 1] != Status::Missing;
-                match listed.get(code) {
-                    Some(Some(reported)) if *reported as usize == m => Listed,
+                match listed.get(code).map(|e| e.listed_month(m as u32)) {
+                    Some(Some(reported)) if reported as usize == m => Listed,
                     Some(Some(_)) => Stay,
                     Some(None) if m == 12 || absent_next => Listed,
                     Some(None) => Stay,
@@ -380,7 +380,7 @@ impl Data {
     fn exit_month(&self, e: &crate::Exit) -> Option<u32> {
         let person = e.match_employee(&self.ledger.employees)?;
         let last = *person.listed().last()?;
-        if let Some(m) = e.reported_month {
+        if let Some(m) = e.listed_month(last) {
             return (last == m).then_some(m);
         }
         (last == 12 || self.status[0][last as usize + 1] != Status::Missing).then_some(last)
@@ -459,7 +459,9 @@ impl Data {
                     e.retirement = old.retirement;
                     e.payments = old.payments.clone();
                 }
-                e.reported_month = e.reported_month.or(old.reported_month);
+                if e.reported_month.is_none() {
+                    (e.reported_month, e.settled_month) = (old.reported_month, old.settled_month);
+                }
             }
             if touched[4] || e.month.is_none() || e.reported_month.is_some() {
                 e.month = self.exit_month(&e);

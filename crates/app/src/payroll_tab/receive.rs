@@ -358,13 +358,22 @@ impl PayrollTab {
         self.begin_fetch(r.kinds, Some(r.months));
     }
 
+    /// 단추에 보이는 받을 연도. 장부가 열려 있으면 그 연도, 아니면 고른 연도이고 고르지 않았으면 위하고에 열린 연도다.
+    /// 위하고 화면을 아직 모르면 None이고, 그때는 확인한 화면의 연도를 쓴다. [PAY-D31]
+    pub(super) fn receive_year(&self) -> Option<i32> {
+        match &self.book {
+            Some(b) => Some(b.ledger().year),
+            None => self.pick_year.or(self.open_site.as_ref().map(|(_, year)| *year)),
+        }
+    }
+
     fn begin_fetch(&mut self, kinds: Vec<&'static str>, only: Option<Vec<u32>>) {
-        self.fetch = Fetch { kinds, only, ..Fetch::default() };
+        self.fetch = Fetch { kinds, only, year: self.receive_year(), ..Fetch::default() };
         self.error.clear();
         match self.wehago().link.probe() {
             Ok(()) => {
                 self.fetch.wait = Some(Wait::page());
-                self.fetch.status = "위하고의 업체·연도 확인 중".into();
+                self.fetch.status = "위하고의 업체 확인 중".into();
             }
             Err(e) => self.fail(e),
         }
@@ -435,17 +444,18 @@ impl PayrollTab {
         Ok(saved.filter(|s| Basis::from(s) != self.basis()))
     }
 
-    fn site(&mut self, company: String, year: i32, tab_id: i64) -> Result<(), String> {
+    fn site(&mut self, company: String, shown: i32, tab_id: i64) -> Result<(), String> {
+        let year = self.fetch.year.unwrap_or(shown);
         if self.fetch.target.is_none() && self.book.is_none() {
             let (office, _) = self.find_office(&company, year)?;
             if let Some(saved) = self.other_basis(&office, year)? {
                 self.fetch.wait = None;
-                let site = ask::Site { company, year, tab_id };
+                let site = ask::Site { company, year, shown, tab_id };
                 self.ask = Some(ask::Ask::differs(office, site, saved, self.basis()));
                 return Ok(());
             }
         }
-        self.site_opened(ask::Site { company, year, tab_id }, false)
+        self.site_opened(ask::Site { company, year, shown, tab_id }, false)
     }
 
     /// 저장된 장부는 다 받은 뒤 `finish`에서 바꾼다. 그 전에는 `book`에만 새 장부를 둔다.
@@ -475,19 +485,24 @@ impl PayrollTab {
         let (company, year) = (site.company.clone(), site.year);
         let (office, fresh) = self.prepare_site(company.clone(), year)?;
         if fresh {
-            let detail = format!("위하고에서 받을 자료\n{}", kind_names(&self.fetch.kinds));
-            if !self.create_book(office.clone(), year, &detail)? {
-                self.show_setup = true;
-                return Err("장부를 만들지 않았습니다. 신고 주기를 고른 뒤 다시 받으세요.".into());
-            }
+            self.fetch.wait = None;
+            self.ask = Some(ask::Ask::create(office, site, self.basis(), &self.fetch.kinds));
+            return Ok(());
         }
         let plan = self.plan(site)?;
-        if fresh || sure {
+        if sure {
             return self.run_plan(plan);
         }
         self.fetch.wait = None;
         self.ask = Some(ask::Ask::receive(self.selected()?, self.period, plan));
         Ok(())
+    }
+
+    pub(super) fn site_new(&mut self, office: Office, site: ask::Site) -> Result<(), String> {
+        self.open_book(office, site.year)?;
+        self.show_setup = false;
+        let plan = self.plan(site)?;
+        self.run_plan(plan)
     }
 
     fn plan(&self, site: ask::Site) -> Result<ask::Plan, String> {
@@ -526,7 +541,7 @@ impl PayrollTab {
         self.fetch.months = months.clone();
         self.fetch.prior_daily = prior.daily;
         self.fetch.settlement = prior.settlement;
-        self.wehago().link.run_scoped(prior, kinds, site.company, site.year, site.tab_id, months)?;
+        self.wehago().link.run_scoped(prior, kinds, site.company, site.shown, site.year, site.tab_id, months)?;
         self.fetch.target = Some((version, self.period));
         self.fetch.wait = Some(Wait::page());
         self.fetch.status = "위하고 응답 대기 중".into();

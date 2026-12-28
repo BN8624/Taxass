@@ -376,6 +376,7 @@ fn interest_follows_the_retirement_table() {
         name: "퇴직갑".into(),
         month: Some(3),
         reported_month: None,
+        settled_month: None,
         retirement: Some([4_200_000, 63_000, 6_300]),
         payments: vec![],
     }];

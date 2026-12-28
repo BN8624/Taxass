@@ -125,7 +125,7 @@ function handed(file) {
 }
 // 급여대장은 요청한 귀속월의 파일만 받는다. 귀속월 0은 전년도 12월이다. [EXT-D03]
 const wrongMonth = (suffix) => suffix && (!job.kinds.includes("monthly") ||
-  !job.months.some((m) => suffix === (m ? String(job.year) + String(m).padStart(2, "0") : job.year - 1 + "12") + ".xlsx"));
+  !job.months.some((m) => suffix === (m ? String(job.target) + String(m).padStart(2, "0") : job.target - 1 + "12") + ".xlsx"));
 
 function failJob(message) {
   const { id, tabId, nonce, request, saved = [] } = job;
@@ -304,7 +304,7 @@ async function prepare(msg, previous) {
   // 확인 단계에서는 탭 활성화도 하지 않는다. 실제 요청 시에도 창은 앞으로 가져오지 않는다.
   await chrome.tabs.update(tab.id, { active: true });
   if (pending !== msg) return;
-  const current = { ...previous, id: msg.id, returns, months: vat || returns ? [] : msg.months, kinds: returns ? ["returns"] : vat ? [ledger ? "ledger" : tax ? "tax" : "vat"] : msg.kinds, files: [], request: null, direct: msg.direct === true };
+  const current = { ...previous, id: msg.id, returns, target: msg.target ?? msg.year, months: vat || returns ? [] : msg.months, kinds: returns ? ["returns"] : vat ? [ledger ? "ledger" : tax ? "tax" : "vat"] : msg.kinds, files: [], request: null, direct: msg.direct === true };
   job = current;
   const reply = await chrome.tabs.sendMessage(tab.id, { ...msg, nonce: current.nonce });
   if (job !== current) return;

@@ -38,7 +38,10 @@ impl Basis {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Site {
     pub company: String,
+    /// 받을 연도(장부의 연도)
     pub year: i32,
+    /// 위하고 화면에 열린 연도. 탭이 그대로인지 확인할 때만 쓴다. [PAY-D31]
+    pub shown: i32,
     pub tab_id: i64,
 }
 
@@ -53,6 +56,7 @@ pub(super) struct Plan {
 enum Then {
     Receive(Plan),
     Differs(Office, Site),
+    Create(Office, Site),
     Open(Office, i32),
 }
 
@@ -125,6 +129,22 @@ impl Ask {
             tail: "위하고에 열린 회사가 이 업체가 맞습니까?".into(),
             buttons: vec![("받기".into(), Answer::Go), ("취소".into(), Answer::Cancel)],
             then: Then::Receive(plan),
+        }
+    }
+
+    pub fn create(office: Office, site: Site, basis: Basis, kinds: &[&str]) -> Self {
+        let all = kinds.len() == KEYS.len();
+        Self {
+            title: format!("{} · {}년 새 장부", office.name, site.year),
+            lead: String::new(),
+            rows: vec![
+                ("신고 방식", basis.label().into()),
+                ("받을 자료", if all { "전체".into() } else { receive::kind_names(kinds) }),
+            ],
+            tail: "신고 방식을 나중에 바꾸려면 자료를 모두 새로 받아야 합니다. 다르면 ‘취소’를 누르고 고친 뒤 다시 받으세요."
+                .into(),
+            buttons: vec![("받기".into(), Answer::Go), ("취소".into(), Answer::Cancel)],
+            then: Then::Create(office, site),
         }
     }
 
@@ -218,7 +238,12 @@ impl PayrollTab {
                 self.show_setup &= r.is_err();
                 return self.notify(r);
             }
+            (Then::Create(..), Answer::Cancel) => {
+                self.show_setup = true;
+                Err("장부를 만들지 않았습니다. 신고 주기를 고른 뒤 다시 받으세요.".into())
+            }
             (_, Answer::Cancel) => Err("자료를 받지 않았습니다.".into()),
+            (Then::Create(office, site), _) => self.site_new(office, site),
             (Then::Receive(plan), _) => self.run_plan(plan),
             (Then::Differs(office, site), Answer::Overwrite) => self.site_over(office, site),
             (Then::Differs(_, site), _) => self.site_opened(site, true),

@@ -803,17 +803,21 @@ impl Link {
     /// prior.settlement면 중도퇴사자를 받을 때 전년도 연말정산현황도 받는다. 결과는 results의 settlement다. [PAY-D21]
     /// months는 급여대장을 받을 귀속월만 담는다. 빈 목록은 전체가 아니라 급여 받기 생략이다.
     /// 0은 전년도 12월이며 익월지급(prior.pay)일 때만 넣는다.
+    /// year는 확인한 위하고 화면의 연도, target은 받을 연도다. 둘이 달라도 된다. [PAY-D31]
     /// 옛 확장은 run을 12개월 전체 받기로 해석하므로 다른 이름을 써서 구버전에서 안전하게 거절되도록 한다.
+    #[allow(clippy::too_many_arguments)]
     pub fn run_scoped(
         &self,
         prior: Prior,
         kinds: Vec<&'static str>,
         company: String,
         year: i32,
+        target: i32,
         tab_id: i64,
         months: Vec<u32>,
     ) -> Result<(), String> {
-        if company.trim().is_empty() || !(1000..=9999).contains(&year) || tab_id < 0 {
+        let valid = |y| (1000..=9999).contains(&y);
+        if company.trim().is_empty() || !valid(year) || !valid(target) || tab_id < 0 {
             return Err("위하고 업체·연도와 탭을 다시 확인해 주세요.".into());
         }
         if kinds.is_empty()
@@ -831,7 +835,7 @@ impl Link {
         }
         self.request(
             Request::Run,
-            json!({"type":"runScoped", "company":company, "year":year, "tabId":tab_id,
+            json!({"type":"runScoped", "company":company, "year":year, "target":target, "tabId":tab_id,
                 "prior":prior.pay, "priorDaily":prior.daily, "settlement":prior.settlement, "nextMonth":prior.next_month, "kinds":kinds, "months":months}),
         )
     }
@@ -1357,7 +1361,7 @@ mod tests {
         let site = json!({"id":id, "type":"site", "company":"가상상사", "year":2026, "tabId":7});
         ends[1].1.write_all(format!("{site}\n").as_bytes()).await.unwrap();
         assert_eq!(events().await, vec![Event::Site { company: "가상상사".into(), year: 2026, tab_id: 7 }]);
-        link.run_scoped(Prior::default(), vec!["exits"], "가상상사".into(), 2026, 7, vec![]).unwrap();
+        link.run_scoped(Prior::default(), vec!["exits"], "가상상사".into(), 2026, 2026, 7, vec![]).unwrap();
         assert_eq!(read(&mut ends[1]).await["type"], "runScoped", "확인에 답한 브라우저에서 받는다");
         link.stop();
         assert_eq!(read(&mut ends[1]).await["type"], "cancel");
@@ -1470,7 +1474,7 @@ mod tests {
         let (r, mut w) = tokio::io::split(ext);
         let mut lines = BufReader::new(r).lines();
         let file = |id: u64, token: &str| json!({"type":"file", "id":id, "token":token, "path":"Taxass 급여자료/가상 2024/가상-202403.xlsx", "data":"UEs="});
-        link.run_scoped(Prior::default(), vec!["monthly"], "가상상사".into(), 2024, 7, vec![3]).unwrap();
+        link.run_scoped(Prior::default(), vec!["monthly"], "가상상사".into(), 2024, 2024, 7, vec![3]).unwrap();
         let run: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(run["direct"], true);
         let mut bad = file(1, "b");
@@ -1511,7 +1515,7 @@ mod tests {
         while link.browser().is_none() {
             tokio::task::yield_now().await;
         }
-        link.run_scoped(Prior::default(), vec!["monthly"], "가상상사".into(), 2024, 7, vec![3]).unwrap();
+        link.run_scoped(Prior::default(), vec!["monthly"], "가상상사".into(), 2024, 2024, 7, vec![3]).unwrap();
         let mut line = String::new();
         BufReader::new(&mut ext).read_line(&mut line).await.unwrap();
         ext.write_all(b"{\"id\":1,\"type\":\"started\"}\n").await.unwrap();
@@ -1556,13 +1560,16 @@ mod tests {
             tokio::task::yield_now().await;
         }
         for months in [vec![], vec![7, 7], vec![0], vec![13]] {
-            assert!(link.run_scoped(Prior::default(), vec!["monthly"], "가상상사".into(), 2024, 7, months).is_err());
+            assert!(
+                link.run_scoped(Prior::default(), vec!["monthly"], "가상상사".into(), 2024, 2024, 7, months).is_err()
+            );
         }
         link.run_scoped(
             Prior { pay: true, daily: true, settlement: true, next_month: false },
             vec!["monthly", "exits"],
             "가상상사".into(),
             2024,
+            2023,
             7,
             vec![0, 6, 7, 9],
         )
@@ -1571,6 +1578,7 @@ mod tests {
         assert_eq!(sent["type"], "runScoped");
         assert_eq!(sent["company"], "가상상사");
         assert_eq!(sent["year"], 2024);
+        assert_eq!(sent["target"], 2023);
         assert_eq!(sent["tabId"], 7);
         assert_eq!(sent["months"], json!([0, 6, 7, 9]));
         assert_eq!(sent["prior"], true);

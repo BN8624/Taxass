@@ -61,6 +61,8 @@ struct Fetch {
     target: Option<(Version, Period)>,
     months: Vec<u32>,
     only: Option<Vec<u32>>,
+    /// 누른 단추에 적힌 받을 연도. 없으면 확인한 위하고 화면의 연도 [PAY-D31]
+    year: Option<i32>,
     prior_daily: bool,
     settlement: bool,
     /// 받는 동안 표에 보일 진행. 열쇠는 (TYPES 순서, 달), 연간 자료의 달은 0
@@ -170,6 +172,12 @@ pub struct PayrollTab {
     /// `다시 받기` 카드에서 고른 마감 기간. 없으면 가장 나중 것이다.
     fix: Option<Period>,
     ask: Option<ask::Ask>,
+    /// `받을 연도`에서 고른 연도. 위하고에 열린 업체나 연도가 바뀌면 지운다. [PAY-D31]
+    pick_year: Option<i32>,
+    /// `다른 연도…`로 연도를 적는 중
+    typing_year: bool,
+    /// 마지막으로 본 위하고 인사 메인화면의 업체와 연도
+    open_site: Option<(String, i32)>,
 }
 
 impl Default for PayrollTab {
@@ -211,6 +219,9 @@ impl Default for PayrollTab {
             return_check: Default::default(),
             fix: None,
             ask: None,
+            pick_year: None,
+            typing_year: false,
+            open_site: None,
         }
     }
 }
@@ -565,16 +576,22 @@ impl PayrollTab {
         }
         let link = self.wehago().link.clone();
         let received = self.received_text().map(String::from);
-        match link.screen(Want::Payroll) {
+        let screen = link.screen(Want::Payroll);
+        if let Screen::Open(o) = &screen
+            && let Some(year) = o.year
+            && self.open_site.as_ref().is_none_or(|(name, y)| *name != o.company || *y != year)
+        {
+            self.open_site = Some((o.company.clone(), year));
+            self.pick_year = None;
+            self.typing_year = false;
+        }
+        match screen {
             // 방금 받은 그 업체면 결과 줄 하나만 보인다.
             Screen::Open(o)
                 if received.is_some()
-                    && self.book.as_ref().is_some_and(|b| {
-                        receive::same_name(&b.office().name, &o.company) && o.year == Some(b.ledger().year)
-                    }) => {}
+                    && self.book.as_ref().is_some_and(|b| receive::same_name(&b.office().name, &o.company)) => {}
             Screen::Open(o) => {
-                let year = o.year.unwrap_or_default();
-                widgets::strip(ui, Some(true), &format!("● 위하고에 열린 업체  {} · {year}년 (인사)", o.company), None);
+                widgets::strip(ui, Some(true), &format!("● 위하고에 열린 업체  {}", o.company), None);
             }
             Screen::Blocked(why) => {
                 if widgets::strip(ui, Some(false), &why, Some("다시 확인")) {
@@ -909,9 +926,45 @@ impl PayrollTab {
         };
         match b.fetch_months(self.period) {
             Ok(m) if m.is_empty() => format!("{} · 급여대장 제외", self.period.label()),
-            Ok(m) => format!("{} · 급여 귀속 {}월", self.period.label(), month_list(&m)),
+            Ok(m) => {
+                let months: Vec<_> = m.iter().filter(|m| **m > 0).map(|m| Period::Month(*m as u8)).collect();
+                let mut parts = vec![self.period.label().to_string()];
+                if m.contains(&0) {
+                    parts.push("전년도 12월".into());
+                }
+                if !months.is_empty() {
+                    parts.push(format!("{}년 귀속 {}", b.ledger().year, spans(&months)));
+                }
+                parts.join(" · ")
+            }
             Err(_) => self.period.label().to_string(),
         }
+    }
+
+    /// 장부가 없을 때 받을 연도를 고르는 줄 [PAY-D31]
+    fn year_ui(&mut self, ui: &mut egui::Ui) {
+        let now = chrono::Datelike::year(&today());
+        let year = self.receive_year();
+        let mut years: Vec<i32> = (now - 3..=now).chain(year.filter(|_| !self.typing_year)).collect();
+        years.sort_unstable();
+        years.dedup();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("받을 연도").color(style::MUTED));
+            for y in years {
+                let on = !self.typing_year && year == Some(y);
+                if ui.add(egui::Button::selectable(on, format!("{y}년"))).clicked() {
+                    self.pick_year = Some(y);
+                    self.typing_year = false;
+                }
+            }
+            if self.typing_year {
+                let mut y = year.unwrap_or(now);
+                ui.add(egui::DragValue::new(&mut y).range(2000..=now + 1).suffix("년"));
+                self.pick_year = Some(y);
+            } else if ui.button("다른 연도…").clicked() {
+                self.typing_year = true;
+            }
+        });
     }
 
     fn source_controls(&mut self, ui: &mut egui::Ui) {
@@ -923,6 +976,9 @@ impl PayrollTab {
                 self.show_setup = !self.show_setup;
             }
         });
+        if self.book.is_none() {
+            self.year_ui(ui);
+        }
         if let Some(b) = self.book.as_ref().filter(|_| self.show_setup) {
             ui.horizontal_wrapped(|ui| {
                 ui.label("가져올 기간");
@@ -1033,8 +1089,11 @@ impl PayrollTab {
         ui.horizontal(|ui| {
             let tax_only = self.tax_on && self.book.is_some();
             let on = (self.chosen.contains(&true) || tax_only) && self.queued.sheets.is_empty();
-            let name = "위하고에서 받기";
-            let receive = if self.ready() { egui::Button::new(name) } else { widgets::main_button(name) };
+            let name = match self.receive_year() {
+                Some(y) => format!("위하고에서 {y}년 받기"),
+                None => "위하고에서 받기".into(),
+            };
+            let receive = if self.ready() { egui::Button::new(name) } else { widgets::main_button(&name) };
             if ui.add_enabled(on, receive).clicked() {
                 self.start_fetch();
             }
@@ -1196,7 +1255,7 @@ impl PayrollTab {
         egui::Frame::new().fill(style::ACCENT_SOFT).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let using = [
-                "크롬에서 위하고 T에 로그인해 받을 업체·연도를 열고 메인화면에 둔 채 '위하고에서 받기'를 누릅니다.",
+                "크롬에서 위하고 T에 로그인해 받을 업체를 열고 메인화면에 둔 채 '위하고에서 받기'를 누릅니다.",
                 "원장까지 받으려면 같은 업체의 인사 메인화면과 회계 메인화면을 둘 다 열어 둡니다.",
                 "고른 자료(허용한 월의 급여대장(구분 2)과 중도퇴사자, 일용직, 사업·기타·퇴직·이자배당소득)를 차례로 받아 여기에 바로 넣습니다. 받은 엑셀은 다운로드 폴더에 남기지 않습니다. 2분쯤 걸립니다. 크롬 창은 다른 창 뒤에 있어도 되지만 최소화하지 않으며, 끝날 때까지 위하고 탭을 건드리지 않습니다.",
                 "빨간 줄(확인 필요)이 있으면 그 자료만 위하고에서 손으로 받아 넣습니다.",
