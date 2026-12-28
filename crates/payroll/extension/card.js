@@ -97,57 +97,80 @@
     }
     await wake(tab);
     if (msg.type === "session") {
-      const r = await inTab(tab.id, pageSession, [msg.base]);
+      const r = await inTab(tab.id, pageRequest, [msg.base, null, null]);
       return r.loggedIn ? { type: "session", tabId: tab.id, memberId: r.memberId, groups: r.groups } : { type: "not_logged_in" };
     }
     if (msg.type === "fetch") {
       const url = new URL(msg.url, msg.base).href;
       if (!url.startsWith(msg.base + "/")) throw new Error("사이트 밖 주소는 받지 않습니다");
-      const r = await inTab(tab.id, pageFetch, [url, msg.headers || {}]);
+      const r = await inTab(tab.id, pageRequest, [msg.base, url, msg.headers || {}]);
       return { type: "fetched", tabId: tab.id, status: r.status, contentType: r.contentType, body: r.body };
     }
     throw new Error("알 수 없는 요청: " + msg.type);
   }
 
-  // ── 아래 두 함수는 사이트 탭 안에서 실행된다 (바깥 변수를 쓸 수 없음) ──
-
-  // 로그인돼 있으면 회원 아이디와 가맹점그룹을 돌려준다.
-  async function pageSession(base) {
-    const headers = { AJAX: "true", Accept: "application/json, text/javascript, */*; q=0.01", "X-Requested-With": "XMLHttpRequest" };
-    let groups = null;
-    try {
-      const r = await fetch(base + "/page/api/commonCode/merGrpCode", { headers, cache: "no-store", credentials: "include" });
-      if (!r.ok) return { loggedIn: false };
-      const j = JSON.parse(await r.text());
-      if (Array.isArray(j)) groups = j;
-    } catch (e) {
-      groups = null;
+  async function pageRequest(base, url, headers) {
+    let stage;
+    function fail(reason) {
+      throw new Error(new Date().toLocaleString("ko-KR") + " · " + stage + " · " + reason + " · 수집 중단 (자동 재시도 없음)");
     }
-    if (!groups) return { loggedIn: false };
-    let memberId = null;
-    try {
-      const r = await fetch(base + "/page/purchase/term", { cache: "no-store", credentials: "include" });
-      if (!r.ok) return { loggedIn: false };
-      const m = (await r.text()).match(/회원ID'\]\s*=\s*"([^"]*)"/);
-      memberId = m ? m[1] : null;
-    } catch (e) {
-      memberId = null;
+    async function request(step, target, extra) {
+      stage = step;
+      const r = await fetch(target, {headers: extra, cache: "no-store", credentials: "include"})
+        .catch(() => fail("연결 실패 · 서버 응답을 확인할 수 없습니다"));
+      if (r.status !== 200) {
+        const reason = {401:"인증 필요", 403:"접근 거부", 429:"요청 횟수 제한"}[r.status]
+          || (r.status >= 500 ? "서버 오류" : "예상하지 못한 응답");
+        const wait = r.headers.get("retry-after");
+        const delay = /^\d{1,10}$/.test(wait) ? " · 서버 안내 " + wait + "초 후" :
+          wait && Number.isFinite(Date.parse(wait)) ? " · 서버 안내 " + new Date(wait).toLocaleString("ko-KR") + " 이후" : "";
+        fail("HTTP " + r.status + " · " + reason + delay);
+      }
+      return r;
     }
-    return { loggedIn: true, memberId, groups };
-  }
-
-  // 요청 하나를 보내고 응답 본문을 base64로 돌려준다.
-  async function pageFetch(url, headers) {
+    function inspect(text) {
+      if (/access denied|too many requests|(?:접속|접근|요청)(?:이|을|이 일시적으로)?\s*(?:차단|거부|제한)/i.test(text)) {
+        fail("HTTP 200 · 응답에 접근 제한 문구가 있습니다");
+      }
+      if (/type\s*=\s*["']?password\b/i.test(text)) fail("HTTP 200 · 로그인 화면이 반환되었습니다");
+      return text;
+    }
     try {
-      const r = await fetch(url, { headers, credentials: "include", cache: "no-store" });
+      if (!url) {
+        const ajax = { AJAX: "true", Accept: "application/json, text/javascript, */*; q=0.01", "X-Requested-With": "XMLHttpRequest" };
+        const r = await request("로그인 확인", base + "/page/api/commonCode/merGrpCode", ajax);
+        const body = await r.text();
+        let groups;
+        try { groups = JSON.parse(body); } catch {
+          inspect(body);
+          fail("HTTP 200 · 로그인 상태를 확인할 수 없는 응답입니다");
+        }
+        if (!Array.isArray(groups)) return {loggedIn: false};
+        const page = await request("회원 확인", base + "/page/purchase/term", {});
+        const text = await page.text();
+        const m = text.match(/회원ID'\]\s*=\s*"([^"]*)"/);
+        if (!m?.[1]) {
+          inspect(text);
+          fail("HTTP 200 · 회원 ID를 확인할 수 없습니다");
+        }
+        return {loggedIn: true, memberId: m[1], groups};
+      }
+      const detail = url.includes("/termDetailExcel");
+      const r = await request(detail ? "상세 엑셀" : "기간 조회", url, headers);
+      const contentType = r.headers.get("content-type") || "";
       const bytes = new Uint8Array(await r.arrayBuffer());
+      if (detail && /text\/html/i.test(contentType)) {
+        inspect(new TextDecoder().decode(bytes));
+        fail("HTTP 200 · 엑셀 대신 웹페이지가 반환되었습니다");
+      }
+      if (!detail && /html|text\/plain/i.test(contentType)) inspect(new TextDecoder().decode(bytes));
       let bin = "";
       for (let i = 0; i < bytes.length; i += 0x8000) {
         bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
       }
-      return { status: r.status, contentType: r.headers.get("content-type") || "", body: btoa(bin) };
+      return {status: r.status, contentType, body: btoa(bin)};
     } catch (e) {
-      return { error: "요청 실패: " + String((e && e.message) || e) };
+      return {error: e.message};
     }
   }
 })();

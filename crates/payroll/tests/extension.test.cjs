@@ -1893,6 +1893,38 @@ test("거래처원장: 같은 상호·기수라도 지정된 위하고 업체코
   assert.equal((await ledgerProbe(valid, { companyCode: "7000001" })).companyCode, "7000001");
 });
 
+test("카드매출은 시작 시 접속하지 않고 로그인·조회 거부 시 원인을 표시하고 멈춘다", async () => {
+  let answer, calls = 0, reply;
+  const port = {onMessage:event(), onDisconnect:event(), postMessage:m => answer?.(m)};
+  const chrome = {
+    runtime:{connectNative:()=>port,getManifest:()=>({}),onStartup:event(),onInstalled:event()},
+    tabs:{query:async()=>[{id:7}]},
+    alarms:{create(){},onAlarm:event()},
+    scripting:{async executeScript({func,args}) {
+      const fetch = async () => { calls++; return reply(); };
+      return [{result:await vm.runInNewContext('('+func.toString()+')(...args)', {args,fetch,TextDecoder,btoa})}];
+    }}
+  };
+  vm.runInNewContext(script("access.js")+script("card.js"),{chrome,navigator:{userAgent:"Chrome"},URL});
+  chrome.alarms.onAlarm.emit({name:"card-reconnect"});
+  assert.equal(calls,0);
+  for (const [type,status,text,reason] of [
+    ["session",429,"private",/로그인 확인.*429.*요청 횟수 제한.*60초/],
+    ["session",403,"private",/403.*접근 거부/],
+    ["session",503,"private",/503.*서버 오류/],
+    ["fetch",200,"Access Denied private",/기간 조회.*200.*제한 문구/],
+    ["fetch",200,'<input type="password">',/로그인 화면/],
+  ]) {
+    calls = 0;
+    reply = () => new Response(text,{status,headers:{"retry-after":"60","content-type":"text/html"}});
+    const res = await new Promise(resolve => {answer=resolve;port.onMessage.emit({id:1,type,base:"https://example.invalid",url:"/term"});});
+    assert.equal(res.type,"error");
+    assert.match(res.message,reason);
+    assert.doesNotMatch(res.message,/private/);
+    assert.equal(calls,1);
+  }
+});
+
 test("카드매출: 받기를 시작한 탭만 사용하고 닫혔으면 다른 탭을 쓰지 않는다", async () => {
   let tabs = [{ id: 3, lastAccessed: 4 }, { id: 8, lastAccessed: 2 }];
   const calls = [], network = [];
@@ -1911,7 +1943,7 @@ test("카드매출: 받기를 시작한 탭만 사용하고 닫혔으면 다른 
         if (url.endsWith("/term")) return new Response("회원ID']= \"A\"");
         return new Response("x");
       };
-      const result = await vm.runInNewContext(`(${func.toString()})(...args)`, {fetch, args, btoa});
+      const result = await vm.runInNewContext(`(${func.toString()})(...args)`, {fetch, args, btoa, TextDecoder});
       return [{result}];
     } },
   };
@@ -2013,7 +2045,7 @@ test("카드매출: 에고라이트도 같은 작업공간·탭의 조회 전후
     }};
     const task={spaceId:1,pages:async()=>[page],finish:async()=>{}};
     const script = source.replace("__JOB__",JSON.stringify({space:"card_sales", base, pin,requests:[{url:"/detail"}]}));
-    const fs={appendFileSync(_,line){
+    const fs={readFileSync:()=>change==="denied"?"Access Denied":"ok",appendFileSync(_,line){
       const m=JSON.parse(line); emitted.push(m); if(m.type==="fetched") completed=true;
     }};
     const run=vm.runInNewContext(`(async()=>{${script}})()`,{fs,URL,listTaskSpaces:async()=>[{id:1}],taskSpace:async()=>task});
@@ -2021,6 +2053,7 @@ test("카드매출: 에고라이트도 같은 작업공간·탭의 조회 전후
     return {finished:emitted.some(m=>m.type==="done"),downloads,error:writes[0]};
   }
   assert.deepEqual(await run("ok"),{finished:true,downloads:1,error:undefined});
+  assert.match((await run("denied")).error,/접근 제한/);
   for(const [change,count] of [["tab",0],["group",0],["missing",1]]) {
     const result=await run(change);
     assert.equal(result.finished,false);

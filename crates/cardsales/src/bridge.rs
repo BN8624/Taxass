@@ -206,8 +206,6 @@ impl Extension {
                 bail!("카드매출 받기 전 로그인 확인이 필요합니다");
             }
             let clients = bridge.clients.lock().unwrap().clone();
-            let mut has_tab = false;
-            let mut last_err = None;
             for client in clients {
                 match bridge.request(&client, json!({"type":"session","base":self.base}), Duration::from_secs(60)).await
                 {
@@ -218,16 +216,11 @@ impl Extension {
                         }
                         return Ok(output);
                     }
-                    Ok(v) if v["type"] == "not_logged_in" => has_tab = true,
-                    Ok(_) => (),
-                    Err(e) => last_err = Some(e),
+                    Ok(v) if v["type"] == "not_logged_in" => return Err(NOT_LOGGED_IN.into()),
+                    Ok(v) if v["type"] == "no_tab" => (),
+                    Ok(_) => bail!("브라우저에서 알 수 없는 답을 받았습니다"),
+                    Err(e) => return Err(e),
                 }
-            }
-            if has_tab {
-                return Err(NOT_LOGGED_IN.into());
-            }
-            if let Some(e) = last_err {
-                return Err(e);
             }
             if bridge.clients.lock().unwrap().is_empty() {
                 if let Some(e) = bridge.error() {
