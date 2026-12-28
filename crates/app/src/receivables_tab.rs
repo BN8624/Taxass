@@ -1,0 +1,330 @@
+use crate::{
+    style,
+    widgets::{section, won},
+};
+use chrono::{Datelike, FixedOffset, Months, NaiveDate, Utc};
+use eframe::egui::{self, Color32, RichText, Ui};
+use ledger::receivables::{self, Card, Daily, Status};
+use std::{collections::BTreeSet, path::PathBuf, thread::JoinHandle};
+
+fn last_closed(today: NaiveDate) -> NaiveDate {
+    today.with_day(1).unwrap() - Months::new(1)
+}
+
+fn latest() -> NaiveDate {
+    last_closed(Utc::now().with_timezone(&FixedOffset::east_opt(9 * 3600).unwrap()).date_naive())
+}
+
+type Report = Result<Vec<Card>, String>;
+
+#[derive(Default)]
+pub struct Tab {
+    month: Option<NaiveDate>,
+    account: Option<PathBuf>,
+    partners: Option<PathBuf>,
+    purchases: Vec<PathBuf>,
+    task: Option<JoinHandle<Report>>,
+    result: Option<Report>,
+    selected: Option<usize>,
+}
+
+fn dialog() -> rfd::FileDialog {
+    rfd::FileDialog::new().add_filter("엑셀", &["xls", "xlsx"])
+}
+
+impl Tab {
+    pub fn ui(&mut self, ui: &mut Ui) {
+        if self.task.as_ref().is_some_and(JoinHandle::is_finished) {
+            self.result = Some(
+                self.task.take().unwrap().join().unwrap_or_else(|_| Err("원장 처리 중 오류가 발생했습니다.".into())),
+            );
+        }
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            section(ui, "마감월과 원장", |ui| {
+                ui.add_enabled_ui(self.task.is_none(), |ui| self.inputs(ui));
+                if self.task.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("카드사별 매출과 입금을 대조하고 있습니다.");
+                    });
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                }
+            });
+            ui.add_space(12.);
+            match &self.result {
+                None => (),
+                Some(Err(error)) => {
+                    ui.colored_label(style::ERROR, error);
+                }
+                Some(Ok(cards)) => {
+                    section(ui, "거래일별 카드미수금  (원)", |ui| {
+                        let count = cards.iter().filter(|c| c.status != Status::Matched).count();
+                        ui.label(format!("전체 {}개사   ·   확인 필요 {count}개사", cards.len()));
+                        ui.small("카드사 이름이나 확인 사유를 선택하면 상세 내역이 열립니다.");
+                        egui::ScrollArea::horizontal()
+                            .id_salt("card-matrix")
+                            .show(ui, |ui| matrix(ui, cards, &mut self.selected));
+                        ui.small("차액 = 미수금 − 원장 잔액. 매입내역을 넣으면 미수금은 지급예정액 기준입니다.");
+                    });
+                    if let Some(c) = self.selected.and_then(|i| cards.get(i)) {
+                        ui.add_space(12.);
+                        section(ui, &format!("{} 검증 상세", c.name), |ui| detail(ui, c));
+                    }
+                }
+            }
+        });
+    }
+
+    fn update_inputs(&mut self, date: NaiveDate, files_changed: bool) {
+        if files_changed || self.month != Some(date) {
+            self.result = None;
+            self.selected = None;
+            self.month = Some(date);
+        }
+    }
+
+    fn inputs(&mut self, ui: &mut Ui) {
+        let latest = latest();
+        let mut date = *self.month.get_or_insert(latest);
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            egui::ComboBox::from_id_salt("receivable_year")
+                .selected_text(format!("{}년", date.year()))
+                .width(85.)
+                .show_ui(ui, |ui| {
+                    for year in (1900..=latest.year()).rev() {
+                        let choice = date.with_year(year).unwrap().min(latest);
+                        if ui.selectable_label(date.year() == year, format!("{year}년")).clicked() {
+                            date = choice;
+                        }
+                    }
+                });
+            egui::ComboBox::from_id_salt("receivable_month")
+                .selected_text(format!("{}월", date.month()))
+                .width(66.)
+                .show_ui(ui, |ui| {
+                    for m in 1..=12 {
+                        let choice = date.with_month(m).unwrap();
+                        if choice <= latest {
+                            ui.selectable_value(&mut date, choice, format!("{m}월"));
+                        }
+                    }
+                });
+            for (label, slot) in [("계정별원장", &mut self.account), ("거래처원장", &mut self.partners)] {
+                let text = if slot.is_some() { format!("{label} 변경") } else { format!("{label} 선택") };
+                if ui.button(text).clicked()
+                    && let Some(path) = dialog().set_title(label).pick_file()
+                {
+                    *slot = Some(path);
+                    changed = true;
+                }
+            }
+            if ui.button("매입내역 추가 (선택)").clicked()
+                && let Some(paths) = dialog().pick_files()
+            {
+                for path in paths {
+                    if !self.purchases.contains(&path) {
+                        self.purchases.push(path);
+                        changed = true;
+                    }
+                }
+            }
+            if !self.purchases.is_empty() && ui.button("매입내역 비우기").clicked() {
+                self.purchases.clear();
+                changed = true;
+            }
+            self.update_inputs(date, changed);
+            if ui
+                .add_enabled(
+                    self.account.is_some() && self.partners.is_some(),
+                    egui::Button::new(RichText::new("대조하기").color(Color32::WHITE)).fill(style::ACCENT),
+                )
+                .clicked()
+                && let (Some(account), Some(partners)) = (self.account.clone(), self.partners.clone())
+            {
+                self.result = None;
+                self.selected = None;
+                let purchases = self.purchases.clone();
+                self.task = Some(std::thread::spawn(move || {
+                    receivables::review(&account, &partners, &purchases, date).map_err(|e| format!("{e:#}"))
+                }));
+            }
+        });
+        ui.small(
+            "같은 업체의 연초부터 마감월 말까지 원장을 선택하세요. 매입내역은 다음 달 매입분까지 함께 넣어 주세요.",
+        );
+        ui.horizontal_wrapped(|ui| {
+            for path in self.account.iter().chain(&self.partners).chain(&self.purchases) {
+                ui.colored_label(style::ACCENT, path.file_name().unwrap_or_default().to_string_lossy())
+                    .on_hover_text(path.display().to_string());
+            }
+        });
+    }
+}
+
+fn amounts(card: &Card) -> Option<&Daily> {
+    card.scheduled.as_ref().or(card.forward.as_ref()).or(card.reverse.as_ref())
+}
+
+fn reason(status: &Status) -> (&'static str, Color32, Color32) {
+    match status {
+        Status::Difference => ("금액 차이", style::ERROR, style::ERROR_SOFT),
+        Status::NeedDetails => ("자료 필요", style::ACCENT, style::ACCENT_SOFT),
+        Status::Check => ("입금 확인", Color32::from_rgb(128, 78, 0), Color32::from_rgb(255, 244, 200)),
+        Status::Matched => ("정상", style::MUTED, Color32::TRANSPARENT),
+    }
+}
+
+fn number(ui: &mut Ui, value: Option<i64>, highlight: bool) {
+    let label = value.map(won).unwrap_or_else(|| "미확정".into());
+    let mut text = RichText::new(label);
+    if highlight {
+        text = text.color(style::ERROR).background_color(style::ERROR_SOFT).strong();
+    }
+    ui.add(egui::Label::new(text).extend().halign(egui::Align::Max));
+}
+
+fn matrix(ui: &mut Ui, cards: &[Card], selected: &mut Option<usize>) {
+    let dates: BTreeSet<_> = cards.iter().filter_map(amounts).flat_map(|map| map.keys().copied()).collect();
+    egui::Grid::new("receivables").striped(true).min_col_width(70.).spacing([12., 9.]).show(ui, |ui| {
+        ui.strong("거래일자");
+        for (i, c) in cards.iter().enumerate() {
+            if ui.selectable_label(*selected == Some(i), &c.name).clicked() {
+                *selected = Some(i);
+            }
+        }
+        ui.strong("합계");
+        ui.end_row();
+        for day in dates {
+            ui.label(day.format("%m/%d").to_string());
+            let mut total = 0;
+            for c in cards {
+                if let Some(&value) = amounts(c).and_then(|a| a.get(&day)) {
+                    total += value;
+                    let mismatch =
+                        c.scheduled.is_some() && c.reverse.as_ref().is_some_and(|r| r.get(&day) != Some(&value));
+                    number(ui, Some(value), mismatch);
+                } else {
+                    ui.label("");
+                }
+            }
+            number(ui, Some(total), false);
+            ui.end_row();
+        }
+        for (i, label) in ["미수금", "원장 잔액", "차액"].into_iter().enumerate() {
+            ui.strong(label);
+            let mut total = Some(0);
+            for c in cards {
+                let sum = amounts(c).map(|a| a.values().sum::<i64>());
+                let value = match i {
+                    0 => sum,
+                    1 => c.balance,
+                    _ => sum.zip(c.balance).map(|(a, b)| a - b),
+                };
+                number(ui, value, i == 2 && value.is_some_and(|v| v != 0));
+                total = total.zip(value).map(|(a, b)| a + b);
+            }
+            number(ui, total, i == 2 && total.is_some_and(|v| v != 0));
+            ui.end_row();
+        }
+        ui.strong("확인 사유");
+        for (i, c) in cards.iter().enumerate() {
+            let (text, fg, bg) = reason(&c.status);
+            if ui.add(egui::Button::new(RichText::new(text).color(fg)).fill(bg)).clicked() {
+                *selected = Some(i);
+            }
+        }
+        ui.end_row();
+    });
+}
+
+fn detail(ui: &mut Ui, c: &Card) {
+    let (text, fg, _) = reason(&c.status);
+    ui.colored_label(fg, text);
+    for issue in &c.issues {
+        ui.label(issue);
+    }
+    if c.status == Status::NeedDetails {
+        ui.label("매입내역을 추가하고 다시 대조하세요.");
+    }
+    for (title, data) in [("역순 검증", &c.reverse), ("순차 검증", &c.forward), ("매입내역", &c.scheduled)]
+    {
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(title);
+            if let Some(data) = data {
+                ui.label(format!("{}원", won(data.values().sum())));
+                for (d, v) in data {
+                    ui.label(format!("{}  {}원", d.format("%m/%d"), won(*v)));
+                }
+            } else {
+                ui.label(if title == "매입내역" { "미사용" } else { "미확정" });
+            }
+        });
+    }
+    ui.push_id(&c.name, |ui| {
+        ui.collapsing("입금에 대응한 매출 보기", |ui| {
+            for p in c.payments.iter().rev() {
+                let parts = p
+                    .sources
+                    .iter()
+                    .map(|(date, v)| {
+                        let label = date.map_or_else(|| "전기이월".into(), |d| d.format("%m/%d").to_string());
+                        format!("{label} {}원", won(*v))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" + ");
+                ui.label(format!("{} 입금 {}원   ←   {parts}", p.date.format("%m/%d"), won(p.amount)));
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn replacing_files_or_period_invalidates_the_selected_result() {
+        let mut tab = Tab::default();
+        let date = latest();
+        for (month, files_changed) in [(date, true), (date - Months::new(1), false)] {
+            tab.month = Some(date);
+            tab.result = Some(Ok(vec![]));
+            tab.selected = Some(0);
+            tab.update_inputs(month, files_changed);
+            assert!(tab.result.is_none() && tab.selected.is_none());
+        }
+    }
+
+    #[test]
+    fn shows_external_discrepancy_and_keeps_unknown_amounts_distinct_from_zero() {
+        let date = latest();
+        let mut card = Card {
+            name: "가카드".into(),
+            balance: Some(100),
+            reverse: None,
+            forward: None,
+            scheduled: None,
+            issues: vec!["미확정".into()],
+            payments: vec![],
+            status: Status::NeedDetails,
+        };
+        assert!(amounts(&card).is_none());
+        assert_eq!(reason(&card.status).0, "자료 필요");
+        card.status = Status::Difference;
+        card.scheduled = Some(Daily::from([(date, 90)]));
+        assert_eq!(amounts(&card).unwrap()[&date], 90);
+        assert_eq!(reason(&card.status).0, "금액 차이");
+        let mut tab = Tab { month: Some(date), result: Some(Ok(vec![card])), selected: Some(0), ..Default::default() };
+        egui::__run_test_ui(|ui| tab.ui(ui));
+        assert_eq!(tab.selected, Some(0));
+    }
+
+    #[test]
+    fn defaults_to_previous_complete_month() {
+        for (today, expected) in
+            [("2026-12-28", "2026-11-01"), ("2027-01-01", "2026-12-01"), ("2024-02-29", "2024-01-01")]
+        {
+            assert_eq!(last_closed(today.parse().unwrap()), expected.parse::<NaiveDate>().unwrap());
+        }
+    }
+}

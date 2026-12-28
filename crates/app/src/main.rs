@@ -12,6 +12,7 @@ mod ledger_tab;
 mod paths;
 mod payroll_link;
 mod payroll_tab;
+mod receivables_tab;
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 mod received;
 mod receiving;
@@ -39,6 +40,7 @@ struct Taxass {
     cpc: cpc_tab::CpcTab,
     ledger: ledger_tab::LedgerTab,
     card: card_tab::CardTab,
+    receivables: receivables_tab::Tab,
     zeropay: zeropay_tab::ZeropayTab,
     update: update::Updater,
     /// 제로페이 받기 중에 창을 닫으려 하면 묻는다.
@@ -59,6 +61,7 @@ impl Taxass {
             cpc: cpc_tab::CpcTab::default(),
             ledger: ledger_tab::LedgerTab::default(),
             card: card_tab::CardTab::default(),
+            receivables: Default::default(),
             zeropay: zeropay_tab::ZeropayTab::default(),
             update: update::Updater::default(),
             confirm_close: false,
@@ -220,6 +223,7 @@ impl eframe::App for Taxass {
                     Tool::Cpc => self.cpc.ui(ui),
                     Tool::Ledger => self.ledger.ui(ui),
                     Tool::Card => self.card.ui(ui),
+                    Tool::Receivables => self.receivables.ui(ui),
                     Tool::Zeropay => self.zeropay.ui(ui),
                 }
             });

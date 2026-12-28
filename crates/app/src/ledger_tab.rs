@@ -13,6 +13,7 @@ use ledger::model::{Category, PostingReference, ResultRow};
 use ledger::output::LineKind;
 
 use crate::style;
+use crate::widgets::won;
 
 mod fetch;
 
@@ -168,21 +169,6 @@ pub struct LedgerTab {
 
 fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
-}
-
-fn won(value: i64) -> String {
-    let digits = value.unsigned_abs().to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
-    if value < 0 {
-        out.push('-');
-    }
-    for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
 }
 
 fn blank_or_won(value: i64) -> String {

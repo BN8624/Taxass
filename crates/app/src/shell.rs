@@ -12,6 +12,7 @@ pub enum Tool {
     Cpc,
     Ledger,
     Card,
+    Receivables,
     Zeropay,
 }
 
@@ -36,7 +37,8 @@ impl Group {
 
 impl Tool {
     /// 런처 카드 순서(한 줄에 3개씩).
-    pub const LAUNCHER: [Tool; 6] = [Tool::Payroll, Tool::Vat, Tool::Cpc, Tool::Ledger, Tool::Card, Tool::Zeropay];
+    pub const LAUNCHER: [Tool; 7] =
+        [Tool::Payroll, Tool::Vat, Tool::Cpc, Tool::Ledger, Tool::Card, Tool::Receivables, Tool::Zeropay];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -45,6 +47,7 @@ impl Tool {
             Tool::Cpc => "건별산출",
             Tool::Ledger => "거래처 원장 대조",
             Tool::Card => "카드매출",
+            Tool::Receivables => "카드미수금",
             Tool::Zeropay => "제로페이",
         }
     }
@@ -59,14 +62,14 @@ impl Tool {
     pub fn group(self) -> Group {
         match self {
             Tool::Payroll => Group::Withholding,
-            Tool::Vat | Tool::Cpc | Tool::Card | Tool::Zeropay => Group::Vat,
+            Tool::Vat | Tool::Cpc | Tool::Card | Tool::Receivables | Tool::Zeropay => Group::Vat,
             Tool::Ledger => Group::Books,
         }
     }
 
     /// 왼쪽 메뉴에 보이는 순서대로 그 묶음의 도구
     pub fn in_group(group: Group) -> impl Iterator<Item = Tool> {
-        [Tool::Payroll, Tool::Vat, Tool::Cpc, Tool::Card, Tool::Zeropay, Tool::Ledger]
+        [Tool::Payroll, Tool::Vat, Tool::Cpc, Tool::Card, Tool::Receivables, Tool::Zeropay, Tool::Ledger]
             .into_iter()
             .filter(move |t| t.group() == group)
     }
@@ -244,10 +247,14 @@ fn icon(p: &egui::Painter, c: egui::Pos2, tool: Tool, color: Color32) {
             line((0.0, -1.0), (4.0, -1.0));
         }
         // 카드
-        Tool::Card => {
+        Tool::Card | Tool::Receivables => {
             p.rect_stroke(r(-9.0, -6.5, 18.0, 13.0), 2.0, s, StrokeKind::Middle);
             line((-9.0, -2.5), (9.0, -2.5));
             line((-6.0, 3.0), (-2.5, 3.0));
+            if tool == Tool::Receivables {
+                line((1.0, 2.0), (3.0, 4.0));
+                line((3.0, 4.0), (7.0, 0.0));
+            }
         }
         // QR 코드
         Tool::Zeropay => {
@@ -414,7 +421,7 @@ mod tests {
     #[test]
     fn launcher_wraps_three_per_row() {
         let slots: Vec<_> = (0..Tool::LAUNCHER.len()).map(tile_slot).collect();
-        assert_eq!(slots, [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)]);
+        assert_eq!(slots, [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (2, 0)]);
         assert_eq!(tile_slot(7), (2, 1));
     }
 
@@ -427,7 +434,7 @@ mod tests {
         assert_eq!(menu.len(), Tool::LAUNCHER.len());
         assert_eq!(
             menu,
-            [Tool::Payroll, Tool::Vat, Tool::Cpc, Tool::Card, Tool::Zeropay, Tool::Ledger],
+            [Tool::Payroll, Tool::Vat, Tool::Cpc, Tool::Card, Tool::Receivables, Tool::Zeropay, Tool::Ledger],
             "메뉴 묶음: 원천세 / 부가세 / 장부 검토"
         );
     }
