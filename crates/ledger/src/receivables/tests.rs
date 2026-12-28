@@ -165,3 +165,22 @@ fn received_ledger_splits_opening_by_vendor_and_ignores_later_settlements() -> a
     std::fs::remove_dir(dir)?;
     Ok(())
 }
+
+#[test]
+fn payout_review_obeys_cutoff_preserves_partner_order_and_flags_partial_data() -> anyhow::Result<()> {
+    let after = day(30).succ_opt().unwrap();
+    let rows = [
+        ("KB카드", day(30), after, 120),
+        ("KB카드", day(27), day(30), 430),
+        ("KB카드", after, after, 99),
+        ("농협NH카드", day(28), after, 240),
+    ];
+    let partners = [("삼성카드".into(), 0), ("국민카드".into(), 120)];
+    let cards = compare_payouts(&partners, day(1), rows, None)?;
+    assert_eq!(cards.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["삼성카드", "국민카드", "농협카드"]);
+    assert_eq!(cards[1].scheduled, Some(Daily::from([(day(30), 120)])));
+    assert_eq!(cards[1].status, Status::Matched);
+    assert_eq!(cards[2].status, Status::Difference);
+    assert_eq!(compare_payouts(&partners, day(1), rows, Some("미확인"))?[1].status, Status::Check);
+    Ok(())
+}

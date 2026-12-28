@@ -72,25 +72,7 @@ fn date(cell: &Data, year: i32) -> Result<NaiveDate> {
 
 pub fn review(account: &Path, partners: &Path, purchases: &[PathBuf], month: NaiveDate) -> Result<Vec<Card>> {
     let end = Period::through_month_of(month)?.end;
-    let mut books = BTreeMap::<String, Book>::new();
-    let mut order = vec![];
-    let mut total = 0;
-    let mut opening = 0;
-    rows(partners, ["거래처", "전기(월)이월", "차변", "대변", "잔액"], |[name, o, d, c, b]| {
-        let name = card(name)?;
-        if name.replace(' ', "") == "합계" {
-            return Ok(());
-        }
-        ensure!(!cell_text(b).trim().is_empty(), "잔액이 비어 있습니다.");
-        let totals = [won(o)?, won(d)?, won(c)?, won(b)?];
-        count_money(&mut total, &totals)?;
-        opening += totals[0];
-        ensure!(!books.contains_key(&name), "{name} 거래처가 중복됩니다.");
-        order.push(name.clone());
-        books.insert(name, Book { totals: Some(totals), ..Default::default() });
-        Ok(())
-    })?;
-    ensure!(!books.is_empty(), "거래처원장에 자료가 없습니다.");
+    let (mut books, order, opening, mut total) = partner_books(partners)?;
     let mut carried = None;
     let mut last = None;
     rows(account, ["일자", "적요", "거래처", "차변", "대변"], |[day, note, name, d, c]| {
@@ -231,4 +213,107 @@ pub fn review_direct(
         book.totals = Some([vendor.opening, debit, credit, vendor.opening + debit - credit]);
     }
     finish(books, order, end, purchases, total)
+}
+
+fn partner_books(partners: &Path) -> Result<(Books, Vec<String>, i64, u64)> {
+    let mut books = BTreeMap::<String, Book>::new();
+    let mut order = vec![];
+    let mut total = 0;
+    let mut opening = 0;
+    rows(partners, ["거래처", "전기(월)이월", "차변", "대변", "잔액"], |[name, o, d, c, b]| {
+        let name = card(name)?;
+        if name.replace(' ', "") == "합계" {
+            return Ok(());
+        }
+        ensure!(!cell_text(b).trim().is_empty(), "잔액이 비어 있습니다.");
+        let totals = [won(o)?, won(d)?, won(c)?, won(b)?];
+        count_money(&mut total, &totals)?;
+        opening += totals[0];
+        ensure!(!books.contains_key(&name), "{name} 거래처가 중복됩니다.");
+        order.push(name.clone());
+        books.insert(name, Book { totals: Some(totals), ..Default::default() });
+        Ok(())
+    })?;
+    ensure!(!books.is_empty(), "거래처원장에 자료가 없습니다.");
+    Ok((books, order, opening, total))
+}
+
+pub fn partner_balances(path: &Path) -> Result<Vec<(String, i64)>> {
+    let (books, order, _, _) = partner_books(path)?;
+    order
+        .into_iter()
+        .map(|name| {
+            let [o, d, c, b] = books[&name].totals.unwrap();
+            ensure!(o + d - c == b, "{name} 거래처원장의 이월·차변·대변과 잔액이 다릅니다.");
+            Ok((name, b))
+        })
+        .collect()
+}
+
+pub fn compare_payouts<'a>(
+    balances: &[(String, i64)],
+    month: NaiveDate,
+    purchases: impl IntoIterator<Item = (&'a str, NaiveDate, NaiveDate, i64)>,
+    warning: Option<&str>,
+) -> Result<Vec<Card>> {
+    let end = Period::through_month_of(month)?.end;
+    let start = end.with_day(1).unwrap();
+    let mut amounts = BTreeMap::<String, super::Daily>::new();
+    let mut total = 0;
+    let mut found = false;
+    for (name, trade, due, net) in purchases {
+        if !(start..=end).contains(&trade) {
+            continue;
+        }
+        found = true;
+        if due > end {
+            count_money(&mut total, &[net])?;
+            *amounts.entry(canonical(name)?).or_default().entry(trade).or_default() += net;
+        }
+    }
+    ensure!(found, "저장된 자료에 선택한 달의 거래가 없습니다.");
+    ensure!(!balances.is_empty(), "대조할 원장이 없습니다.");
+    let mut order = Vec::new();
+    let mut ledger = BTreeMap::new();
+    for (name, value) in balances {
+        let name = canonical(name)?;
+        count_money(&mut total, &[*value])?;
+        ensure!(ledger.insert(name.clone(), *value).is_none(), "중복된 거래처입니다. {name}");
+        order.push(name);
+    }
+    order.extend(amounts.keys().filter(|name| !ledger.contains_key(*name)).cloned());
+    Ok(order
+        .into_iter()
+        .map(|name| {
+            let daily = amounts.remove(&name).unwrap_or_default();
+            let sum = daily.values().sum::<i64>();
+            let balance = ledger.get(&name).copied();
+            let mut issues = vec![];
+            if let Some(reason) = warning {
+                issues.push(reason.to_owned());
+            }
+            let status = match balance {
+                None => {
+                    issues.push("원장에 없는 카드사입니다.".into());
+                    super::Status::Difference
+                }
+                Some(n) if n != sum => {
+                    issues.push(format!("지급예정액과 원장 잔액 차이 {}원", sum - n));
+                    super::Status::Difference
+                }
+                _ if warning.is_some() => super::Status::Check,
+                _ => super::Status::Matched,
+            };
+            Card {
+                name,
+                balance,
+                scheduled: Some(daily),
+                issues,
+                status,
+                forward: None,
+                reverse: None,
+                payments: vec![],
+            }
+        })
+        .collect())
 }
