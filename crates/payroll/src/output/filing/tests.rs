@@ -207,6 +207,7 @@ fn retirement_rows_match_people_not_positions_and_show_added_people_in_red() {
             name: name.into(),
             month: Some(month),
             reported_month: None,
+            settled_month: None,
             retirement: Some([amount, amount / 100, amount / 1000]),
             payments: vec![],
         });
@@ -384,6 +385,7 @@ fn print_salary_on_page_one_other_income_next_and_exits_last() {
         name: "퇴사자".into(),
         month: Some(3),
         reported_month: None,
+        settled_month: None,
         employee: None,
         retirement: Some([1_000_000, 0, 0]),
         payments: vec![],
@@ -494,6 +496,7 @@ fn every_kind_of_correction_gets_a_red_line() {
             name: name.into(),
             month: Some(month),
             reported_month: None,
+            settled_month: None,
             retirement: Some([amount, amount / 100, amount / 1000]),
             payments: vec![],
         });

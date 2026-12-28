@@ -14,6 +14,9 @@ pub struct EmployeeMonth {
     pub meal: i64,
     /// 소득세·지방소득세
     pub tax: [i64; 2],
+    /// 연말정산소득세. 예전 장부에는 없어 0이다.
+    #[serde(default)]
+    pub annual: i64,
 }
 
 impl EmployeeMonth {
@@ -84,6 +87,11 @@ impl Flag {
 }
 
 impl Employee {
+    /// 한 해 급여에서 뗀 소득세(연말정산분 제외). 다시 정산한 사람의 기납부세액을 확인하는 데 쓴다. [PAY-D29]
+    pub(crate) fn withheld(&self) -> i64 {
+        self.months[1..].iter().flatten().map(|m| m.tax[0]).sum()
+    }
+
     /// 등재된 달(오름차순)
     pub fn listed(&self) -> Vec<u32> {
         (1..=12u32).filter(|m| self.months[*m as usize].is_some()).collect()

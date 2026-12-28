@@ -634,6 +634,16 @@
       menu_type: "0",
     };
   }
+  // 업체 키는 화면에 열린 연도의 요청에서 찾고, 받을 연도는 인사연도(ym_insa)로만 바꾼다. [PAY-D31]
+  const yearKeys = (ctx) => ({ ...companyKeys(ctx.shown ?? ctx.year), ym_insa: String(ctx.year) });
+  // 과거데이터로 옮긴 연도는 oldview=0이면 오류 없이 빈 자료가 온다. 비었을 때만 oldview=1로 다시 묻는다(2026-12-28 확인).
+  async function withPast(keys, ask, empty = (v) => !v.length) {
+    const now = await ask(keys);
+    return empty(now) ? ask({ ...keys, oldview: "1" }) : now;
+  }
+  // 화면 방식은 열린 연도만 다룬다. 다른 연도를 받는 중이면 화면으로 넘기지 않는다. [PAY-D31]
+  const elsewhere = (ctx) => ctx.shown !== undefined && ctx.shown !== ctx.year;
+  const noScreen = (ctx, why) => new Error(`서버에서 바로 받지 못했습니다(${why}). 위하고를 ${ctx.year}년으로 바꾼 뒤 다시 받아 주세요.`);
   async function wehago(keys, path, params, post = false, attempts = 3) {
     for (let attempt = 1; ; attempt++) {
       front();
@@ -1125,21 +1135,20 @@
   // 그 달의 '2. 급여+상여' 지급 건을 서버에서 읽어 위하고와 같은 급여대장 엑셀로 저장한다.
   // 지급 건이 없으면 자료 없음, 지급일이 여러 개면 화면에서 고르는 기준을 알 수 없어 확인 필요로 둔다.
   async function monthlyDirect(ctx, progress) {
-    const own = companyKeys(ctx.year);
+    const own = yearKeys(ctx);
     const { got, none, check } = progress;
     const mark = (list, m, state) => { list.push(m); ctx.progress?.("monthly", m, state); };
     for (const m of ctx.months) {
       if (got.includes(m) || none.includes(m) || check.includes(m)) continue;
       const ym = payMonth(ctx.year, m);
-      let keys = m ? own : { ...own, ym_insa: ym.slice(0, 4) };
       ctx.status(`월별 급여대장 ${m || "전년도 12"}월`);
       ctx.progress?.("monthly", m, "now");
-      const ledgers = () => wehago(keys, PAY + "func/pay_right/", { ym_rvrs: ym, fg_pay: "2" });
-      let pays = await ledgers();
-      // 전년도 인사연도로 물어 비었으면 열린 연도로도 물어 본다. 둘 다 비어야 자료 없음이다. [EXT-D03]
-      if (!m && Array.isArray(pays) && !pays.length) {
-        keys = own;
-        pays = await ledgers();
+      // 전년도 인사연도로 물어 비었으면 받는 연도로도, 끝으로 과거데이터로도 물어 본다. 모두 비어야 자료 없음이다. [EXT-D03]
+      const asked = { ...own, ym_insa: ym.slice(0, 4) };
+      let keys, pays;
+      for (keys of [asked, ...(m ? [] : [own]), { ...asked, oldview: "1" }]) {
+        pays = await wehago(keys, PAY + "func/pay_right/", { ym_rvrs: ym, fg_pay: "2" });
+        if (!Array.isArray(pays) || pays.length) break;
       }
       if (!Array.isArray(pays)) throw new ApiError("지급 건 목록을 읽지 못했습니다");
       const dates = [...new Set(pays.map((p) => String(p.dt_pay ?? "")))];
@@ -1228,6 +1237,7 @@
       return await monthlyDirect(ctx, progress);
     } catch (e) {
       if (!(e instanceof ApiError) || stopped) throw e;
+      if (elsewhere(ctx)) throw noScreen(ctx, e.message);
       ctx.log(`서버에서 바로 받지 못해 화면으로 받습니다: ${e.message}`, true);
       const months = ctx.months.filter((m) => !progress.got.includes(m) && !progress.none.includes(m) && !progress.check.includes(m));
       const pending = { ...ctx, months, empty: [] };
@@ -1272,9 +1282,9 @@
     return rows.length || Number(year) <= 2021 ? rows : ask("/smarta/swsa0108/submission/", "SWSA0108");
   }
   async function dailyDirect(ctx) {
-    const keys = companyKeys(ctx.year);
+    const keys = yearKeys(ctx);
     ctx.status("일용직");
-    const rows = await dailyRows(keys, ctx.year, "01", "12");
+    const rows = await withPast(keys, (k) => dailyRows(k, ctx.year, "01", "12"));
     if (!rows.length) return null;
     return saveYearly(ctx, "일용직", dailyGrid(rows));
   }
@@ -1284,9 +1294,11 @@
     ctx.status("일용직 전년도 12월");
     const year = String(Number(ctx.year) - 1);
     try {
-      const own = companyKeys(ctx.year);
-      let rows = await dailyRows({ ...own, ym_insa: year }, year, "12", "12");
+      const own = yearKeys(ctx);
+      const last = { ...own, ym_insa: year };
+      let rows = await dailyRows(last, year, "12", "12");
       if (!rows.length) rows = await dailyRows(own, year, "12", "12");
+      if (!rows.length) rows = await dailyRows({ ...last, oldview: "1" }, year, "12", "12");
       if (!rows.length && Number(year) <= 2021) throw new ApiError("2021년 이전 지급명세는 확인하지 못합니다");
       if (rows.some((r) => words(r.ym_pay) !== year + "12")) throw new ApiError("전년도 12월이 아닌 자료가 왔습니다");
       if (rows.every((r) => !Number(r.am_duty) && !Number(r.am_taxfree))) return "none";
@@ -1301,7 +1313,7 @@
 
   // 연말정산현황 첫 탭. 익월지급이면 화면처럼 끝을 다음 해 1월로 넓힌다.
   async function exitsDirect(ctx) {
-    const keys = companyKeys(ctx.year);
+    const keys = yearKeys(ctx);
     ctx.status("중도퇴사자");
     const to = ctx.deferred ? Number(ctx.year) + 1 + "01" : ctx.year + "12";
     const rows = list(await wehago(keys, "/smarta/swym0102/", { ty_gubn: "0", dt_from: ctx.year + "01", dt_to: to }), "중도퇴사자 목록");
@@ -1314,7 +1326,7 @@
     ctx.status("중도퇴사자 · 전년도 연말정산");
     const year = String(Number(ctx.year) - 1);
     try {
-      const rows = list(await wehago({ ...companyKeys(ctx.year), ym_insa: year }, "/smarta/swym0102/", {
+      const rows = list(await wehago({ ...yearKeys(ctx), ym_insa: year }, "/smarta/swym0102/", {
         ty_gubn: "1", dt_from: year + "01", dt_to: ctx.year + "02",
       }), "전년도 연말정산현황");
       if (rows.every((r) => !words(r.cd_emp) || !amount(r.am_totpay))) return "none";
@@ -1329,11 +1341,10 @@
 
   async function businessDirect(ctx) {
     recentForm(ctx, "사업소득");
-    const keys = companyKeys(ctx.year);
     ctx.status("사업소득");
-    const r = await wehago(keys, "/smarta/swbu0103/tab1/", {
+    const r = await withPast(yearKeys(ctx), (k) => wehago(k, "/smarta/swbu0103/tab1/", {
       cd_buemp: "", ...yearRange(ctx), ty_gubun: "1", ty_yunmal: "0", yn_yun: "n", yn_so: "n", yn_notso: "n", ty_order: "1",
-    }, true);
+    }, true), (v) => v?.tab1_up?.length === 0);
     const up = list(r?.tab1_up, "사업소득 목록");
     if (!up.length) return NONE;
     return saveYearly(ctx, "사업소득", businessGrid(up, list(r.tab1_down, "사업소득 합계")));
@@ -1341,17 +1352,20 @@
 
   // 기타소득·이자배당소득 첫 탭은 거주(0)·비거주(1)를 따로 답한다. 한쪽이라도 못 읽으면 전체를 화면 방식으로 넘긴다.
   async function bothResidences(ctx, path, kind) {
-    const keys = companyKeys(ctx.year);
     ctx.status(kind);
-    const parts = [];
-    for (const [residence, code] of [["거주", "0"], ["비거주", "1"]]) {
-      const r = await wehago(keys, path, {
-        ty_gijun: "1", ...yearRange(ctx), yn_resident: code, cd_etemps: "all", jipgye01: "0", jipgye02: "0", jipgye03: "0", ty_order: "1",
-      }, true);
-      const data = list(r?.data, `${kind} ${residence} 목록`);
-      parts.push([residence, data, data.length ? list(r.footer, `${kind} ${residence} 합계`) : []]);
-    }
-    return parts.some(([, data]) => data.length) ? parts : null;
+    const none = (parts) => parts.every(([, data]) => !data.length);
+    const parts = await withPast(yearKeys(ctx), async (keys) => {
+      const parts = [];
+      for (const [residence, code] of [["거주", "0"], ["비거주", "1"]]) {
+        const r = await wehago(keys, path, {
+          ty_gijun: "1", ...yearRange(ctx), yn_resident: code, cd_etemps: "all", jipgye01: "0", jipgye02: "0", jipgye03: "0", ty_order: "1",
+        }, true);
+        const data = list(r?.data, `${kind} ${residence} 목록`);
+        parts.push([residence, data, data.length ? list(r.footer, `${kind} ${residence} 합계`) : []]);
+      }
+      return parts;
+    }, none);
+    return none(parts) ? null : parts;
   }
 
   async function otherDirect(ctx) {
@@ -1366,11 +1380,10 @@
   }
 
   async function retirementDirect(ctx) {
-    const keys = companyKeys(ctx.year);
     ctx.status("퇴직소득");
-    const r = await wehago(keys, "/smarta/swre0103/retire/", {
+    const r = await withPast(yearKeys(ctx), (k) => wehago(k, "/smarta/swre0103/retire/", {
       dt_payfrom: ctx.year + "01", dt_payto: ctx.year + "12", fg_reti: "1", ty_gb: "3", isDetail: "false",
-    }, true);
+    }, true), (v) => v?.grp1?.length === 0);
     const rows = list(r?.grp1, "퇴직소득 목록");
     if (!rows.length) return NONE;
     return saveYearly(ctx, "퇴직소득", retirementGrid(rows, list(r.grp2, "퇴직소득 합계")[0]?.footer, r.grp3));
@@ -1379,9 +1392,14 @@
   // 서버 길이 막히면(위하고가 요청 방식을 바꾼 경우 등) 그 자료만 화면으로 받는다.
   async function viaServer(ctx, label, direct, screen) {
     try {
-      return (await direct(ctx)) ?? (await screen(ctx));
+      const done = await direct(ctx);
+      if (done || !elsewhere(ctx)) return done ?? (await screen(ctx));
+      // direct가 null을 주는 것은 일용직뿐이고, 2022년부터는 두 표를 모두 물은 뒤다.
+      if (Number(ctx.year) > 2021) return NONE;
+      throw noScreen(ctx, "2021년 이전 지급명세는 확인하지 못합니다");
     } catch (e) {
       if (!(e instanceof ApiError) || stopped) throw e;
+      if (elsewhere(ctx)) throw noScreen(ctx, e.message);
       ctx.log(`${label}: 서버에서 바로 받지 못해 화면으로 받습니다: ${e.message}`, true);
       return screen(ctx);
     }
@@ -1591,7 +1609,7 @@
     stopped = false;
     stopReason = DISCONNECTED;
     mainHref = location.href;
-    const ctx = { year: m[1], company: safe(m[2]), status: ui.status, log: ui.log, progress: ui.progress, months, empty: [], deferred: !!ui.prior?.(), priorDaily: !!ui.priorDaily?.(), settlement: !!ui.settlement?.() };
+    const ctx = { year: String(ui.target?.() ?? m[1]), shown: m[1], company: safe(m[2]), status: ui.status, log: ui.log, progress: ui.progress, months, empty: [], deferred: !!(ui.prior?.() || ui.nextMonth?.()), priorDaily: !!ui.priorDaily?.(), settlement: !!ui.settlement?.() };
     ctx.folder = `Taxass 급여자료/${ctx.company} ${ctx.year}`;
     ui.log(`${m[2].trim()} ${ctx.year}년 자료를 받습니다. 끝날 때까지 이 탭을 누르지 마세요.`);
     ui.log(`(크롬 창 ${document.hasFocus() ? "앞" : "뒤"} · 화면 ${document.visibilityState === "visible" ? "보임" : "가려짐"})`);
@@ -2178,9 +2196,11 @@
           if (![from, to, payFrom, payTo].every((m) => /^\d{6}$/.test(m)) || !/^[0-3]$/.test(report) || !(count > 0)) {
             throw new ApiError("신고서 목록의 모양이 예전과 다릅니다.");
           }
-          const half = payFrom !== payTo;
+          // 매월신고도 지급월이 두 달에 걸칠 수 있다(2월 귀속 연말정산을 2~3월에 지급). 반기는 귀속이 여러 달이거나 지급이 석 달 이상이다. [PAY-D28]
+          const nth = (ym) => Number(ym.slice(0, 4)) * 12 + Number(ym.slice(4));
+          const half = from !== to || nth(payTo) - nth(payFrom) > 1;
           if (Number((half ? payTo : from).slice(0, 4)) !== scope.calendar) continue;
-          const key = [from, payTo, report, count].join();
+          const key = [from, payFrom, payTo, report, count].join();
           if (!found.has(key)) found.set(key, { r, keys, from, to, payFrom, payTo, report, count, half });
         }
         if (rows.length) break;
@@ -2301,7 +2321,7 @@
   }
 
   // 받는 동안 진행을 이 탭의 창과 Taxass(배경 스크립트를 거쳐)에 함께 알린다.
-  function start({ prior, priorDaily, settlement, kinds, nonce }, job = run, heading = undefined) {
+  function start({ prior, priorDaily, settlement, nextMonth, kinds, target, nonce }, job = run, heading = undefined) {
     const old = document.getElementById("taxass-payroll");
     if (old) old.remove();
     const panel = makePanel(heading);
@@ -2320,7 +2340,9 @@
       prior: () => prior,
       priorDaily: () => priorDaily,
       settlement: () => settlement,
+      nextMonth: () => nextMonth,
       kinds: () => kinds,
+      target: () => target,
     };
     job(ui).then(
       (r) => {
@@ -2460,6 +2482,9 @@
           new Set(msg.months).size !== msg.months.length || !Array.isArray(msg.kinds) ||
           !chosenSteps(msg.kinds, msg.months).length) {
         return reply({ started: false, error: "받을 자료와 급여 귀속월을 확인해 주세요." });
+      }
+      if (msg.target !== undefined && !/^\d{4}$/.test(String(msg.target))) {
+        return reply({ started: false, error: "받을 연도를 확인해 주세요." });
       }
       scope = msg;
       start(msg);

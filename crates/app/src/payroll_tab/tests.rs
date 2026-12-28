@@ -718,7 +718,7 @@ fn the_top_line_shows_the_open_company_or_why_it_cannot_be_received() {
         serde_json::json!({"access":true, "tabs":1, "mains":1, "company":"가상상사", "year":2026, "gisu":16});
     link.show_for_test(open.clone());
     let seen = texts(&mut t);
-    assert!(seen.iter().any(|s| s.contains("가상상사 · 2026년 (인사)")), "{seen:?}");
+    assert!(seen.iter().any(|s| s == "● 위하고에 열린 업체  가상상사"), "{seen:?}");
     assert!(seen.iter().any(|s| s == "반기 신고 · 당월지급"));
     assert!(!seen.iter().any(|s| s == "업체 코드"), "평소에는 입력 칸을 펴지 않는다");
     open["year"] = serde_json::Value::Null;
@@ -728,6 +728,88 @@ fn the_top_line_shows_the_open_company_or_why_it_cannot_be_received() {
     assert!(seen.iter().any(|s| s.contains("지금 열린 화면은 회계입니다")), "{seen:?}");
     assert!(seen.iter().any(|s| s == "다시 확인"));
     assert!(seen.iter().any(|s| s == "업체 코드"));
+}
+
+// [PAY-D31]
+#[test]
+fn the_chosen_year_is_received_whatever_year_wehago_shows() {
+    let mut t = tab();
+    t.book = None;
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+    TODAY.with(|d| d.set(Some(today)));
+    let (link, mut sent) = Link::connected();
+    let link = Arc::new(link);
+    t.wehago = Some(Wehago { link: link.clone(), extension: Ok(PathBuf::new()), register_error: None });
+    let mut open = serde_json::json!({"access":true, "tabs":1, "mains":1, "company":"가상새로", "year":2025});
+    let has = |seen: &[String], s: &str| seen.iter().any(|x| x == s);
+
+    let seen = texts(&mut t);
+    assert!(has(&seen, "위하고에서 받기") && t.receive_year().is_none(), "화면을 모르면 연도를 지어내지 않는다");
+    link.show_for_test(open.clone());
+    let seen = texts(&mut t);
+    for s in ["2023년", "2024년", "2025년", "2026년", "다른 연도…", "위하고에서 2025년 받기"] {
+        assert!(has(&seen, s), "{s} {seen:?}");
+    }
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut t, vec![]);
+    let at = frame(&ctx, &mut t, vec![]).iter().find(|(s, _)| s == "2024년").unwrap().1.center();
+    press(&ctx, &mut t, at);
+    assert_eq!(t.receive_year(), Some(2024));
+    assert!(has(&texts(&mut t), "위하고에서 2024년 받기"));
+
+    let run = |t: &mut PayrollTab, shown: i32| {
+        t.start_fetch();
+        assert!(t.fetch.wait.is_some(), "{}", t.error);
+        t.wehago().link.push_for_test(Event::Site { company: "가상새로".into(), year: shown, tab_id: 7 });
+        t.poll_fetch();
+        shown_ask(t)
+    };
+    let (title, rows, buttons) = run(&mut t, 2025);
+    assert_eq!(title, "가상새로 · 2024년 새 장부");
+    assert_eq!(rows, ["신고 방식: 반기 신고 · 당월지급", "받을 자료: 전체"]);
+    assert_eq!(buttons, ["받기", "취소"]);
+    assert_eq!(t.db.as_ref().unwrap().offices().unwrap().len(), 1, "받기를 누르기 전에는 장부를 만들지 않는다");
+    t.answer(ask::Answer::Cancel);
+    assert!(t.book.is_none() && t.show_setup && t.error.contains("장부를 만들지 않았습니다"), "{}", t.error);
+
+    run(&mut t, 2025);
+    t.answer(ask::Answer::Go);
+    assert_eq!(t.selected().unwrap().ledger().year, 2024);
+    let last = |sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>| {
+        let mut found = serde_json::Value::Null;
+        while let Ok(line) = sent.try_recv() {
+            let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if v["type"] == "runScoped" {
+                found = v;
+            }
+        }
+        found
+    };
+    let asked = last(&mut sent);
+    assert_eq!((&asked["year"], &asked["target"]), (&2025.into(), &2024.into()));
+    t.stop_fetch();
+
+    // 장부를 연 뒤에는 위하고 화면이 몇 년이든 그 장부의 연도다.
+    open["year"] = 2026.into();
+    link.show_for_test(open.clone());
+    let seen = texts(&mut t);
+    assert!(has(&seen, "위하고에서 2024년 받기") && has(&seen, "전체 · 2024년 귀속 1~12월"), "{seen:?}");
+    assert!(!has(&seen, "받을 연도"));
+
+    // 고른 연도는 위하고에 열린 업체나 연도가 바뀌면 지운다.
+    t.book = None;
+    assert_eq!(t.receive_year(), Some(2026));
+    t.pick_year = Some(2019);
+    assert!(has(&texts(&mut t), "2019년"));
+    open["company"] = "가상다른".into();
+    link.show_for_test(open);
+    texts(&mut t);
+    assert_eq!(t.receive_year(), Some(2026));
+    TODAY.with(|d| d.set(None));
+}
+fn shown_ask(t: &PayrollTab) -> (String, Vec<String>, Vec<String>) {
+    let (title, rows, _, buttons) = shown(t);
+    (title, rows, buttons)
 }
 
 #[test]
@@ -895,7 +977,7 @@ fn last_years_settlement_comes_with_the_leavers_and_never_blocks_them() {
         t
     };
     let t = run(vec![last], &[("exits", "none"), ("settlement", "got")]);
-    let s = t.selected().unwrap().ledger().settlement.unwrap();
+    let s = t.selected().unwrap().ledger().settlement.clone().unwrap();
     assert_eq!((s.people, s.tax), (5, -50_000));
     assert!(!t.received_text().unwrap().contains("연말정산현황"));
     // 옛 도우미는 답하지 않는다.
@@ -1004,7 +1086,8 @@ fn saved_returns_come_from_wehago_and_the_latest_is_shown_first() {
     let run = sent.try_recv().unwrap();
     assert!(run.contains("runPayReturns") && run.contains("\"calendar\":2024"), "{run}");
     let at = |s: &str| seen.iter().position(|x| x == s).unwrap_or_else(|| panic!("{s} {seen:?}"));
-    assert!(at("상반기 정기") < at("하반기 정기") && at("하반기 정기") < at("하반기 수정 1차"));
+    assert!(at("하반기 정기") < at("하반기 수정 1차") && !seen.iter().any(|s| s == "상반기 정기"));
+    assert!(seen.iter().any(|s| s == "정기 같음 · 안내 있음"), "수정신고가 있어도 처음 낸 신고서로 가린다: {seen:?}");
     assert!(seen.iter().any(|s| s == "-7"), "가장 나중 신고서를 먼저 보인다: {seen:?}");
     assert!(seen.iter().any(|s| s == "PDF로 대조") && seen.iter().any(|s| s == "다시 가져오기"));
     assert_eq!(t.selected().unwrap().version(), version);
@@ -1135,7 +1218,7 @@ fn the_ledger_follows_the_payroll_receive_and_never_touches_the_book() {
     let last = preview.cells[0].1.iter().rev().flatten().find(|c| c.0.len() > 1).unwrap().0.clone();
     let seen = texts_at(&mut t, 1400.);
     let at = |s: &str| seen.iter().rposition(|x| x == s).unwrap_or_else(|| panic!("{s} {seen:?}"));
-    assert!(at(&last) < at("전년도에서 넘어옴") && at("전년도에서 넘어옴") < at("상반기 확정마감"));
+    assert!(at(&last) < at("전년도에서 넘어옴") && at("전년도에서 넘어옴") < at("확정마감"));
     assert!(t.selected().unwrap().version() == version, "원장은 장부를 바꾸지 않는다");
 
     let office = t.selected().unwrap().office().clone();
@@ -1400,4 +1483,175 @@ fn a_failed_ledger_after_a_full_receive_says_payroll_is_complete() {
     t.tax_failed("회계 메인화면 탭을 닫고 새로 연 다음, 다시 받아 주세요.".into());
     assert!(t.error.starts_with("원장을 받지 못했습니다. 급여 자료는 모두 받았습니다.\n"));
     assert!(t.error.ends_with("새로 연 다음, 원장만 다시 받아 주세요."), "{}", t.error);
+}
+
+fn frame(ctx: &egui::Context, t: &mut PayrollTab, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+    fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => out.push((t.galley.job.text.clone(), t.galley.rect.translate(t.pos.to_vec2()))),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+    let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100., 900.)));
+    let mut full = ctx.run_ui(egui::RawInput { events, screen_rect, ..Default::default() }, |ui| t.ui(ui));
+    full.textures_delta.clear();
+    let mut out = vec![];
+    full.shapes.iter().for_each(|s| collect(&s.shape, &mut out));
+    out
+}
+fn press(ctx: &egui::Context, t: &mut PayrollTab, pos: egui::Pos2) {
+    let click = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(ctx, t, vec![egui::Event::PointerMoved(pos), click(true)]);
+    frame(ctx, t, vec![click(false)]);
+}
+/// 급여대장 열두 달과 나머지 `없음`이 든 매월신고 장부
+fn monthly_book() -> PayrollTab {
+    let mut t = tab();
+    t.semiannual = false;
+    t.open_book(employee("002"), 2024).unwrap();
+    receive(&mut t, &["monthly"], (1..=12).map(sal).collect(), &[], &[], &[]);
+    let kinds = ["daily", "business", "other", "exits", "retirement", "interest"];
+    receive(&mut t, &kinds, vec![], &[], &[], &kinds);
+    assert!(t.error.is_empty(), "{}", t.error);
+    t
+}
+fn monthly_return(t: &PayrollTab, m: u32, report: u8, extra: i64) -> payroll_link::PayReturn {
+    let v = t.selected().unwrap().ledger().v[m as usize];
+    let n = |c: usize| v[c].unwrap_or(0);
+    let (pay, tax) = ([n(3) - n(12), n(8)], [n(5) + extra, n(9)]);
+    let total = [2, pay[0] + pay[1], tax.iter().map(|t| t.max(&0)).sum()];
+    let row = |code: &str, i: usize| (code.to_string(), [1, pay[i], tax[i]]);
+    payroll_link::PayReturn {
+        earned: (2024, m),
+        paid: (2024, m),
+        semiannual: false,
+        report,
+        count: 1,
+        rows: vec![row("A01", 0), row("A02", 1), ("A10".into(), [2, total[1], tax[0] + tax[1]]), ("A99".into(), total)],
+    }
+}
+
+// [PAY-D26]
+#[test]
+fn months_that_match_their_return_close_together() {
+    let mut t = monthly_book();
+    t.return_check = return_check::Dialog::found(vec![
+        monthly_return(&t, 3, 0, 0),
+        monthly_return(&t, 4, 0, 0),
+        monthly_return(&t, 5, 0, 7),
+        monthly_return(&t, 6, 0, 0),
+        monthly_return(&t, 6, 1, 7),
+        monthly_return(&t, 7, 0, 7),
+        monthly_return(&t, 7, 1, 0),
+        monthly_return(&t, 8, 1, 0),
+    ]);
+    let ctx = egui::Context::default();
+    crate::style::install(&ctx);
+    let at = |shown: &[(String, egui::Rect)], text: &str| {
+        shown.iter().rfind(|(s, _)| s == text).unwrap_or_else(|| panic!("{text}: {shown:?}")).1
+    };
+    let has = |shown: &[(String, egui::Rect)], text: &str| shown.iter().any(|(s, _)| s == text);
+    frame(&ctx, &mut t, vec![]);
+    let shown = frame(&ctx, &mut t, vec![]);
+    let count = |s: &str| shown.iter().filter(|(x, _)| x == s).count();
+    assert_eq!((count("같음"), count("정기 같음"), count("정기신고서 없음")), (2 + 4, 1, 1), "{shown:?}");
+    assert!(has(&shown, "고른 달 마감"), "저절로 고르지 않는다");
+    let version = t.selected().unwrap().version();
+    press(&ctx, &mut t, at(&shown, "고른 달 마감").center());
+    assert!(t.selected().unwrap().version() == version);
+
+    press(&ctx, &mut t, at(&shown, "같은 달 모두 선택").center());
+    let shown = frame(&ctx, &mut t, vec![]);
+    assert!(has(&shown, "고른 3개 달 마감") && has(&shown, "3·4·6월"), "{shown:?}");
+    ANSWER.with(|a| a.set(false));
+    press(&ctx, &mut t, at(&shown, "고른 3개 달 마감").center());
+    assert!(t.selected().unwrap().version() == version, "확인 창에서 취소하면 그대로다");
+    ANSWER.with(|a| a.set(true));
+    press(&ctx, &mut t, at(&shown, "고른 3개 달 마감").center());
+    let shown = frame(&ctx, &mut t, vec![]);
+    assert!(has(&shown, "3·4·6월 마감했습니다."), "{shown:?}");
+    let b = t.selected().unwrap();
+    let locked: Vec<_> = b.periods().into_iter().filter(|p| b.locked(*p)).collect();
+    assert_eq!(locked, [3, 4, 6].map(Period::Month));
+
+    t.return_check.open = false;
+    t.view = View::Sources;
+    let seen = texts_at(&mut t, 1400.);
+    assert!(seen.iter().any(|s| s == "마감 3~4·6월"), "{seen:?}");
+    assert_eq!(seen.iter().filter(|s| *s == "마감 해제").count(), 1);
+    t.view = View::Summary;
+    let seen = texts_at(&mut t, 2400.);
+    assert_eq!(seen.iter().filter(|s| *s == "마감 해제").count(), 3, "{seen:?}");
+    assert_eq!(seen.iter().filter(|s| *s == "확정마감").count(), 9);
+}
+
+// [PAY-D28]
+#[test]
+fn split_returns_of_one_month_are_added_before_comparing() {
+    let mut t = monthly_book();
+    let whole = monthly_return(&t, 2, 0, 0);
+    let mut later = whole.clone();
+    later.paid = (2024, 3);
+    let mut first = whole.clone();
+    for (a, b) in first.rows.iter_mut().zip(&mut later.rows) {
+        b.1 = [1, 1, 1];
+        a.1.iter_mut().for_each(|n| *n -= 1);
+    }
+    t.return_check = return_check::Dialog::found(vec![later, first.clone()]);
+    texts(&mut t);
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s == "2월 정기 · 2건 합계"), "{seen:?}");
+    assert!(seen.iter().any(|s| s == "같음") && !seen.iter().any(|s| s.contains("상반기 정기")), "{seen:?}");
+
+    t.return_check = return_check::Dialog::found(vec![first]);
+    texts(&mut t);
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s == "2월 정기") && !seen.iter().any(|s| s == "같음"), "{seen:?}");
+}
+
+// [PAY-D27]
+#[test]
+fn monthly_filing_can_choose_next_month_pay() {
+    let mut t = tab();
+    (t.semiannual, t.deferred) = (false, true);
+    t.open_book(employee("009"), 2024).unwrap();
+    assert!(t.selected().unwrap().ledger().monthly_deferred && t.deferred);
+    assert!(texts(&mut t).iter().any(|s| s == "월별 · 익월지급 · 귀속월 기준"));
+    t.book = None;
+    t.deferred = false;
+    t.code = "009".into();
+    t.company = employee("009").name;
+    t.year = 2024;
+    t.open_typed().unwrap();
+    assert_eq!(shown(&t).3, ["저장된 익월지급으로 열기", "취소"]);
+}
+
+#[test]
+fn a_month_that_cannot_close_keeps_every_chosen_month_open() {
+    let mut t = tab();
+    t.semiannual = false;
+    t.open_book(employee("002"), 2024).unwrap();
+    receive(&mut t, &["monthly"], (1..=12).map(sal).collect(), &[], &[], &[]);
+    let version = t.selected().unwrap().version();
+    let months = [Period::Month(3), Period::Month(4)];
+    let r = t.close_matching(&months);
+    assert!(r.as_ref().is_err_and(|e| e.contains("3월:") && e.contains("4월:")), "{r:?}");
+    assert!(t.selected().unwrap().version() == version);
+    t.return_check = return_check::Dialog::found(vec![monthly_return(&t, 3, 0, 0)]);
+    t.return_check.closed(&months, r);
+    assert!(texts(&mut t).iter().any(|s| s.starts_with("마감하지 않았습니다.") && s.contains("3월:")));
+}
+
+#[test]
+fn closed_months_are_named_in_runs() {
+    let months = |list: &[u8]| list.iter().map(|m| Period::Month(*m)).collect::<Vec<_>>();
+    assert_eq!(spans(&months(&[1, 2, 3, 4, 6, 7, 11])), "1~4·6~7·11월");
+    assert_eq!(names(&months(&[2, 3, 5])), "2·3·5월");
+    assert_eq!(spans(&[Period::First, Period::Second]), "상반기·하반기");
 }

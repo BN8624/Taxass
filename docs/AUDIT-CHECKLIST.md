@@ -55,6 +55,8 @@
 | 급여-C1-03 | 같은 상호 두 업체 | 사용자 확인(업체코드 선택) | 같음 | 창 | `duplicate_company_name_requires_choosing_the_code` |
 | 급여-C1-04 | 확장 확인 뒤 탭·업체·기수 변경 | 막힘 | 같음 | 로그 | ext `확인만으로는 창 이동이나 다운로드가 없고` |
 | 급여-C1-05 | 이름에 업체가 없는 일용직·사업·기타 파일을 손으로 넣음 | 사용자 확인(원천 연결 확인 창 경고) | 같음 | 창 | 시험 없음 |
+| 급여-C1-06 | 위하고에 열린 연도와 받을 연도가 다름 | 고른 연도(장부가 열려 있으면 그 연도)로 받음. 서버가 막히면 화면을 움직이지 않고 연도를 바꿔 달라고 알림 | 같음 | 창·로그 | `the_chosen_year_is_received_whatever_year_wehago_shows`, ext `위하고 화면이 2026년이어도`, ext `받을 연도를 따로 정하면` |
+| 급여-C1-07 | 위하고가 과거데이터로 옮긴 연도 | 빈 답이면 과거데이터로 다시 묻고, 그래도 비어야 자료 없음 | 같음 | 파일 | ext `위하고 화면이 2026년이어도`, ext `익월지급이면 전년도 12월 급여대장도` |
 | 급여-C2-01 | 화면 방식, 이번 조회 응답 없이 남은 빈 표 | 재조회 안내(그 종류 미반영) | 같음 | 로그 | ext `화면의 빈 퇴직소득 표`, ext `조회 표를 못 찾은 경우와 빈 표를 구분` |
 | 급여-C2-02 | 늦은 예전 완료, 다른 달 파일, 받는 중 새로고침 | 반영 안 함 | 같음 | 로그 | ext `이전 요청의 늦은 완료`, ext `다른 달의 급여대장을`, ext `받는 도중 새로고침` |
 | 급여-C2-03 | 서버 길 막힘, 탭의 업체 정보 불일치 | 화면 방식으로 받음 | 같음 | 로그 | ext `서버 길이 막히거나` |
@@ -73,6 +75,12 @@
 | 급여-C5-02 | 익월지급인데 전년 12월 대장 없음 | 막힘 | 같음 | 창 | `deferred_pay_needs_prior_december_and_semiannual_filing` |
 | 급여-C5-04 | 익월지급을 위하고에서 받음 | 전년 12월도 함께 받음. 이어받은 이월은 다시 묻지 않고, 비었거나 못 받으면 미입력으로 알림 | 같음 | 파일·로그 | `receiving_deferred_pay_also_brings_the_prior_december`, ext `익월지급이면 전년도 12월 급여대장도` |
 | 급여-C5-05 | 익월지급, 일용직을 급여 귀속월에 맞춰 신고 | 전년 12월~5월·6~11월로 묶고 12월은 따로. 전년 12월 일용직이 없거나 못 받으면 확인 전까지 상반기 마감이 막힘 | 같음 | 파일·창 | `daily_pay_can_follow_the_salary_months_with_last_december_in_the_first_half`, `the_first_half_waits_for_last_december_daily_pay_and_the_next_year_inherits_it`, ext `급여 귀속월에 맞추는 업체는` |
+| 급여-C5-06 | 월별 신고이면서 익월지급 | 달별 급여는 그대로, 퇴사월만 정산월보다 한 달 앞. 전년 12월 대장은 요구하지 않음 | 같음 | 파일·창 | `monthly_filing_with_next_month_pay_moves_only_the_leavers`, `monthly_filing_can_choose_next_month_pay`, ext `월별 익월지급은` |
+| 급여-C5-07 | 같은 귀속월 정기신고가 지급월별로 둘 | 더해서 한 번 대조. 반기로 보지 않음 | 같음 | 창 | `split_returns_of_one_month_are_added_before_comparing`, ext `같은 귀속월을 두 달에 걸쳐` |
+| 급여-C5-08 | 인정상여 등으로 연말정산을 다시 한 사람 | 기납부세액으로 확인될 때만 첫 정산분을 더해 비교. 아니면 다름으로 두고 알림 | 같음 | 창 | `a_person_settled_again_adds_the_first_settlement_only_when_the_prepaid_tax_proves_it` |
+| 급여-C5-09 | 다시 정산한 추가 세금이나 올해 급여대장에 없는 사람의 환급이 원장에 있음 | 금액이 1원까지 같으면 맞음으로 보고 안내. 아니면 다름 | 같음 | 창 | `tax_collected_after_settling_again_is_not_april_pay_only_when_proven_to_the_won`, `a_year_end_refund_of_someone_missing_from_this_years_payroll_explains_the_gap` |
+| 급여-C5-10 | 원장에 인정상여라고 적은 예수 전표가 있음 | 급여대장에 없으면 비교하지 않고 금액을 안내. 급여대장에 들어 있으면 함께 비교 | 같음 | 창 | `tax_entered_as_recognized_bonus_is_told_apart_from_pay` |
+| 급여-C5-11 | 익월지급 업체에서 퇴사한 달에 바로 정산한 사람 | 급여대장이 정산한 달까지 있으면 그 달을 퇴사월로 봄. 아니면 한 달 앞, 둘 다 아니면 미확정 | 같음 | 창 | `a_leaver_settled_in_the_month_of_leaving_is_not_moved_when_payroll_lists_that_month` |
 | 급여-C5-03 | 전년 장부 없음·삭제 | 재조회 안내(전년 원천 다시 넣기), 마감된 이월은 유지 | 같음 | 창 | `audit_missing_previous_book_requires_verification_before_using_carry`, `removing_source_book_does_not_change_closed_carry` |
 | 급여-C6-01 | 서버 응답의 합계 키 없음·null, 사원 교체·중복 | 재조회 안내(그 달 미반영). 0원·순서 변경은 통과 | 같음 | 로그 | ext `서버 급여: 필수 합계 누락` |
 | 급여-C6-02 | 연말정산 세목 상세와 합계 다름 | 막힘 | 같음 | 창 | `audit_mismatched_annual_settlement_total_rejects_source` |
@@ -95,6 +103,7 @@
 | 급여-대조-02 | 다른 업체·연도·매월/반기·기간, 수정신고서, 다른 서식 | 이유를 알리고 대조하지 않음 | 같음 | 창 | `another_cycle_or_year_is_not_compared`, `unclear_or_amended_returns_are_refused`, `shipped_withholding_worker_refuses_another_form` |
 | 급여-대조-04 | 위하고에서 신고서 가져오기: 정기·수정, 다음 해에 낸 것, 과거데이터, 없음, 본표와 목록이 다름, 다른 업체, 장부를 바꿈 | 가장 나중 것부터 보임 / 고름 / 가져옴 / 없다고 알림 / 막힘 / 막힘 / 창을 닫고 멈춤 | 같음 | 창·파일 | `saved_returns_come_from_wehago_and_the_latest_is_shown_first`, `saved_returns_are_read_whole_or_not_at_all`, ext `급여 신고서:` |
 | 급여-대조-03 | 전년도 연말정산현황: 정상, 총계 다름, 다른 연도, 마감 뒤, 못 받음(옛 도우미 포함) | D1과 대조에 씀 / 막힘 / 막힘 / 막힘 / 나머지만 반영하고 알림 | 같음 | 창·파일 | `the_year_end_report_is_kept_once_and_fills_the_result_cell`, `last_years_settlement_comes_with_the_leavers_and_never_blocks_them`, ext `전년도 연말정산현황은` |
+| 급여-대조-04 | 여러 달 한번에 마감: 모두 같음, 하나라도 마감 못 함, 다름·신고서 없음·수정신고만 있음, 옛 확인 결과 | 고른 달만 마감 / 모두 막힘 / 고를 수 없음 / 막힘 | 같음 | 창·파일 | `months_that_match_their_return_close_together`, `a_month_that_cannot_close_keeps_every_chosen_month_open`, `several_months_close_together_or_not_at_all` |
 
 ## 부가세 — `crates/vat`, `vat_tab`, 확장 부가세 받기
 

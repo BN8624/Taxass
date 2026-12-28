@@ -192,6 +192,42 @@ fn monthly_filer_can_only_correct_explicit_period() {
     assert!(b.months(All).is_err());
 }
 
+// [PAY-D26]
+#[test]
+fn several_months_close_together_or_not_at_all() {
+    let (mut db, _) = setup(false);
+    let mut b = db.load(company("A"), 2026, false, false).unwrap();
+    import(&mut db, &mut b, All, &[], &[1, 2, 3, 5], &[1, 2, 3, 4, 5, 6]);
+    let before = b.version();
+    let review = b.review("").unwrap().0;
+    let e = db.close_all(&mut b, &[Month(1), Month(4), Month(5), Month(6)], &review).unwrap_err();
+    assert!(e.contains("4월: 미입력된 급여") && e.contains("6월: 미입력된 급여") && !e.contains("5월"), "{e}");
+    let stored = db.load(company("A"), 2026, false, false).unwrap();
+    for book in [&b, &stored] {
+        assert!(book.version() == before && book.periods().iter().all(|p| !book.locked(*p)));
+    }
+    assert!(db.close_all(&mut b, &[], &review).is_err());
+
+    let mut stale = b.clone();
+    db.close_all(&mut b, &[Month(1), Month(2), Month(5)], &review).unwrap();
+    let closed = |b: &Book| b.periods().into_iter().filter(|p| b.locked(*p)).collect::<Vec<_>>();
+    assert_eq!(closed(&b), [Month(1), Month(2), Month(5)]);
+    assert_eq!(closed(&db.load(company("A"), 2026, false, false).unwrap()), closed(&b));
+    assert!(db.close_all(&mut b, &[Month(3)], &review).is_err(), "마감 뒤에는 다시 확인한 결과가 필요하다");
+    assert!(db.close_all(&mut stale, &[Month(3)], &review).is_err());
+
+    // 하나씩 마감한 것과 같은 장부가 된다.
+    let mut one = db.load(company("B"), 2026, false, false).unwrap();
+    import(&mut db, &mut one, All, &[], &[1, 2, 3, 5], &[1, 2, 3, 4, 5, 6]);
+    for m in [1, 2, 5] {
+        close(&mut db, &mut one, Month(m));
+    }
+    assert_eq!(closed(&one), closed(&b));
+    assert_eq!(one.original().unwrap().v, b.original().unwrap().v);
+    db.change(&mut b, Change::Reopen(Month(2))).unwrap();
+    assert_eq!(closed(&b), [Month(1), Month(5)]);
+}
+
 #[test]
 fn actual_file_reopen_keeps_filings_immutable_and_invalidates_other_windows() {
     let path = std::env::temp_dir().join(format!(
@@ -744,6 +780,54 @@ fn with_deferred_pay_the_settlement_month_is_one_month_after_the_exit() {
     let l = b.ledger();
     assert_eq!(l.exits.len(), 1);
     assert_eq!((l.exits[0].code.as_str(), l.exits[0].month), ("02", Some(6)));
+}
+
+// [PAY-D27]
+#[test]
+fn monthly_filing_with_next_month_pay_moves_only_the_leavers() {
+    let mut db = Store::open(Path::new(":memory:")).unwrap();
+    let mut files: Vec<Sheet> = (1..=12).map(|m| salary_month(m, 6, 30)).collect();
+    files.push(settlement_status(&[("99", "가상전년", "2024-01"), ("02", "가상을", "2024-07")]));
+    let mut b = db.load(company("A"), 2024, false, true).unwrap();
+    assert!(!b.ledger().deferred && b.ledger().pays_next_month());
+    assert_eq!(b.fetch_months(All).unwrap(), (1..=12).collect::<Vec<_>>(), "전년도 12월은 필요 없다");
+    import(&mut db, &mut b, All, &files, &[], &[1, 2, 3, 5, 6]);
+    assert_eq!(b.ledger().exits.len(), 1);
+    assert_eq!(b.ledger().exits[0].month, Some(6));
+    let mut b = db.load(company("A"), 2024, false, false).unwrap();
+    assert!(b.ledger().monthly_deferred, "저장된 방식 그대로 연다");
+    assert!(db.saved("A", 2024).unwrap().unwrap().deferred);
+    for m in 1..=12 {
+        close(&mut db, &mut b, Period::Month(m));
+    }
+
+    let mut same = db.load(company("B"), 2024, false, false).unwrap();
+    import(&mut db, &mut same, All, &files, &[], &[1, 2, 3, 5, 6]);
+    for m in 1..=12 {
+        assert_eq!(same.ledger().v[m][3..=4], b.ledger().v[m][3..=4], "{m}월 급여는 귀속월 그대로");
+    }
+    assert!(same.ledger().exits.iter().any(|e| e.code == "02" && e.month != Some(6)));
+}
+
+// [PAY-D32]
+#[test]
+fn a_leaver_settled_in_the_month_of_leaving_is_not_moved_when_payroll_lists_that_month() {
+    for semiannual in [true, false] {
+        for (settled, month) in [("2024-06", Some(6)), ("2024-07", Some(6)), ("2024-08", None), ("2024-05", None)] {
+            let mut db = Store::open(Path::new(":memory:")).unwrap();
+            let mut b = db.load(company("A"), 2024, semiannual, true).unwrap();
+            let mut files: Vec<Sheet> = (1..=12).map(|m| salary_month(m, 6, 30)).collect();
+            files.push(settlement_status(&[("02", "가상을", settled)]));
+            import(&mut db, &mut b, All, &files, if semiannual { &[0] } else { &[] }, &[1, 2, 3, 5, 6]);
+            let l = b.ledger();
+            assert_eq!((l.exits.len(), l.exits[0].month), (1, month), "{semiannual} {settled}");
+            assert_eq!(notes(&b).contains("퇴사월 미확정"), month.is_none(), "{settled}: {}", notes(&b));
+            if month.is_some() {
+                let v = &l.v[6];
+                assert_eq!((v[7], v[8], v[9], v[10]), (Some(1), Some(12_000), Some(30), Some(3)), "{settled}");
+            }
+        }
+    }
 }
 
 #[test]

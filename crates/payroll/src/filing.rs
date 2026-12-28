@@ -121,6 +121,7 @@ impl Data {
         ledger.employer = name.into();
         ledger.semiannual = semiannual;
         ledger.deferred = semiannual && deferred;
+        ledger.monthly_deferred = !semiannual && deferred;
         ledger.daily_follows = ledger.deferred;
         Self {
             ledger,
@@ -165,7 +166,7 @@ impl Data {
         let months: Vec<Sheet> = self.salary.range(1..).map(|(&m, v)| sheet(m, v)).collect();
         // 중도퇴사 명단은 한 해 전체이고, 다음 달 자료 미입력은 퇴사가 아니다.
         let listed: std::collections::HashMap<_, _> =
-            l.exits.iter().filter_map(|e| Some((e.employee.as_deref()?, e.reported_month))).collect();
+            l.exits.iter().filter_map(|e| Some((e.employee.as_deref()?, e))).collect();
         let given = l.exits_given;
         fresh.read_months(
             &months.iter().collect::<Vec<_>>(),
@@ -173,8 +174,8 @@ impl Data {
             |code, m, refund| {
                 use crate::ledger::ExitCall::{Inferred, Listed, Stay};
                 let absent_next = m < 12 && self.status[0][m + 1] != Status::Missing;
-                match listed.get(code) {
-                    Some(Some(reported)) if *reported as usize == m => Listed,
+                match listed.get(code).map(|e| e.listed_month(m as u32)) {
+                    Some(Some(reported)) if reported as usize == m => Listed,
                     Some(Some(_)) => Stay,
                     Some(None) if m == 12 || absent_next => Listed,
                     Some(None) => Stay,
@@ -379,7 +380,7 @@ impl Data {
     fn exit_month(&self, e: &crate::Exit) -> Option<u32> {
         let person = e.match_employee(&self.ledger.employees)?;
         let last = *person.listed().last()?;
-        if let Some(m) = e.reported_month {
+        if let Some(m) = e.listed_month(last) {
             return (last == m).then_some(m);
         }
         (last == 12 || self.status[0][last as usize + 1] != Status::Missing).then_some(last)
@@ -421,6 +422,7 @@ impl Data {
         let mut fresh = Ledger::empty();
         fresh.year = l.year;
         fresh.deferred = l.deferred;
+        fresh.monthly_deferred = l.monthly_deferred;
         fresh.employees = l.employees.clone();
         if let Some(s) = inputs[4] {
             fresh.read_exits(s)?;
@@ -457,7 +459,9 @@ impl Data {
                     e.retirement = old.retirement;
                     e.payments = old.payments.clone();
                 }
-                e.reported_month = e.reported_month.or(old.reported_month);
+                if e.reported_month.is_none() {
+                    (e.reported_month, e.settled_month) = (old.reported_month, old.settled_month);
+                }
             }
             if touched[4] || e.month.is_none() || e.reported_month.is_some() {
                 e.month = self.exit_month(&e);
@@ -973,7 +977,7 @@ impl Book {
             out.payouts.extend(old.payouts.iter().filter(|p| is_locked(p)).cloned());
             out.payouts.sort_by_key(|p| (p.year, p.month));
             if mask[0][SETTLEMENT_MONTH] {
-                out.settlement = old.settlement.or(out.settlement);
+                out.settlement = old.settlement.clone().or(out.settlement);
             }
         }
         if self.original.is_some() {
@@ -1003,7 +1007,7 @@ impl Book {
         let mut original = self.original()?;
         // 결과표의 `연말` 칸은 전년도 연말정산현황의 총급여다. [PAY-D21]
         for l in [&mut current, &mut original] {
-            l.set_extra("D1", l.settlement.map(|s| s.pay));
+            l.set_extra("D1", l.settlement.as_ref().map(|s| s.pay));
         }
         if !display_name.trim().is_empty() {
             current.employer = display_name.trim().to_string();
@@ -1470,6 +1474,15 @@ impl Store {
                 && Self::read(c, &b.office.code, l.year + 1)?.is_some_and(|n| n.locked[1] && n.ledger().deferred)))
     }
 
+    /// 그 해 급여대장에서 사원마다 뗀 소득세(연말정산분 제외). 12개월이 다 있지 않으면 None [PAY-D29]
+    pub fn withheld(&self, code: &str, year: i32) -> Result<Option<Vec<(String, i64)>>> {
+        let Some(b) = Self::read(&self.0, code, year)? else { return Ok(None) };
+        if b.status()[0][1..].contains(&Status::Missing) {
+            return Ok(None);
+        }
+        Ok(Some(b.ledger().employees.iter().map(|e| (e.code.clone(), e.withheld())).collect()))
+    }
+
     pub fn saved(&self, code: &str, year: i32) -> Result<Option<Saved>> {
         let Some(b) = Self::read(&self.0, code, year)? else { return Ok(None) };
         let changed: Option<String> = self
@@ -1478,7 +1491,7 @@ impl Store {
             .map_err(db_error)?;
         Ok(Some(Saved {
             semiannual: b.ledger().semiannual,
-            deferred: b.ledger().deferred,
+            deferred: b.ledger().pays_next_month(),
             guarded: Self::guarded(&self.0, &b)?,
             changed: changed.unwrap_or_default(),
         }))
@@ -1558,6 +1571,35 @@ impl Store {
         }
         let (event, p, reference) = b.apply(cmd)?;
         Self::persist(&tx, &mut b, event, p, reference)?;
+        Self::rollover(&tx, &mut b)?;
+        tx.commit().map_err(db_error)?;
+        *book = b;
+        Ok(())
+    }
+
+    /// 여러 신고기간을 한 거래로 마감한다. 하나라도 막히면 모두 마감하지 않고 막힌 기간과 까닭을 다 알린다. 이력은 기간마다 남긴다. [PAY-D26]
+    pub fn close_all(&mut self, book: &mut Book, periods: &[Period], review: &Review) -> Result<()> {
+        if periods.is_empty() {
+            return Err("마감할 기간을 고르세요.".into());
+        }
+        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        let mut b = Self::read(&tx, &book.office.code, book.ledger().year)?.ok_or("장부를 찾지 못했습니다.")?;
+        Self::rollover(&tx, &mut b)?;
+        if b.version() != book.version() || b.locked[13] != book.locked[13] {
+            return Err("장부 또는 이월분이 변경됐습니다. 다시 불러오세요.".into());
+        }
+        b.reviewed(review)?;
+        let mut blocked = vec![];
+        for &p in periods {
+            let now = Review(b.version());
+            match b.apply(Change::Close(p, &now)) {
+                Ok((event, p, reference)) => Self::persist(&tx, &mut b, event, p, reference)?,
+                Err(e) => blocked.push(format!("{}: {e}", p.label())),
+            }
+        }
+        if !blocked.is_empty() {
+            return Err(blocked.join("\n"));
+        }
         Self::rollover(&tx, &mut b)?;
         tx.commit().map_err(db_error)?;
         *book = b;

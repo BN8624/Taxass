@@ -303,7 +303,7 @@ fn staff() -> Ledger {
                 _ => 31_410 + 12_350 * n as i64 + 1_130 * m as i64,
             };
             let tax = [income, income / 100 * 10];
-            e.months[m] = Some(EmployeeMonth { gross: 1, vehicle: 0, meal: 0, tax });
+            e.months[m] = Some(EmployeeMonth { gross: 1, vehicle: 0, meal: 0, tax, annual: 0 });
             for t in 0..2 {
                 sums[t + if left { 2 } else { 0 }] += tax[t];
             }
@@ -489,7 +489,8 @@ fn a_big_company_with_unrelated_receivables_is_neither_slow_nor_mismatched() {
             let mut e = Employee { code: n.to_string(), name: format!("가상{n:03}"), ..l.employees[0].clone() };
             for m in 1..=6usize {
                 let income = 20_000 + (n * n * 370 + n * 1_130 + m as i64 * 770) / 10 * 10;
-                e.months[m] = Some(EmployeeMonth { gross: 1, vehicle: 0, meal: 0, tax: [income, income / 100 * 10] });
+                e.months[m] =
+                    Some(EmployeeMonth { gross: 1, vehicle: 0, meal: 0, tax: [income, income / 100 * 10], annual: 0 });
             }
             e
         })
@@ -519,4 +520,108 @@ fn a_big_company_with_unrelated_receivables_is_neither_slow_nor_mismatched() {
     let r = check(&l, &books(lines));
     assert_eq!(r.diffs.iter().map(|d| (d.income, d.month)).collect::<Vec<_>>(), [(Income::Salary, 1)], "{r:?}");
     eprintln!("took {:?}", begin.elapsed());
+}
+
+// [PAY-D30]
+#[test]
+fn tax_collected_after_settling_again_is_not_april_pay_only_when_proven_to_the_won() {
+    let mut p = staff();
+    // 2월 첫 정산 700, 다시 정산해 추가로 90,000·9,000
+    p.employees[0].months[2].as_mut().unwrap().annual = 700;
+    p.set_extra("E1", Some(700));
+    let mut before = staff();
+    before.year = 2025;
+    let prepaid = 700 + before.employees[0].months[1..].iter().flatten().map(|m| m.tax[0]).sum::<i64>();
+    let settled = |prepaid| {
+        let each = vec![("0".to_string(), [prepaid, 90_000, 9_000])];
+        Some(payroll::Settlement { people: 1, tax: 90_000, local: 9_000, each, ..Default::default() })
+    };
+    let run = |prepaid: i64, last: i64, prior: Option<&Ledger>| {
+        let mut p = p.clone();
+        p.settlement = settled(prepaid);
+        let mut lines = Vec::new();
+        for m in 1..=6 {
+            for (c, tax) in [(5, "갑근세"), (6, "지방소득세"), (15, "일용 소득세"), (16, "일용 지방소득세")]
+            {
+                lines.push(held(&format!("2026-0{m}-28"), &format!("{m}월분 {tax}예수"), p.v[m][c].unwrap()));
+            }
+            for (c, tax) in [(19, "사업소득세"), (20, "사업 지방소득세")] {
+                lines.push(held(&format!("2026-0{m}-28"), &format!("{m}월분 {tax}예수"), p.v[m][c].unwrap()));
+            }
+        }
+        for (c, tax) in [(9, "갑근세"), (10, "지방소득세")] {
+            lines.push(line("12000", "2026-04-28", &format!("중도퇴사 {tax}환급"), -p.v[4][c].unwrap(), 0));
+        }
+        lines.push(held("2026-02-28", "연말정산갑근세예수", 700));
+        lines.push(line("13700", "2026-02-28", "연말정산갑근세환급", 222_220, 0));
+        lines.push(line("13700", "2026-02-28", "연말정산지방소득세환급", 22_220, 0));
+        for v in [60_000, 30_000, last] {
+            lines.push(held("2026-04-10", "가상갑분갑근세예수", v));
+        }
+        check_with(&p, prior, &books(lines))
+    };
+    let r = run(prepaid, 9_000, Some(&before));
+    assert!(r.diffs.is_empty() && r.unsure.is_empty(), "{r:?}");
+    assert!(r.notes.len() == 1 && r.notes[0].contains("4/10 예수 99,000원"), "{:?}", r.notes);
+    for (r, told) in [
+        (run(prepaid, 9_001, Some(&before)), 0),
+        (run(prepaid + 1, 9_000, Some(&before)), 0),
+        (run(prepaid, 9_000, None), 1),
+    ] {
+        assert!(r.diffs.iter().any(|d| (d.income, d.month, d.tax) == (Income::Salary, 4, 0)), "{r:?}");
+        assert_eq!(r.notes.len(), told, "{:?}", r.notes);
+        assert!(r.notes.iter().all(|n| n.contains("2025년 급여대장")), "{:?}", r.notes);
+    }
+}
+
+// [PAY-D32]
+#[test]
+fn tax_entered_as_recognized_bonus_is_told_apart_from_pay() {
+    let bonus = |tax: i64, local: i64| {
+        let mut lines = good();
+        lines.push(held("2026-02-10", "인정상여소득세예수", tax));
+        lines.push(held("2026-02-10", "인정상여지방소득세예수", local));
+        lines.push(paid("2026-02-10", "인정상여소득세납부", tax));
+        lines
+    };
+    let r = check(&ledger(), &books(bonus(90_000, 9_000)));
+    assert!(r.diffs.is_empty() && r.unsure.is_empty(), "{r:?}");
+    assert!(r.notes.len() == 1 && r.notes[0].contains("2/10 인정상여 예수(소득세 90,000원, 지방세 9,000원)"), "{r:?}");
+
+    // 다른 줄이 틀리면 그 차이만 남는다
+    let mut lines = bonus(90_000, 9_000);
+    lines[3].credit = 9_990;
+    let r = check(&ledger(), &books(lines));
+    let got: Vec<_> = r.diffs.iter().map(|d| (d.income, d.month, d.tax, d.payroll, d.ledger)).collect();
+    assert_eq!(got, [(Income::Salary, 2, 0, 10_000, 9_990)]);
+
+    // 급여대장에 인정상여까지 넣은 업체는 함께 비교한다
+    let mut l = ledger();
+    l.v[2][5] = Some(100_000);
+    l.v[2][6] = Some(10_000);
+    let r = check(&l, &books(bonus(90_000, 9_000)));
+    assert!(r.diffs.is_empty() && r.notes.is_empty(), "{r:?}");
+}
+
+#[test]
+fn a_year_end_refund_of_someone_missing_from_this_years_payroll_explains_the_gap() {
+    let mut p = ledger();
+    for (k, v) in [("E1", 2_000), ("F1", 200)] {
+        p.set_extra(k, Some(v));
+    }
+    p.employees = vec![staff().employees[0].clone()];
+    let each = [("0", 2_000, 200), ("9", -500, -50)].map(|(c, t, l)| (c.to_string(), [0, t, l]));
+    p.settlement =
+        Some(payroll::Settlement { people: 2, tax: 1_500, local: 150, each: each.into(), ..Default::default() });
+    let run = |tax: i64| {
+        let mut l = good();
+        l.push(held("2026-02-28", "연말정산갑근세예수", tax));
+        l.push(held("2026-02-28", "연말정산지방소득세예수", 150));
+        check(&p, &books(l))
+    };
+    let r = run(1_500);
+    assert!(r.diffs.is_empty(), "{r:?}");
+    assert!(r.notes.len() == 1 && r.notes[0].contains("1명의 연말정산 소득세 -500원, 지방세 -50원"), "{:?}", r.notes);
+    let got: Vec<_> = run(1_499).diffs.iter().map(|d| (d.income, d.tax, d.payroll, d.ledger)).collect();
+    assert_eq!(got, [(Income::YearEnd, 0, 2_000, 1_499)]);
 }

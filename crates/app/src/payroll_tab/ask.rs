@@ -17,19 +17,20 @@ impl From<&Saved> for Basis {
 impl Basis {
     pub fn label(self) -> &'static str {
         match (self.semiannual, self.deferred) {
-            (false, _) => "월별 신고",
+            (false, false) => "월별 신고 · 당월지급",
+            (false, true) => "월별 신고 · 익월지급",
             (true, false) => "반기 신고 · 당월지급",
             (true, true) => "반기 신고 · 익월지급",
         }
     }
 
-    /// 단추에 쓸 이름(조사 `(으)로`까지). 둘 다 반기면 지급 방식만 말한다.
+    /// 단추에 쓸 이름(조사 `(으)로`까지). 신고 주기가 같으면 지급 방식만 말한다.
     fn with(self, other: Basis) -> &'static str {
-        match (self.semiannual, self.deferred, other.semiannual) {
-            (false, ..) => "월별 신고로",
-            (true, false, true) => "당월지급으로",
-            (true, true, true) => "익월지급으로",
-            (true, ..) => "반기 신고로",
+        match (self.semiannual == other.semiannual, self.semiannual, self.deferred) {
+            (true, _, false) => "당월지급으로",
+            (true, _, true) => "익월지급으로",
+            (false, false, _) => "월별 신고로",
+            (false, true, _) => "반기 신고로",
         }
     }
 }
@@ -37,7 +38,10 @@ impl Basis {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Site {
     pub company: String,
+    /// 받을 연도(장부의 연도)
     pub year: i32,
+    /// 위하고 화면에 열린 연도. 탭이 그대로인지 확인할 때만 쓴다. [PAY-D31]
+    pub shown: i32,
     pub tab_id: i64,
 }
 
@@ -52,6 +56,7 @@ pub(super) struct Plan {
 enum Then {
     Receive(Plan),
     Differs(Office, Site),
+    Create(Office, Site),
     Open(Office, i32),
 }
 
@@ -115,7 +120,7 @@ fn saved_day(utc: &str) -> String {
 impl Ask {
     pub fn receive(b: &Book, period: Period, plan: Plan) -> Self {
         let l = b.ledger();
-        let basis = Basis { semiannual: l.semiannual, deferred: l.deferred };
+        let basis = Basis { semiannual: l.semiannual, deferred: l.pays_next_month() };
         let draft = if b.draft().is_some() { " 정정" } else { "" };
         Self {
             title: format!("[{}] {} · {}년 {}{draft}", b.office().code, b.office().name, l.year, period.label()),
@@ -124,6 +129,22 @@ impl Ask {
             tail: "위하고에 열린 회사가 이 업체가 맞습니까?".into(),
             buttons: vec![("받기".into(), Answer::Go), ("취소".into(), Answer::Cancel)],
             then: Then::Receive(plan),
+        }
+    }
+
+    pub fn create(office: Office, site: Site, basis: Basis, kinds: &[&str]) -> Self {
+        let all = kinds.len() == KEYS.len();
+        Self {
+            title: format!("{} · {}년 새 장부", office.name, site.year),
+            lead: String::new(),
+            rows: vec![
+                ("신고 방식", basis.label().into()),
+                ("받을 자료", if all { "전체".into() } else { receive::kind_names(kinds) }),
+            ],
+            tail: "신고 방식을 나중에 바꾸려면 자료를 모두 새로 받아야 합니다. 다르면 ‘취소’를 누르고 고친 뒤 다시 받으세요."
+                .into(),
+            buttons: vec![("받기".into(), Answer::Go), ("취소".into(), Answer::Cancel)],
+            then: Then::Create(office, site),
         }
     }
 
@@ -217,7 +238,12 @@ impl PayrollTab {
                 self.show_setup &= r.is_err();
                 return self.notify(r);
             }
+            (Then::Create(..), Answer::Cancel) => {
+                self.show_setup = true;
+                Err("장부를 만들지 않았습니다. 신고 주기를 고른 뒤 다시 받으세요.".into())
+            }
             (_, Answer::Cancel) => Err("자료를 받지 않았습니다.".into()),
+            (Then::Create(office, site), _) => self.site_new(office, site),
             (Then::Receive(plan), _) => self.run_plan(plan),
             (Then::Differs(office, site), Answer::Overwrite) => self.site_over(office, site),
             (Then::Differs(_, site), _) => self.site_opened(site, true),

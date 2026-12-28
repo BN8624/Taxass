@@ -4,7 +4,7 @@
 //! 급여 자료의 금액(칸 합계, 합쳐 적은 금액, 사람별 금액)과 똑같은 줄을 찾아 채운다(`fill`, 사용자 2026-12-24).
 //! 금액이 똑같을 때만 옮긴다. 비슷한 금액은 짐작하지 않고 다른 칸이나 `unsure`로 둔다.
 
-use crate::ledger::Ledger;
+use crate::ledger::{Ledger, same_code};
 use crate::num;
 use crate::output::Sheets;
 use chrono::{Datelike, NaiveDate};
@@ -158,6 +158,8 @@ pub struct Report {
     /// 넘어온 환급 가운데 발생 전표도, 금액이 같은 기초잔액도 없어 쓴 금액으로 거꾸로 셈한 금액(국세+지방세).
     /// 신고서와는 맞추지 않는다: 원천징수이행상황신고서에는 지방세가 없다(사용자 2026-12-24).
     pub missing: i64,
+    /// 급여대장에 없어도 연말정산현황으로 맞음이 확인된 금액, 전년도 장부가 있어야 확인되는 금액 [PAY-D30], 비교하지 않은 인정상여 [PAY-D32]
+    pub notes: Vec<String>,
 }
 
 fn flat(memo: &str) -> String {
@@ -575,14 +577,14 @@ fn cells(l: &Ledger, books: &Books) -> BTreeMap<Key, Slot> {
     slots
 }
 
-fn place(l: &Ledger, books: &Books, lag: bool) -> Placed {
+fn place(l: &Ledger, books: &Books, lag: bool, skip: &[usize]) -> Placed {
     let mut p = Placed {
         slots: cells(l, books),
         free: vec![],
         value: vec![0; books.lines.len()],
         month: books.lines.iter().map(|x| month_of(x, l.year, lag)).collect(),
     };
-    for (i, line) in books.lines.iter().enumerate() {
+    for (i, line) in books.lines.iter().enumerate().filter(|(i, _)| !skip.contains(i)) {
         let (tax, held) = (is_tax(&line.memo), line.account == WITHHELD);
         let amount = if held { line.credit } else { -line.debit };
         if amount == 0 || !tax && !unclear(&line.memo) {
@@ -608,10 +610,112 @@ fn place(l: &Ledger, books: &Books, lag: bool) -> Placed {
 }
 
 /// 월이 없는 전표를 날짜의 달로 볼지 앞달로 볼지는 더 잘 맞는 쪽으로 정한다. 같으면 익월지급 여부를 따른다.
-fn best(l: &Ledger, books: &Books) -> Placed {
-    let (now, before) = (place(l, books, false), place(l, books, true));
+fn best(l: &Ledger, books: &Books, skip: &[usize]) -> Placed {
+    let (now, before) = (place(l, books, false, skip), place(l, books, true, skip));
     let later = if l.deferred { before.wrong() <= now.wrong() } else { before.wrong() < now.wrong() };
     if later { before } else { now }
+}
+
+/// 적요에 인정상여라고 적은 예수 전표들. 급여대장에 없는 소득이라 급여 세금과 비교하지 않고 알리기만 한다.
+/// 급여대장에 넣은 업체도 있으므로 빼서 맞던 칸이 틀어지면 쓰지 않는다. [PAY-D32]
+fn bonuses(l: &Ledger, books: &Books, notes: &mut Vec<String>) -> Vec<usize> {
+    let mut days: BTreeMap<NaiveDate, Vec<usize>> = BTreeMap::new();
+    for (i, x) in books.lines.iter().enumerate() {
+        let taken = x.account == WITHHELD && x.credit != 0 && x.date.year() == l.year;
+        if taken && is_tax(&x.memo) && flat(&x.memo).contains("인정상여") {
+            days.entry(x.date).or_default().push(i);
+        }
+    }
+    let mut skip = Vec::new();
+    for (date, lines) in days {
+        let next = [&skip[..], &lines].concat();
+        if best(l, books, &next).wrong() > best(l, books, &skip).wrong() {
+            continue;
+        }
+        let mut sums = [0; 2];
+        for i in &lines {
+            sums[is_local(&books.lines[*i].memo)] += books.lines[*i].credit;
+        }
+        notes.push(format!(
+            "{}/{} 인정상여 예수(소득세 {}원, 지방세 {}원)는 급여대장에 없는 세금이라 비교하지 않았습니다.",
+            date.month(),
+            date.day(),
+            num(sums[0]),
+            num(sums[1])
+        ));
+        skip = next;
+    }
+    skip
+}
+
+/// 연말정산을 다시 한 사람에게 추가로 받은 세금(소득세+지방세)과 금액이 똑같은 예수 전표들과 알림. 급여대장에는 없는 돈이다.
+/// 한 줄이거나 같은 날 줄의 합이다. 빼서 맞던 칸이 틀어지면 쓰지 않는다. [PAY-D30]
+/// `skip`은 이미 뺀 줄이고, 더 뺀 줄을 붙여 돌려준다.
+fn settled_again(
+    l: &Ledger,
+    prior: Option<&Ledger>,
+    books: &Books,
+    mut skip: Vec<usize>,
+    notes: &mut Vec<String>,
+) -> Vec<usize> {
+    let mut days: BTreeMap<NaiveDate, Vec<usize>> = BTreeMap::new();
+    let mut memos: BTreeMap<(NaiveDate, String), Vec<usize>> = BTreeMap::new();
+    let mut bundles = Vec::new();
+    for (i, x) in books.lines.iter().enumerate() {
+        let taken = x.account == WITHHELD && x.credit > 0 && x.date.year() == l.year;
+        if taken && is_tax(&x.memo) && !skip.contains(&i) {
+            bundles.push(vec![i]);
+            memos.entry((x.date, flat(&x.memo))).or_default().push(i);
+            days.entry(x.date).or_default().push(i);
+        }
+    }
+    bundles.extend(memos.into_values().chain(days.into_values()));
+    for (code, [prepaid, tax, local]) in l.settlement.iter().flat_map(|s| &s.each) {
+        let (first, more) = (l.first_settled(code), tax + local);
+        if first == 0 || first == *tax || more <= 0 {
+            continue;
+        }
+        let paid = prior.map(|p| p.employees.iter().find(|e| same_code(&e.code, code)).map_or(0, |e| e.withheld()));
+        if paid.is_some_and(|w| w + first != *prepaid) {
+            continue;
+        }
+        let same = |b: &&Vec<usize>| {
+            b.iter().map(|i| books.lines[*i].credit).sum::<i64>() == more && !b.iter().any(|i| skip.contains(i))
+        };
+        let Some(found) = bundles.iter().find(same) else { continue };
+        let next = [&skip[..], found].concat();
+        if best(l, books, &next).wrong() > best(l, books, &skip).wrong() {
+            continue;
+        }
+        let date = books.lines[found[0]].date;
+        let when = format!("{}/{} 예수 {}원", date.month(), date.day(), num(more));
+        if paid.is_none() {
+            notes.push(format!(
+                "{when}은 연말정산을 다시 한 사람의 추가 세금과 같습니다. {}년 급여대장이 장부에 있어야 확인됩니다.",
+                l.year - 1
+            ));
+            continue;
+        }
+        notes.push(format!(
+            "{when}은 연말정산을 다시 한 1명의 추가 세금(소득세 {}원, 지방세 {}원)과 같아 급여 세금에서 뺐습니다.",
+            num(*tax),
+            num(*local)
+        ));
+        skip = next;
+    }
+    skip
+}
+
+/// 전년도 연말정산현황에는 있고 올해 급여대장에는 없는 사람 수와 그 소득세·지방세 [PAY-D30]
+fn absent(l: &Ledger) -> (usize, [i64; 2]) {
+    let mut out = (0, [0; 2]);
+    let each = l.settlement.iter().flat_map(|s| &s.each);
+    for (_, [_, tax, local]) in each.filter(|(code, _)| !l.employees.iter().any(|e| same_code(&e.code, code))) {
+        out.0 += usize::from(*tax != 0 || *local != 0);
+        out.1[0] += tax;
+        out.1[1] += local;
+    }
+    out
 }
 
 pub fn check(l: &Ledger, books: &Books) -> Report {
@@ -626,7 +730,10 @@ pub fn check_with(l: &Ledger, prior: Option<&Ledger>, books: &Books) -> Report {
         "13700" => "가지급금",
         _ => "미수금",
     };
-    let Placed { mut slots, free, value, month } = best(l, books);
+    let prior = prior.filter(|p| p.year == l.year - 1);
+    let skip = bonuses(l, books, &mut out.notes);
+    let skip = settled_again(l, prior, books, skip, &mut out.notes);
+    let Placed { mut slots, free, value, month } = best(l, books, &skip);
     // 가지급금·미수금 줄이 놓인 세목. 적요가 아니라 맞은 칸을 따른다.
     let mut arose: BTreeMap<usize, [i64; 2]> = BTreeMap::new();
     let mut learn = |slots: &BTreeMap<Key, Slot>| {
@@ -637,8 +744,8 @@ pub fn check_with(l: &Ledger, prior: Option<&Ledger>, books: &Books) -> Report {
         }
     };
     learn(&slots);
-    if let Some(p) = prior.filter(|p| p.year == l.year - 1) {
-        learn(&best(p, books).slots);
+    if let Some(p) = prior {
+        learn(&best(p, books, &[]).slots);
     }
     for i in &free {
         let line = &books.lines[*i];
@@ -674,12 +781,18 @@ pub fn check_with(l: &Ledger, prior: Option<&Ledger>, books: &Books) -> Report {
     if recorded == 0 {
         slots.clear();
     }
+    let (gone, left) = absent(l);
+    let mut explained = Vec::new();
     for ((kind, month, tax), slot) in slots {
         if slot.payroll == 0 && slot.ledger() == 0 {
             continue;
         }
         out.compared += 1;
         if slot.gap() == 0 {
+            continue;
+        }
+        if kind == Income::YearEnd && slot.gap() == left[tax] {
+            explained.push(format!("{} {}원", TAX_NAMES[tax], num(left[tax])));
             continue;
         }
         let row = &l.v[month as usize];
@@ -699,6 +812,12 @@ pub fn check_with(l: &Ledger, prior: Option<&Ledger>, books: &Books) -> Report {
             })
             .collect();
         out.diffs.push(Diff { income, month, tax, payroll, ledger: payroll + slot.gap(), from: from.join("\n") });
+    }
+    if !explained.is_empty() {
+        out.notes.push(format!(
+            "연말정산 세금은 올해 급여대장에 없는 {gone}명의 연말정산 {}을 더하면 원장과 같습니다.",
+            explained.join(", ")
+        ));
     }
     out.diffs.sort_by_key(|d| (if d.month == 0 { 13 } else { d.month }, d.income, d.tax));
     out.unsure.sort_by_key(|u| u.date);

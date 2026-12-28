@@ -110,7 +110,7 @@ fn differing(c: &Comparison) -> Vec<(&str, Option<i64>, Option<i64>)> {
 #[test]
 fn the_year_end_report_is_kept_once_and_fills_the_result_cell() {
     let (mut db, mut b) = filled(true, true);
-    let s = b.ledger().settlement.unwrap();
+    let s = b.ledger().settlement.clone().unwrap();
     assert_eq!((s.people, s.pay, s.tax, s.local), (2, 12_000, -70, -10), "소계 줄은 세지 않는다");
     assert_eq!(b.output_pair("").unwrap().0.extra("D1"), Some(12_000));
     assert!(put(&mut db, &mut b, &[year_end("11999")]).unwrap_err().contains("총계가 다릅니다"));
@@ -138,13 +138,13 @@ fn a_deferred_half_matches_the_return_and_people_never_count_as_a_difference() {
         ("A10", 107, 20_100, 2),
         ("A99", 107, 20_100, 2),
     ];
-    let c = compare(&b, &filed(true, 1, 6, &rows)).unwrap();
+    let c = compare(&b, &filed(true, 1, 6, &rows), None).unwrap();
     assert_eq!(c.period, Period::First);
     assert_eq!(c.lines.iter().map(|l| l.code).collect::<Vec<_>>(), ["A01", "A03", "A04", "A10", "A99"]);
     assert_eq!((differing(&c), c.notes.as_slice()), (vec![], &[][..]));
 
     let second = [("A01", 1, 5400, 60), ("A03", 1, 5100, 12), ("A10", 2, 10_500, 72), ("A99", 2, 10_500, 71)];
-    let c = compare(&b, &filed(true, 7, 12, &second)).unwrap();
+    let c = compare(&b, &filed(true, 7, 12, &second), None).unwrap();
     assert_eq!(differing(&c), [("A99", Some(0), Some(1))]);
 }
 
@@ -152,7 +152,7 @@ fn a_deferred_half_matches_the_return_and_people_never_count_as_a_difference() {
 fn a_return_that_counts_daily_pay_by_payment_month_is_named_only_when_it_matches_exactly() {
     let (_db, b) = filled(true, true);
     for (from, to, pay, tax, told) in [(1, 6, 2100, 12, true), (1, 6, 2101, 12, false), (7, 12, 5700, 12, true)] {
-        let c = compare(&b, &filed(true, from, to, &[("A03", 6, pay, tax)])).unwrap();
+        let c = compare(&b, &filed(true, from, to, &[("A03", 6, pay, tax)]), None).unwrap();
         assert_eq!(c.notes.iter().any(|n| n.contains("지급월로 신고")), told, "{pay} {:?}", c.notes);
     }
 }
@@ -167,21 +167,21 @@ fn unknown_values_are_never_shown_as_equal() {
         6,
         &[("A01", 1, 900, 10), ("A04", 2, 12_000, -70), ("A10", 3, 12_900, -60), ("A99", 3, 12_900, -60)],
     );
-    let c = compare(&b, &f).unwrap();
+    let c = compare(&b, &f, None).unwrap();
     assert_eq!(differing(&c), [("A04", None, None), ("A10", None, None), ("A99", None, None)]);
     assert!(c.notes.iter().any(|n| n.contains("전년도 연말정산현황이 없습니다")), "{:?}", c.notes);
     assert!(c.notes.iter().any(|n| n.contains("들어오지 않은 자료") && n.contains("월별 급여대장")));
     f.rows[0].values[1] = Err("읽지 못함".into());
-    assert_eq!(differing(&compare(&b, &f).unwrap())[0].0, "A01");
+    assert_eq!(differing(&compare(&b, &f, None).unwrap())[0].0, "A01");
 }
 
 #[test]
 fn another_cycle_or_year_is_not_compared() {
     let (_db, b) = filled(true, false);
-    assert!(compare(&b, &filed(false, 3, 4, &[])).unwrap_err().contains("매월"));
+    assert!(compare(&b, &filed(false, 3, 4, &[]), None).unwrap_err().contains("매월"));
     let mut f = filed(true, 1, 6, &[]);
     f.paid.0 = 2024;
-    assert!(compare(&b, &f).unwrap_err().contains("2024년"));
+    assert!(compare(&b, &f, None).unwrap_err().contains("2024년"));
 }
 
 #[test]
@@ -194,10 +194,10 @@ fn monthly_returns_use_the_month_they_name_and_take_the_settlement_where_it_was_
         ("A10", 4, 13_100, -58),
         ("A99", 4, 13_100, 0),
     ];
-    let c = compare(&b, &filed(false, 2, 3, &feb)).unwrap();
+    let c = compare(&b, &filed(false, 2, 3, &feb), None).unwrap();
     assert_eq!((c.period, differing(&c)), (Period::Month(2), vec![]));
     let mar = [("A01", 1, 900, 10), ("A03", 1, 300, 2), ("A10", 2, 1200, 12), ("A99", 2, 1200, 12)];
-    assert!(differing(&compare(&b, &filed(false, 3, 3, &mar)).unwrap()).is_empty());
+    assert!(differing(&compare(&b, &filed(false, 3, 3, &mar), None).unwrap()).is_empty());
 }
 
 // [PAY-D20] [PAY-D21]
@@ -221,9 +221,55 @@ fn year_end_pay_includes_reported_untaxed_pay_and_a_refund_never_lowers_the_tota
         ("A30", 3, 1800, 45),
         ("A99", 6, 15_040, 45),
     ];
-    let c = compare(&b, &filed(false, 2, 2, &feb)).unwrap();
+    let c = compare(&b, &filed(false, 2, 2, &feb), None).unwrap();
     assert_eq!((differing(&c), c.notes.as_slice()), (vec![], &[][..]));
     assert_eq!(b.output_pair("").unwrap().0.extra("D1"), Some(12_000), "결과표는 총급여 그대로");
+}
+
+// [PAY-D29]
+#[test]
+fn a_person_settled_again_adds_the_first_settlement_only_when_the_prepaid_tax_proves_it() {
+    // 전년도 급여대장 소득세 10×12, 2월 첫 정산 -70, 다시 정산해 기납부세액 50, 추가로 낼 세금 500
+    let report = |prepaid: &str| {
+        let mut rows = text(&[
+            &["No", "사원코드", "총급여", "제출비과세(현)", "주현소득세", "차감소득세"],
+            &["", "사원명", "", "", "", "차감지방소득세"],
+            &["", "정산년월", "", "제출비과세(종전+납세)"],
+        ]);
+        rows.extend(text(&[&["1", "01", "20000", "0", prepaid, "500"], &["", "가상갑"], &["", "2025-02"]]));
+        rows.extend(text(&[&["", "총  계", "20000", "0", prepaid, "500"], &[""], &["", "1명"]]));
+        sheet(SETTLEMENT, 2024, 0, rows)
+    };
+    let feb = [("A01", 1, 900, 10), ("A04", 2, 20_000, 430), ("A10", 3, 20_900, 440), ("A99", 3, 20_900, 440)];
+    let feb = filed(false, 2, 3, &feb);
+    let office = || Office { code: "A".into(), name: "가상상사".into() };
+    let mut db = Store::open(Path::new(":memory:")).unwrap();
+    let mut last = db.load(office(), 2024, false, false).unwrap();
+    let year = |y| (1..=12).map(|m| salary(y, m)).collect::<Vec<_>>();
+    db.change(&mut last, Change::Import(Period::All, Batch { files: &year(2024)[..11], ..Default::default() }))
+        .unwrap();
+    assert_eq!(db.withheld("A", 2024).unwrap(), None, "한 달이라도 없으면 확인하지 않는다");
+    db.change(&mut last, Change::Import(Period::All, Batch { files: &year(2024)[11..], ..Default::default() }))
+        .unwrap();
+    let prior = db.withheld("A", 2024).unwrap().unwrap();
+    assert_eq!(prior, [("01".to_string(), 120)]);
+
+    for (prepaid, prior, same, told) in [
+        ("50", Some(&prior[..]), true, "더해 비교했습니다"),
+        ("51", Some(&prior[..]), false, "급여대장은 -70원"),
+        ("120", Some(&prior[..]), false, "급여대장은 -70원"),
+        ("50", None, false, "2024년 급여대장 12개월"),
+    ] {
+        let mut b = db.load(office(), 2025, false, false).unwrap();
+        let mut files = year(2025);
+        files.push(report(prepaid));
+        let batch = Batch { files: &files, empty_types: &[1, 2, 3, 4, 5, 6], ..Default::default() };
+        db.change(&mut b, Change::Import(Period::All, batch)).unwrap();
+        let c = compare(&b, &feb, prior).unwrap();
+        assert_eq!(differing(&c).is_empty(), same, "{prepaid} {:?}", differing(&c));
+        assert!(c.notes.iter().any(|n| n.contains(told)), "{prepaid} {:?}", c.notes);
+        assert!(!same || c.notes.len() == 1, "{:?}", c.notes);
+    }
 }
 
 #[test]
@@ -246,7 +292,7 @@ fn a_first_return_is_checked_against_the_filed_values_and_an_amended_one_against
     for (i, v) in [(0, 5500), (3, 19_600), (4, 19_600)] {
         amended.rows[i].values[1] = Ok(v);
     }
-    assert_eq!(compare(&b, &first).unwrap().basis, "장부의 지금 값");
+    assert_eq!(compare(&b, &first, None).unwrap().basis, "장부의 지금 값");
     let review = b.review("").unwrap().0;
     db.change(&mut b, Change::Close(Period::First, &review)).unwrap();
 
@@ -258,7 +304,7 @@ fn a_first_return_is_checked_against_the_filed_values_and_an_amended_one_against
     let batch = Batch { files: &[jan], ..Default::default() };
     db.change(&mut b, Change::Import(Period::First, batch)).unwrap();
     let same = |b: &Book| {
-        let (f, a) = (compare(b, &first).unwrap(), compare(b, &amended).unwrap());
+        let (f, a) = (compare(b, &first, None).unwrap(), compare(b, &amended, None).unwrap());
         assert_eq!((f.basis, differing(&f)), ("마감한 당초 신고값", vec![]));
         assert_eq!((a.basis, differing(&a)), ("정정값", vec![]));
     };
@@ -292,7 +338,7 @@ fn business_pay_split_across_halves_is_compared_where_it_was_paid_and_a_correcti
     let business = |b: &Book, months: (u32, u32), amended: bool, pay: i64, tax: i64| {
         let mut f = filed(true, months.0, months.1, &[("A30", 9, pay, tax)]);
         f.amended = amended;
-        compare(b, &f).unwrap().lines.iter().find(|l| l.code == "A30").unwrap().matches()
+        compare(b, &f, None).unwrap().lines.iter().find(|l| l.code == "A30").unwrap().matches()
     };
     assert!(business(&b, (1, 6), false, 1300, 30) && business(&b, (7, 12), false, 500, 15));
 
@@ -332,7 +378,7 @@ fn retirement_pay_goes_to_the_return_of_the_month_it_was_paid() {
             ("퇴직소득 하반기 계 + 9,000", [Some(9000), Some(90), Some(9)]),
         ]
     );
-    let c = compare(&b, &filed(true, 7, 12, &[("A20", 1, 9000, 90)])).unwrap();
+    let c = compare(&b, &filed(true, 7, 12, &[("A20", 1, 9000, 90)]), None).unwrap();
     assert!(c.lines.iter().find(|l| l.code == "A20").unwrap().matches());
     assert!(b.review("").is_ok());
 
