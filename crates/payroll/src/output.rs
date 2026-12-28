@@ -763,7 +763,7 @@ fn slice_columns(ws: &mut Element, keep: &[usize]) {
                     let text = moved(&f.text());
                     f.remove_nodes();
                     f.children.push(Node::Text(text));
-                    if let Some(r) = f.attr("ref").map(&moved) {
+                    if let Some(r) = f.attr("ref").map(moved) {
                         f.set_attr("ref", r);
                     }
                 }
@@ -785,7 +785,7 @@ fn slice_columns(ws: &mut Element, keep: &[usize]) {
             Node::Text(_) => true,
         });
         for m in merges.elements_mut() {
-            if let Some(r) = m.attr("ref").map(&moved) {
+            if let Some(r) = m.attr("ref").map(moved) {
                 m.set_attr("ref", r);
             }
         }
