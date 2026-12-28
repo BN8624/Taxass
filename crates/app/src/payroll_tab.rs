@@ -13,6 +13,7 @@ use std::time::Duration;
 
 mod ask;
 mod ledger_check;
+mod print;
 mod receive;
 mod return_check;
 
@@ -151,6 +152,7 @@ pub struct PayrollTab {
     error: String,
     zoom: f32,
     preview: Option<Rendered>,
+    printing: Option<print::Job>,
     queued: receive::Queued,
     show_extension: bool,
     diagnose: crate::diagnose::Panel,
@@ -193,6 +195,7 @@ impl Default for PayrollTab {
             error: String::new(),
             zoom: 1.,
             preview: None,
+            printing: None,
             queued: Default::default(),
             show_extension: false,
             diagnose: Default::default(),
@@ -239,36 +242,6 @@ fn confirm(title: &str, text: impl Into<String>) -> bool {
         .set_level(rfd::MessageLevel::Warning)
         .show()
         == rfd::MessageDialogResult::Yes
-}
-
-#[cfg(test)]
-fn shell_print(_: &std::path::Path) -> Result<(), String> {
-    Ok(())
-}
-
-// 탐색기의 '인쇄'와 같다: 엑셀이 기본 프린터로 찍고 닫는다.
-#[cfg(all(windows, not(test)))]
-fn shell_print(path: &std::path::Path) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
-    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
-    let verb = wide("print".as_ref());
-    let file = wide(path.as_os_str());
-    // SAFETY: 두 문자열은 0으로 끝나고 호출 동안 살아 있다.
-    let result = unsafe {
-        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_HIDE)
-    };
-    if result as usize > 32 {
-        Ok(())
-    } else {
-        Err("인쇄를 보내지 못했습니다. 엑셀이 설치돼 있는지 확인하세요.".into())
-    }
-}
-
-#[cfg(all(not(windows), not(test)))]
-fn shell_print(_: &std::path::Path) -> Result<(), String> {
-    Err("인쇄는 윈도우에서만 됩니다.".into())
 }
 
 fn confirm_reopen(company: &str, year: i32, p: Period) -> bool {
@@ -443,15 +416,23 @@ impl PayrollTab {
 
     // 저장과 같은 결과를 임시 폴더에 만들어 기본 프린터로 바로 보낸다. 결과에 사무실 프린터(코니카)의
     // 트레이1 설정이 들어 있어 기본 프린터가 그 프린터면 트레이1에서 나온다.
-    fn print(&mut self) -> Result<(), String> {
+    fn print(&mut self, ctx: &egui::Context) -> Result<(), String> {
         if !confirm("결과 인쇄", format!("{}을(를) 기본 프린터로 인쇄할까요?", self.company)) {
             return Ok(());
         }
         let dir = std::env::temp_dir().join("Taxass 인쇄");
         let path = self.print_copy(&dir)?;
-        shell_print(&path)?;
-        self.status = "인쇄를 보냈습니다. 엑셀이 잠깐 열렸다 닫힐 수 있습니다.".into();
+        self.printing = Some(print::start(ctx, &path));
+        self.status = "인쇄를 보내는 중입니다.".into();
         Ok(())
+    }
+
+    fn poll_print(&mut self) {
+        if let Some(r) = print::poll(&mut self.printing) {
+            self.status =
+                if r.is_ok() { "모든 탭을 기본 프린터로 보냈습니다.".into() } else { String::new() };
+            self.notify(r);
+        }
     }
 
     // 인쇄용 사본. 이전 사본은 지우되, 아직 인쇄 중이라 잠긴 것은 남겨 둔다.
@@ -500,8 +481,8 @@ impl PayrollTab {
                 let r = self.save();
                 self.notify(r);
             }
-            if ui.add_enabled(on, egui::Button::new("결과 인쇄")).clicked() {
-                let r = self.print();
+            if ui.add_enabled(on && self.printing.is_none(), egui::Button::new("결과 인쇄")).clicked() {
+                let r = self.print(ui.ctx());
                 self.notify(r);
             }
         });
@@ -550,6 +531,7 @@ impl PayrollTab {
         }
         self.wehago();
         self.poll_fetch();
+        self.poll_print();
         self.ask_ui(ui.ctx());
         let busy = self.fetch.wait.is_some();
         ui.ctx().request_repaint_after(Duration::from_millis(if busy { 300 } else { 1000 }));

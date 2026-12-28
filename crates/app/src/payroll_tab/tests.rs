@@ -520,6 +520,28 @@ fn print_copy_is_the_saved_result_in_its_own_folder() {
 }
 
 #[test]
+fn printing_runs_behind_the_window_and_reports_when_it_ends() {
+    let mut t = tab();
+    t.change(Change::Import(Period::All, Batch { files: &[Sheet::read(&sal(1)).unwrap()], ..Default::default() }))
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = t.print_copy(dir.path()).unwrap();
+    for (path, told, failed) in [(path, "모든 탭", false), (dir.path().join("없음.xlsx"), "", true)] {
+        t.printing = Some(print::start(&egui::Context::default(), &path));
+        for _ in 0..200 {
+            t.poll_print();
+            if t.printing.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(t.printing.is_none());
+        assert!(t.status.starts_with(told) && t.status.is_empty() == failed, "{}", t.status);
+        assert_eq!(!t.error.is_empty(), failed, "{}", t.error);
+    }
+}
+
+#[test]
 fn changed_queued_source_never_updates_the_book_after_confirmation() {
     let mut t = tab();
     let dir = tempfile::tempdir().unwrap();
