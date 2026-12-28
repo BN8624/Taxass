@@ -1,3 +1,4 @@
+#![allow(clippy::needless_range_loop)]
 use chrono::NaiveDate;
 use payroll::Ledger;
 use payroll::review::{Employee, EmployeeMonth};

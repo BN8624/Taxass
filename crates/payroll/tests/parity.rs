@@ -1,5 +1,6 @@
 //! 원본 Payroll(C#)과의 비교. `fixtures/<묶음>`의 가짜 원천 자료를 원본이 처리한 결과
 //! (`expected.xlsx` 또는 `expected-error.txt`, tools/payroll-parity로 생성)와 Rust 결과를 맞춘다.
+#![allow(clippy::needless_range_loop)]
 
 mod support;
 
