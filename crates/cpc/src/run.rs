@@ -321,6 +321,9 @@ fn process(
         }
         let amount = parse::parse_amount(cell);
         if !amount.ok {
+            if matches!(cell, parse::Cell::Text(text) if text.contains(',')) {
+                return Err(format!("{date} 원본 금액의 쉼표 위치를 확인하세요."));
+            }
             invalid_amounts += 1;
         }
         let i = *index.entry(date).or_insert_with(|| {

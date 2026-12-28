@@ -42,7 +42,6 @@ static RE_YY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([0-9]{2})[./-]([0-9]{1,2})[./-]([0-9]{1,2})(?:[ T].*)?$").unwrap());
 static RE_ACCOUNTING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\(([\s\S]*)\)\s*(?:원)?$").unwrap());
 static RE_CURRENCY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[₩￦$€£¥원]").unwrap());
-static RE_SEPARATORS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s,]").unwrap());
 static RE_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9]+(?:\.[0-9]+)?$").unwrap());
 
 /// 2자리 연도: 00–69 → 2000–2069, 70–99 → 1970–1999
@@ -184,7 +183,9 @@ pub fn parse_amount(cell: &Cell) -> Amount {
     }
 
     let s = RE_CURRENCY.replace_all(&s, "");
-    let s = RE_SEPARATORS.replace_all(&s, "");
+    let Some(s) = taxass_money::ungroup(s.trim()) else {
+        return Amount::FAIL;
+    };
     if s.is_empty() || s == "." || s == "-" || !RE_NUMBER.is_match(&s) {
         return Amount::FAIL;
     }
@@ -318,6 +319,7 @@ mod tests {
         let ok = |v: f64| Amount { ok: true, value: v };
         let pa = |s: &str| parse_amount(&t(s));
         assert_eq!(parse_amount(&Cell::Number(1000.0)), ok(1000.0));
+        assert_eq!(pa("1,0,00"), Amount::FAIL);
         assert_eq!(pa("1,000"), ok(1000.0));
         assert_eq!(pa("₩1,000"), ok(1000.0));
         assert_eq!(pa("₩ 1,000"), ok(1000.0));

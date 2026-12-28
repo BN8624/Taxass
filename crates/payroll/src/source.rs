@@ -388,9 +388,10 @@ pub fn parse_won(text: &str) -> Option<i64> {
         neg = s.ends_with('-');
         s = rest.trim_end();
     }
-    let (int_part, frac) = match s.split_once('.') {
+    let clean = taxass_money::ungroup(s)?;
+    let (int_part, frac) = match clean.split_once('.') {
         Some((i, f)) => (i, f),
-        None => (s, ""),
+        None => (clean.as_ref(), ""),
     };
     if !frac.chars().all(|c| c.is_ascii_digit()) {
         return None;
@@ -398,14 +399,13 @@ pub fn parse_won(text: &str) -> Option<i64> {
     if !(int_part.starts_with(|c: char| c.is_ascii_digit()) || int_part.is_empty() && !frac.is_empty()) {
         return None;
     }
-    if !int_part.chars().all(|c| c.is_ascii_digit() || c == ',') {
+    if !int_part.bytes().all(|c| c.is_ascii_digit()) {
         return None;
     }
     if frac.chars().any(|c| c != '0') {
         return None; // 정수가 아니다
     }
-    let digits: String = int_part.chars().filter(char::is_ascii_digit).collect();
-    let digits = digits.trim_start_matches('0');
+    let digits = int_part.trim_start_matches('0');
     if digits.len() > 15 {
         return None;
     }
@@ -432,6 +432,7 @@ mod tests {
 
     #[test]
     fn won_parsing_like_dotnet() {
+        assert_eq!(parse_won("1,0,00"), None);
         assert_eq!(parse_won("1,234,567"), Some(1_234_567));
         assert_eq!(parse_won("-500"), Some(-500));
         assert_eq!(parse_won("500-"), Some(-500));

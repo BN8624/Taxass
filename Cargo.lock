@@ -768,6 +768,7 @@ dependencies = [
  "scraper",
  "serde",
  "serde_json",
+ "taxass-money",
  "tempfile",
  "tokio",
  "url",
@@ -1058,6 +1059,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "taxass-money",
  "zip",
 ]
 
@@ -2898,6 +2900,7 @@ dependencies = [
  "chrono",
  "rust_xlsxwriter",
  "sha2 0.11.3",
+ "taxass-money",
 ]
 
 [[package]]
@@ -3892,6 +3895,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "taxass-money",
  "zip",
 ]
 
@@ -5346,6 +5350,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "taxass-money"
+version = "0.1.0"
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5814,6 +5822,7 @@ dependencies = [
  "rust_xlsxwriter",
  "serde",
  "serde_json",
+ "taxass-money",
  "ttf-parser",
  "zip",
 ]
@@ -7152,6 +7161,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "tao",
+ "taxass-money",
  "tempfile",
  "uuid",
  "windows",

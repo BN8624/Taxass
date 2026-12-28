@@ -233,8 +233,7 @@ fn read_bytes(bytes: &[u8], period: Option<Period>) -> Result<Table> {
             let header = key(&headers[i]);
             if (header.ends_with("금액") || header.ends_with("수수료") || header.ends_with("환급금"))
                 && let Data::String(text) = value
-                && let Ok(number) = text.replace([',', ' '], "").parse::<f64>()
-                && number.is_finite()
+                && let Some(number) = parse_money(text)
             {
                 *value = Data::Float(number);
             }
@@ -244,21 +243,7 @@ fn read_bytes(bytes: &[u8], period: Option<Period>) -> Result<Table> {
 }
 
 fn parse_money(text: &str) -> Option<f64> {
-    let text = text.trim();
-    if text.contains(',') {
-        let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
-        let whole = unsigned.split('.').next()?;
-        let mut groups = whole.split(',');
-        let first = groups.next()?;
-        if !(1..=3).contains(&first.len())
-            || !first.bytes().all(|b| b.is_ascii_digit())
-            || !groups.all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
-            || unsigned.split_once('.').is_some_and(|(_, fraction)| !fraction.bytes().all(|b| b.is_ascii_digit()))
-        {
-            return None;
-        }
-    }
-    text.replace(',', "").parse::<f64>().ok().filter(|value| value.is_finite())
+    taxass_money::ungroup(text.trim())?.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
 pub fn validate_period(path: &Path, period: Period) -> Result<[u8; 32]> {

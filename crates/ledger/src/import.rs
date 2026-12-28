@@ -240,11 +240,11 @@ pub(crate) fn won(cell: &Data) -> Result<i64> {
         Data::Float(f) if f.fract() == 0.0 && f.abs() <= EXCEL_INTEGER as f64 => Some(*f as i64),
         Data::String(s) if s.trim().is_empty() => Some(0),
         Data::String(s) => {
-            let s = s.trim().replace([',', ' '], "");
-            if let Some(s) = s.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
-                s.parse::<i64>().ok().and_then(i64::checked_neg)
+            let s = s.trim();
+            if let Some(n) = s.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+                taxass_money::ungroup(n.trim()).and_then(|v| v.parse::<i64>().ok()).and_then(i64::checked_neg)
             } else {
-                s.parse().ok()
+                taxass_money::ungroup(s).and_then(|v| v.parse().ok())
             }
         }
         _ => None,
@@ -990,6 +990,11 @@ mod tests {
     use super::*;
     use rust_xlsxwriter::Workbook;
 
+    #[test]
+    fn grouped_won_requires_thousands() {
+        assert!(won(&Data::String("1,0,00".into())).is_err());
+        assert_eq!(won(&Data::String("(1,000)".into())).unwrap(), -1000);
+    }
     #[test]
     fn reads_other_accounts_and_reports_transactions_without_a_vendor_code() -> Result<()> {
         let mut ledger = Workbook::new();

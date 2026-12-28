@@ -108,16 +108,7 @@ fn required_number(d: &Data, column: &str, row: usize) -> Result<f64> {
         Data::Int(i) => Some(*i as f64),
         Data::String(s) => {
             let t = s.trim();
-            let unsigned = t.strip_prefix(['-', '+']).unwrap_or(t);
-            let integer = unsigned.split('.').next().unwrap_or("");
-            let mut groups = integer.split(',');
-            let first = groups.next().unwrap_or("");
-            let grouped_correctly = !t.contains(',')
-                || ((1..=3).contains(&first.len())
-                    && first.bytes().all(|b| b.is_ascii_digit())
-                    && groups.all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
-                    && !unsigned[integer.len()..].contains(','));
-            if grouped_correctly { t.replace(',', "").parse::<f64>().ok() } else { None }
+            taxass_money::ungroup(t).and_then(|v| v.parse::<f64>().ok())
         }
         _ => None,
     };

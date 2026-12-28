@@ -231,7 +231,7 @@ fn parse_amount(v: &Value, sheet: &str, row: u32, column: &str) -> Result<Decima
         )),
         Value::Number(n) => parse_decimal(&number_text(*n)).ok_or_else(invalid),
         other => {
-            let mut text = clean_text(other).replace(',', "");
+            let mut text = clean_text(other);
             if text.is_empty() {
                 return Err(format!(
                     "금액 형식 오류. 시트={sheet}, 행={row}, 열={column}, 값은 비어 있습니다. 원본 상세 거래의 금액을 확인하세요."
@@ -240,7 +240,7 @@ fn parse_amount(v: &Value, sheet: &str, row: u32, column: &str) -> Result<Decima
             if text.starts_with('(') && text.ends_with(')') && text.len() >= 2 {
                 text = format!("-{}", &text[1..text.len() - 1]);
             }
-            parse_decimal(&text).ok_or_else(invalid)
+            parse_decimal(&taxass_money::ungroup(&text).ok_or_else(invalid)?).ok_or_else(invalid)
         }
     }
 }
@@ -707,6 +707,7 @@ mod tests {
     #[test]
     fn amounts() {
         let a = |v: Value| parse_amount(&v, "S", 1, "공급가액");
+        assert!(a(s("1,0,00")).is_err());
         assert_eq!(a(s("1,234")), Ok(Decimal::from(1234)));
         assert_eq!(a(s("(500)")), Ok(Decimal::from(-500)));
         assert_eq!(a(Value::Number(12.5)), Ok("12.5".parse().unwrap()));
