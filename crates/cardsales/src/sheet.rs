@@ -207,7 +207,7 @@ fn records_with_styles(range: &Range<Data>, source: Option<(&[u8], usize)>) -> R
                     } else {
                         None
                     };
-                    displayed.map_or_else(|| Approval::Held { source_row: source_row as u32, raw }, Approval::Known)
+                    displayed.map_or(Approval::Held { source_row: source_row as u32, raw }, Approval::Known)
                 }
             },
             card_company: cell_text(get(c_co)),
