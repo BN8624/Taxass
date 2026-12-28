@@ -5,7 +5,7 @@ use payroll::filing::{
     Period::{self, *},
     Status, Store,
 };
-use payroll::{DAILY, EXITS, Ledger, MONTHLY, RETIREMENT, Sheet};
+use payroll::{BUSINESS, DAILY, EXITS, Ledger, MONTHLY, OTHER, RETIREMENT, Sheet};
 use std::path::{Path, PathBuf};
 
 fn company(code: &str) -> Office {
@@ -1164,4 +1164,70 @@ fn a_book_whose_december_was_filed_next_year_is_not_overwritten() {
     assert!(db.saved("A", 2024).unwrap().unwrap().guarded);
     assert!(db.blank_over("A", 2024, true, false).is_err());
     assert!(db.saved("A", 2023).unwrap().is_none());
+}
+
+/// (귀속년월, 지급일) 줄마다 1000원씩인 사업·기타소득 자료
+fn income_sheet(kind: &'static str, lines: &[(&str, &str)]) -> Sheet {
+    let head = if kind == OTHER {
+        ["소득자명", "주민(사업자)등록번호", "", "귀속년월", "지급년월일", "지급금액", "소득/법인세", "지방소득세"]
+    } else {
+        ["소득자명", "주민(외국인)등록번호", "", "귀속년월", "지급년월일", "지급액", "소득세", "지방소득세"]
+    };
+    let mut rows = vec![head.map(String::from).to_vec()];
+    rows.extend(
+        lines.iter().map(|(a, p)| ["가상을", "800101-*******", "", a, p, "1000", "30", "3"].map(String::from).to_vec()),
+    );
+    sheet(kind, 0, rows)
+}
+
+#[test]
+fn income_paid_in_a_later_month_is_accepted_after_a_close_unless_it_changes_the_closed_half() {
+    let months = |m: &[u8]| m.iter().map(|&m| Period::Month(m)).collect::<Vec<_>>();
+    let (jan, feb) = (("2024-01", "2024-01-25"), ("2024-02", "2024-02-25"));
+    let (june, oct) = (("2024-06", "2024-06-25"), ("2024-10", "2024-11-10"));
+    let (june_later, june_too) = (("2024-06", "2024-07-10"), ("2024-06", "2024-06-30"));
+    let dec = ("2024-12", "2025-01-10");
+    // (반기 여부, 마감, 마감 전 자료, 마감 뒤 자료, 받아들이는지)
+    let cases = [
+        (false, months(&[1, 2]), vec![jan, feb], vec![jan, feb, ("2024-03", "2024-04-10")], true),
+        (false, months(&[1, 2]), vec![("2024-01", "2024-02-10")], vec![("2024-01", "2024-02-10"), june], true),
+        (true, vec![First], vec![jan, feb], vec![jan, feb, oct], true),
+        (true, vec![First], vec![jan, june], vec![jan, june, oct], true),
+        (true, vec![First], vec![jan], vec![jan, june_later], true),
+        // 마감한 상반기 계의 6월분이 빠지거나 새로 드는 자료
+        (true, vec![First], vec![jan, june], vec![jan, june, june_later], false),
+        (true, vec![First], vec![jan], vec![jan, june_too, june_later], false),
+        (true, vec![First], vec![("2024-01", "2024-02-10")], vec![("2024-01", "2024-02-10"), june], false),
+        // 마감한 하반기 계의 12월분
+        (true, vec![Second], vec![jan, ("2024-12", "2024-12-20")], vec![jan, dec], false),
+    ];
+    for (kind, k) in [(BUSINESS, 2), (OTHER, 3)] {
+        for (i, (semiannual, closed, before, after, accepted)) in cases.iter().enumerate() {
+            let column = 13 + 4 * (k - 1) + 1;
+            let types: Vec<usize> = (1..=6).filter(|&t| t != k).collect();
+            let run = |shut: &[Period]| {
+                let mut db = Store::open(Path::new(":memory:")).unwrap();
+                let mut b = db.load(company("A"), 2024, *semiannual, false).unwrap();
+                let every: Vec<u32> = (1..=12).collect();
+                import(&mut db, &mut b, All, &[income_sheet(kind, before)], &every, &types);
+                for &p in shut {
+                    close(&mut db, &mut b, p);
+                }
+                let files = [income_sheet(kind, after)];
+                let result = db.change(&mut b, Change::Import(All, Batch { files: &files, ..Default::default() }));
+                (result, b)
+            };
+            let (result, b) = run(closed);
+            if *accepted {
+                result.unwrap();
+                let (_, open) = run(&[]);
+                let values = |b: &Book| (0..=12).map(|m| b.ledger().v[m][column].unwrap_or(0)).collect::<Vec<_>>();
+                assert_eq!(values(&b), values(&open), "{kind} {i}: 마감하지 않고 받은 것과 같다");
+                assert_eq!(values(&b).iter().sum::<i64>(), 1000 * after.len() as i64, "{kind} {i}");
+                assert_eq!(b.original().unwrap().v, b.ledger().v, "{kind} {i}: 신고분은 그대로다");
+            } else {
+                assert!(result.unwrap_err().contains("지급 반기 경계"), "{kind} {i}");
+            }
+        }
+    }
 }

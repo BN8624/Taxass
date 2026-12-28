@@ -143,11 +143,7 @@ impl Data {
             2 | 3 => self.ledger.paid_later[kind - 2].as_ref().map(|p| p.halves).unwrap_or(Halves::SAME_MONTH),
             _ => Halves::SAME_MONTH,
         };
-        match halves.half(m) {
-            1 => 6,
-            2 => 12,
-            _ => 13,
-        }
+        half_column(halves, m)
     }
 
     fn rebuild(&mut self, mask: &Mask) -> Result<()> {
@@ -263,7 +259,17 @@ impl Data {
             let old = &self.ledger.paid_later[k - 2];
             let new = &fresh.paid_later[k - 2];
             let boundary = |d: &Option<crate::PaidLater>| d.as_ref().map_or(Halves::SAME_MONTH, |v| v.halves);
-            if !sheets.is_empty() && boundary(old) != boundary(new) && scope.locked.iter().any(|x| *x) {
+            let c = 13 + 4 * (k - 1);
+            let filled = |l: &Ledger, m: usize| l.v[m][c..c + 4].iter().any(|v| v.unwrap_or_default() != 0);
+            // 경계가 바뀌어도 마감한 계에 들거나 빠지는 금액이 없으면 막지 않는다. 월별 신고에는 반기 계가 없다.
+            let disturbs = |m: usize| {
+                let (from, to) = (half_column(boundary(old), m), half_column(boundary(new), m));
+                let split = || new.iter().flat_map(|p| &p.crossing).any(|x| x.row(self.ledger.year) == m);
+                from != to
+                    && (scope.locked[from] && (filled(&self.ledger, m) || split())
+                        || scope.locked[to] && (filled(&self.ledger, m) || filled(&fresh, m)))
+            };
+            if !sheets.is_empty() && self.ledger.semiannual && (0..=12).any(disturbs) {
                 return Err(format!(
                     "{}의 지급 반기 경계가 마감 당시와 다릅니다. 원천의 지급일을 확인하세요.",
                     TYPES[k]
@@ -659,6 +665,15 @@ fn safe_name(name: &str) -> String {
 }
 
 type Mask = [[bool; 13]; KINDS];
+
+/// 반기 신고에서 귀속월이 들어가는 마감 칸: 6 상반기, 12 하반기, 13 다음 해
+fn half_column(halves: Halves, month: usize) -> usize {
+    match halves.half(month) {
+        1 => 6,
+        2 => 12,
+        _ => 13,
+    }
+}
 
 #[derive(Clone)]
 struct Scope {
