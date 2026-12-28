@@ -76,6 +76,7 @@
 | 급여-C5-04 | 익월지급을 위하고에서 받음 | 전년 12월도 함께 받음. 이어받은 이월은 다시 묻지 않고, 비었거나 못 받으면 미입력으로 알림 | 같음 | 파일·로그 | `receiving_deferred_pay_also_brings_the_prior_december`, ext `익월지급이면 전년도 12월 급여대장도` |
 | 급여-C5-05 | 익월지급, 일용직을 급여 귀속월에 맞춰 신고 | 전년 12월~5월·6~11월로 묶고 12월은 따로. 전년 12월 일용직이 없거나 못 받으면 확인 전까지 상반기 마감이 막힘 | 같음 | 파일·창 | `daily_pay_can_follow_the_salary_months_with_last_december_in_the_first_half`, `the_first_half_waits_for_last_december_daily_pay_and_the_next_year_inherits_it`, ext `급여 귀속월에 맞추는 업체는` |
 | 급여-C5-06 | 월별 신고이면서 익월지급 | 달별 급여는 그대로, 퇴사월만 정산월보다 한 달 앞. 전년 12월 대장은 요구하지 않음 | 같음 | 파일·창 | `monthly_filing_with_next_month_pay_moves_only_the_leavers`, `monthly_filing_can_choose_next_month_pay`, ext `월별 익월지급은` |
+| 급여-C5-12 | 마감한 뒤 귀속월과 다른 달에 지급한 사업·기타소득이 들어와 반기 계의 경계가 바뀜 | 월별 신고이거나 마감한 계의 금액이 그대로면 통과. 마감한 계에서 빠지거나 새로 들 금액이 있으면 막힘 | 같음 | 창 | `income_paid_in_a_later_month_is_accepted_after_a_close_unless_it_changes_the_closed_half` |
 | 급여-C5-07 | 같은 귀속월 정기신고가 지급월별로 둘 | 더해서 한 번 대조. 반기로 보지 않음 | 같음 | 창 | `split_returns_of_one_month_are_added_before_comparing`, ext `같은 귀속월을 두 달에 걸쳐` |
 | 급여-C5-08 | 인정상여 등으로 연말정산을 다시 한 사람 | 기납부세액으로 확인될 때만 첫 정산분을 더해 비교. 아니면 다름으로 두고 알림 | 같음 | 창 | `a_person_settled_again_adds_the_first_settlement_only_when_the_prepaid_tax_proves_it` |
 | 급여-C5-09 | 다시 정산한 추가 세금이나 올해 급여대장에 없는 사람의 환급이 원장에 있음 | 금액이 1원까지 같으면 맞음으로 보고 안내. 아니면 다름 | 같음 | 창 | `tax_collected_after_settling_again_is_not_april_pay_only_when_proven_to_the_won`, `a_year_end_refund_of_someone_missing_from_this_years_payroll_explains_the_gap` |
@@ -183,6 +184,7 @@
 | 카드-C4-03 | 다음 쪽이 남음 | 막힘 | 같음 | 로그 | `announced_next_page_is_not_a_complete_summary` |
 | 카드-C4-04 | 일별 요약과 상세의 순액·매입일 다름 | 막힘 | 같음 | 로그 | `monthly_total_does_not_hide_wrong_purchase_days_or_daily_amounts`. 시험 없음: 순액은 같고 건수만 다름 |
 | 카드-C4-05 | 이번 달이나 미래 달이 든 기간 | 어제까지만 받고 미래 달은 뺌. 파일 이름은 달만 적어 일부 기간 표시가 없음 | 같음(2026-12-22 사용자: 위하고에 넣을 때 중복이 걸러짐) | 파일 | `splits_range_into_months_and_clamps_to_latest`(날짜 자르기만). 시험 없음: 파일 이름·안내 |
+| 카드-C4-06 | 저장된 거래의 매입일이 다른 달로 바뀐 채 전체 재수집 | 예전 매입일도 받을 기간에 있으면 두 구간을 함께 저장하고 예전 날짜는 `확인 필요`로 남김. 기간 밖이면 저장하지 않고 그 날짜까지 전체 재수집하라고 알림 | 같음 | 로그·파일 | `a_purchase_moved_to_an_earlier_month_is_saved_with_the_month_it_left` |
 | 카드-C6-01 | 상세 열 없음 | 막힘 | 같음 | 로그 | `missing_column_is_an_error` |
 | 카드-C6-02 | HTML 서식이 섞인 요약 표 | 날 안 빠뜨림 | 같음 | 로그 | `handles_html_formatting_without_silently_dropping_days`. 시험 없음: 읽은 날짜 값 |
 | 카드-C6-03 | 수수료·지급금액 빈칸 또는 `-` | 필수 금액이 비거나 숫자가 아니면 행·열을 알리고 차단, 기존 출력 보존. 0·음수는 통과 | 같음 | 로그·파일 | `required_amounts_reject_blanks_and_non_numbers_by_source_row`, `invalid_detail_amount_preserves_previous_monthly_export` |
