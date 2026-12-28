@@ -94,6 +94,7 @@ impl Taxass {
             || self.vat.is_busy()
             || self.cpc.is_busy()
             || self.ledger.is_busy()
+            || self.receivables.is_busy()
             || self.card.is_busy()
             || self.zeropay.is_working()
     }
@@ -196,7 +197,7 @@ impl eframe::App for Taxass {
             Screen::Tool(tool) => tool,
         };
         // 건별산출이 처리 중이면 다른 화면으로 옮기지 못한다.
-        let locked = self.cpc.is_busy() || self.ledger.receiving();
+        let locked = self.cpc.is_busy() || self.ledger.receiving() || self.receivables.receiving();
         let next = shell::sidebar(ui, tool, locked, &version);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(style::APP_BG).inner_margin(egui::Margin {

@@ -1,3 +1,5 @@
+mod receive;
+mod wehago;
 use crate::{
     style,
     widgets::{section, won},
@@ -19,6 +21,9 @@ type Report = Result<Vec<Card>, String>;
 
 #[derive(Default)]
 pub struct Tab {
+    manual: bool,
+    receiver: receive::Receiver,
+    received: Option<receive::Received>,
     month: Option<NaiveDate>,
     account: Option<PathBuf>,
     partners: Option<PathBuf>,
@@ -39,9 +44,33 @@ impl Tab {
                 self.task.take().unwrap().join().unwrap_or_else(|_| Err("원장 처리 중 오류가 발생했습니다.".into())),
             );
         }
+        if self.receiver.busy() {
+            match self.receiver.poll(&crate::payroll_link::shared()) {
+                Ok(Some(data)) => {
+                    self.received = Some(data);
+                    self.compare_received();
+                }
+                Ok(None) => (),
+                Err(e) => self.result = Some(Err(e)),
+            }
+        }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             section(ui, "마감월과 원장", |ui| {
-                ui.add_enabled_ui(self.task.is_none(), |ui| self.inputs(ui));
+                ui.add_enabled_ui(!self.is_busy(), |ui| {
+                    let previous = self.manual;
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.manual, false, "위하고에서 받기");
+                        ui.selectable_value(&mut self.manual, true, "엑셀로 대조");
+                    });
+                    if previous != self.manual {
+                        self.reset_source();
+                    }
+                });
+                if self.manual {
+                    ui.add_enabled_ui(self.task.is_none(), |ui| self.inputs(ui));
+                } else {
+                    ui.add_enabled_ui(self.task.is_none(), |ui| self.direct_ui(ui));
+                }
                 if self.task.is_some() {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -83,6 +112,26 @@ impl Tab {
         }
     }
 
+    fn purchase_buttons(&mut self, ui: &mut Ui) -> bool {
+        let mut changed = false;
+        if ui.button("매입내역 추가 (선택)").clicked()
+            && let Some(paths) = dialog().pick_files()
+        {
+            for path in paths {
+                if !self.purchases.contains(&path) {
+                    self.purchases.push(path);
+                    changed = true;
+                }
+            }
+        }
+        if !self.purchases.is_empty() && ui.button("매입내역 비우기").clicked() {
+            self.purchases.clear();
+            changed = true;
+        }
+
+        changed
+    }
+
     fn inputs(&mut self, ui: &mut Ui) {
         let latest = latest();
         let mut date = *self.month.get_or_insert(latest);
@@ -119,20 +168,7 @@ impl Tab {
                     changed = true;
                 }
             }
-            if ui.button("매입내역 추가 (선택)").clicked()
-                && let Some(paths) = dialog().pick_files()
-            {
-                for path in paths {
-                    if !self.purchases.contains(&path) {
-                        self.purchases.push(path);
-                        changed = true;
-                    }
-                }
-            }
-            if !self.purchases.is_empty() && ui.button("매입내역 비우기").clicked() {
-                self.purchases.clear();
-                changed = true;
-            }
+            changed |= self.purchase_buttons(ui);
             self.update_inputs(date, changed);
             if ui
                 .add_enabled(
@@ -181,12 +217,14 @@ fn number(ui: &mut Ui, value: Option<i64>, highlight: bool) {
     if highlight {
         text = text.color(style::ERROR).background_color(style::ERROR_SOFT).strong();
     }
-    ui.add(egui::Label::new(text).extend().halign(egui::Align::Max));
+    ui.allocate_ui_with_layout(egui::vec2(70., 22.), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.add(egui::Label::new(text).extend());
+    });
 }
 
 fn matrix(ui: &mut Ui, cards: &[Card], selected: &mut Option<usize>) {
     let dates: BTreeSet<_> = cards.iter().filter_map(amounts).flat_map(|map| map.keys().copied()).collect();
-    egui::Grid::new("receivables").striped(true).min_col_width(70.).spacing([12., 9.]).show(ui, |ui| {
+    egui::Grid::new("receivables").striped(true).min_col_width(64.).spacing([6., 9.]).show(ui, |ui| {
         ui.strong("거래일자");
         for (i, c) in cards.iter().enumerate() {
             if ui.selectable_label(*selected == Some(i), &c.name).clicked() {
@@ -314,7 +352,13 @@ mod tests {
         card.scheduled = Some(Daily::from([(date, 90)]));
         assert_eq!(amounts(&card).unwrap()[&date], 90);
         assert_eq!(reason(&card.status).0, "금액 차이");
-        let mut tab = Tab { month: Some(date), result: Some(Ok(vec![card])), selected: Some(0), ..Default::default() };
+        let mut tab = Tab {
+            manual: true,
+            month: Some(date),
+            result: Some(Ok(vec![card])),
+            selected: Some(0),
+            ..Default::default()
+        };
         egui::__run_test_ui(|ui| tab.ui(ui));
         assert_eq!(tab.selected, Some(0));
     }
