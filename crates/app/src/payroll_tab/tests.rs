@@ -23,6 +23,12 @@ fn poll(t: &mut PayrollTab, events: Vec<Event>) {
     t.wehago =
         Some(Wehago { link: Arc::new(Link::with_events(events)), extension: Ok(PathBuf::new()), register_error: None });
     t.poll_fetch();
+    say(t);
+}
+fn say(t: &mut PayrollTab) {
+    if ANSWER.with(|a| a.get()) {
+        t.answer(ask::Answer::Go);
+    }
 }
 fn receive(
     t: &mut PayrollTab,
@@ -132,6 +138,7 @@ fn partial_download_applies_what_arrived_and_retries_only_the_rest() {
         .link
         .push_for_test(Event::Site { company: "가상상사".into(), year: 2024, tab_id: 7 });
     t.poll_fetch();
+    say(&mut t);
     let msgs: Vec<serde_json::Value> =
         std::iter::from_fn(|| sent.try_recv().ok()).map(|m| serde_json::from_str(&m).unwrap()).collect();
     let run = msgs.iter().find(|m| m["type"] == "runScoped").expect("runScoped");
@@ -542,6 +549,7 @@ fn stopping_a_fetch_cancels_it_and_ignores_files_that_arrive_late() {
     let link = t.wehago.as_ref().unwrap().link.clone();
     link.push_for_test(Event::Site { company: "가상상사".into(), year: 2024, tab_id: 7 });
     t.poll_fetch();
+    say(&mut t);
     let msgs = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>| -> Vec<serde_json::Value> {
         std::iter::from_fn(|| rx.try_recv().ok()).map(|m| serde_json::from_str(&m).unwrap()).collect()
     };
@@ -1134,4 +1142,175 @@ fn pay_in_another_half_is_shown_below_the_table_only_when_there_is_any() {
         assert!(split.iter().any(|s| s == text), "{text} {split:?}");
     }
     assert!(!seen("2024-06-30").iter().any(|s| s.contains('*')));
+}
+
+fn shown(t: &PayrollTab) -> (String, Vec<String>, String, Vec<String>) {
+    let a = t.ask.as_ref().expect("묻는 창");
+    (
+        a.title.clone(),
+        a.rows.iter().map(|(n, v)| format!("{n}: {v}")).collect(),
+        a.tail.clone(),
+        a.buttons.iter().map(|(n, _)| n.clone()).collect(),
+    )
+}
+/// 답하지 않고 묻는 창이 뜬 데까지만 간다.
+fn ask_site(t: &mut PayrollTab, chosen: [bool; 6]) {
+    ask_for(t, fetch_kinds(&chosen), None);
+}
+fn ask_for(t: &mut PayrollTab, kinds: Vec<&'static str>, only: Option<Vec<u32>>) {
+    let (link, sent) = Link::connected();
+    // 요청을 받을 쪽이 사라지면 연결이 끊긴 것이 된다.
+    std::mem::forget(sent);
+    t.wehago = Some(Wehago { link: Arc::new(link), extension: Ok(PathBuf::new()), register_error: None });
+    t.fetch = Fetch { wait: Some(Wait::page()), kinds, only, ..Default::default() };
+    t.error.clear();
+    t.wehago().link.push_for_test(Event::Site { company: "가상상사".into(), year: 2024, tab_id: 7 });
+    t.poll_fetch();
+}
+/// 1월 급여가 든 익월지급 장부를 닫고 당월지급을 고른 화면
+fn deferred_book_with_same_month_chosen() -> PayrollTab {
+    let mut t = tab();
+    t.book = None;
+    t.db = Some(Store::open(Path::new(":memory:")).unwrap());
+    t.deferred = true;
+    t.open_book(employee("001"), 2024).unwrap();
+    let s = Sheet::read(&sal(1)).unwrap();
+    t.change(Change::Import(Period::All, Batch { files: &[s], ..Default::default() })).unwrap();
+    t.book = None;
+    t.deferred = false;
+    t
+}
+fn stored(t: &PayrollTab) -> Ledger {
+    t.db.as_ref().unwrap().peek("001", 2024).unwrap().unwrap()
+}
+const REST: [&str; 6] = ["daily", "business", "other", "exits", "retirement", "interest"];
+fn all_done(files: Vec<PathBuf>, empty: &[u32], failed: &str) -> Event {
+    let mut results = vec![("monthly", "got"), ("settlement", "none")];
+    results.extend(REST.map(|k| (k, if k == failed { "check" } else { "none" })));
+    done(files, empty, &results)
+}
+
+#[test]
+fn the_question_before_receiving_shows_the_basis_and_only_what_is_really_received() {
+    let mut t = tab();
+    ask_site(&mut t, [true; 6]);
+    let (title, rows, tail, buttons) = shown(&t);
+    assert_eq!(title, "[001] 가상상사 · 2024년 전체");
+    assert_eq!(rows, ["신고 방식: 반기 신고 · 당월지급", "받을 자료: 전체 (연말정산 포함)"]);
+    assert_eq!(tail, "위하고에 열린 회사가 이 업체가 맞습니까?");
+    assert_eq!(buttons, ["받기", "취소"]);
+    assert!(t.is_busy() && t.fetch.target.is_none(), "답하기 전에는 받지 않는다");
+    egui::__run_test_ui(|ui| t.ui(ui));
+    t.answer(ask::Answer::Cancel);
+    assert!(t.fetch.target.is_none() && !t.is_busy() && t.error.contains("받지 않았습니다"));
+
+    ask_site(&mut t, [false, false, true, false, false, true]);
+    assert_eq!(shown(&t).1[1], "받을 자료: 사업소득, 이자배당소득");
+    t.answer(ask::Answer::Cancel);
+    ask_site(&mut t, [true, false, false, false, false, false]);
+    assert_eq!(shown(&t).1[1], "받을 자료: 급여대장, 중도퇴사자 (연말정산 포함)");
+    t.answer(ask::Answer::Cancel);
+    ask_for(&mut t, vec!["monthly", "business"], Some(vec![3, 4]));
+    assert_eq!(shown(&t).1[1], "받을 자료: 급여대장 3월·4월, 사업소득");
+    t.answer(ask::Answer::Go);
+    assert!(t.fetch.target.is_some() && t.fetch.months == [3, 4]);
+
+    let mut t = deferred_book_with_same_month_chosen();
+    t.open_book(employee("001"), 2024).unwrap();
+    ask_site(&mut t, [true; 6]);
+    assert_eq!(shown(&t).1, ["신고 방식: 반기 신고 · 익월지급", "받을 자료: 전체 (전년도 12월분·연말정산 포함)"]);
+}
+
+#[test]
+fn a_saved_book_with_another_basis_is_replaced_only_after_everything_arrived() {
+    let mut t = deferred_book_with_same_month_chosen();
+    let before = stored(&t);
+    ask_site(&mut t, [false, true, false, false, false, false]);
+    let (title, rows, _, buttons) = shown(&t);
+    assert_eq!(title, "[001] 가상상사 · 2024년");
+    let today = chrono::Local::now().format("%-m/%-d").to_string();
+    assert_eq!(rows[0], format!("저장된 장부: 반기 신고 · 익월지급 ({today} 저장)"));
+    assert_eq!(rows[1], "지금 고른 것: 반기 신고 · 당월지급");
+    assert_eq!(buttons, ["당월지급으로 덮어쓰기", "저장된 익월지급으로 받기", "취소"]);
+    egui::__run_test_ui(|ui| t.ui(ui));
+
+    let months: Vec<u32> = (2..=12).collect();
+    // 하나를 못 받거나, 멈추거나, 받는 중 다른 단추를 눌러도 저장된 장부는 그대로다.
+    t.answer(ask::Answer::Overwrite);
+    assert_eq!(t.fetch.kinds.len(), KEYS.len(), "덮어쓰면 모든 자료를 새로 받는다");
+    assert_eq!(t.fetch.months, (1..=12).collect::<Vec<_>>());
+    assert!(t.change(Change::Import(Period::All, Batch { empty_pay: &[1], ..Default::default() })).is_err());
+    assert_eq!(stored(&t), before);
+    poll(&mut t, vec![all_done(vec![sal(1)], &months, "business")]);
+    assert!(t.error.contains("사업소득") && t.error.contains("저장된 장부는 그대로입니다"), "{}", t.error);
+    assert!(t.book.is_none() && t.retry.is_none() && !t.deferred);
+    assert_eq!(stored(&t), before);
+
+    ask_site(&mut t, [true; 6]);
+    t.answer(ask::Answer::Overwrite);
+    t.stop_fetch();
+    assert!(t.book.is_none() && t.fetch.log.last().unwrap().0.contains("저장된 장부는 그대로"));
+    assert_eq!(stored(&t), before);
+
+    ask_site(&mut t, [true; 6]);
+    t.answer(ask::Answer::Overwrite);
+    poll(&mut t, vec![all_done(vec![sal(1)], &months, "")]);
+    assert!(t.error.is_empty(), "{}", t.error);
+    let b = t.selected().unwrap();
+    assert_eq!(b.office(), &employee("001"), "업체 코드는 그대로다");
+    assert!(b.ledger().semiannual && !b.ledger().deferred);
+    assert_eq!(&stored(&t), b.ledger());
+    // 바꾼 뒤에는 보통 장부처럼 고친다.
+    t.change(Change::Import(Period::All, Batch { empty_types: &[1], ..Default::default() })).unwrap();
+}
+
+#[test]
+fn keeping_or_opening_a_saved_book_says_its_basis_and_a_closed_one_is_never_overwritten() {
+    let mut t = deferred_book_with_same_month_chosen();
+    ask_site(&mut t, [false, true, false, false, false, false]);
+    t.answer(ask::Answer::Go);
+    assert!(t.selected().unwrap().ledger().deferred && t.fetch.target.is_some() && t.fetch.replace.is_none());
+
+    let mut t = deferred_book_with_same_month_chosen();
+    t.code = "001".into();
+    t.company = "가상상사".into();
+    t.year = 2024;
+    t.open_typed().unwrap();
+    let (_, _, tail, buttons) = shown(&t);
+    assert_eq!(buttons, ["저장된 익월지급으로 열기", "취소"]);
+    assert!(tail.contains("당월지급으로 바꾸려면"), "{tail}");
+    t.answer(ask::Answer::Cancel);
+    assert!(t.book.is_none() && !t.deferred && t.error.is_empty());
+    t.semiannual = false;
+    t.open_typed().unwrap();
+    assert_eq!(shown(&t).3, ["저장된 반기 신고로 열기", "취소"]);
+    t.answer(ask::Answer::Go);
+    assert!(t.selected().unwrap().ledger().deferred && t.semiannual);
+
+    let empty: Vec<u32> = (0..=12).collect();
+    t.change(Change::Import(
+        Period::All,
+        Batch { empty_pay: &empty, empty_types: &[1, 2, 3, 4, 5, 6], empty_prior_daily: true, ..Default::default() },
+    ))
+    .unwrap();
+    let review = t.selected().unwrap().review("").unwrap().0;
+    t.change(Change::Close(Period::First, &review)).unwrap();
+    t.book = None;
+    t.deferred = false;
+    ask_site(&mut t, [true; 6]);
+    let (_, _, tail, buttons) = shown(&t);
+    assert_eq!(tail, "마감한 장부라 덮어쓸 수 없습니다. (당초 신고값 보호)");
+    assert_eq!(buttons, ["저장된 익월지급으로 받기", "취소"]);
+    assert!(t.db.as_mut().unwrap().blank_over("001", 2024, true, false).is_err());
+}
+
+#[test]
+fn a_failed_ledger_after_a_full_receive_says_payroll_is_complete() {
+    let mut t = tab();
+    let v = t.selected().unwrap().version();
+    t.received = Some((v.clone(), String::new()));
+    t.fetch.target = Some((v, Period::All));
+    t.tax_failed("회계 메인화면 탭을 닫고 새로 연 다음, 다시 받아 주세요.".into());
+    assert!(t.error.starts_with("원장을 받지 못했습니다. 급여 자료는 모두 받았습니다.\n"));
+    assert!(t.error.ends_with("새로 연 다음, 원장만 다시 받아 주세요."), "{}", t.error);
 }

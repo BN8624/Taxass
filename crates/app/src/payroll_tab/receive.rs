@@ -1,4 +1,6 @@
+use super::ask::Basis;
 use super::*;
+use payroll::filing::Saved;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -119,7 +121,7 @@ fn read(paths: &[PathBuf], expected: Option<&str>) -> Result<Queued, String> {
 
 impl PayrollTab {
     pub fn import(&mut self, paths: Vec<PathBuf>, expected: Option<&str>) {
-        if self.fetch.wait.is_some() {
+        if self.is_busy() {
             self.error = "위하고 받기가 끝난 뒤 파일을 넣으세요.".into();
             return;
         }
@@ -184,11 +186,7 @@ impl PayrollTab {
     }
 
     fn cycle_label(&self) -> &'static str {
-        match (self.semiannual, self.deferred) {
-            (false, _) => "월별",
-            (true, false) => "반기 · 당월지급",
-            (true, true) => "반기 · 익월지급",
-        }
+        self.basis().label()
     }
 
     pub(super) fn pick_office(&mut self, o: Office) {
@@ -225,6 +223,10 @@ impl PayrollTab {
         self.init_db()?;
         let year = self.year;
         if self.db.as_ref().ok_or("장부를 여세요.")?.registered(&office, year)? {
+            if let Some(saved) = self.other_basis(&office, year)? {
+                self.ask = Some(ask::Ask::open(office, year, saved, self.basis()));
+                return Ok(());
+            }
             self.open_book(office, year)?;
             self.show_setup = false;
             return Ok(());
@@ -234,7 +236,7 @@ impl PayrollTab {
 
     fn create_book(&mut self, office: Office, year: i32, detail: &str) -> Result<bool, String> {
         let text = format!(
-            "[{}] {} · {}년 장부를 새로 만듭니다.\n신고 주기: {}\n\n신고 주기와 지급 방식은 나중에 바꿀 수 없습니다. 다르면 ‘아니요’를 누르고 신고 주기를 고른 뒤 다시 하세요.\n\n{detail}",
+            "[{}] {} · {}년 장부를 새로 만듭니다.\n신고 주기: {}\n\n신고 주기와 지급 방식을 나중에 바꾸려면 자료를 모두 새로 받아야 합니다. 다르면 ‘아니요’를 누르고 신고 주기를 고른 뒤 다시 하세요.\n\n{detail}",
             office.code,
             office.name,
             year,
@@ -337,7 +339,10 @@ impl PayrollTab {
         }
         self.wehago().link.stop();
         self.fetch.status.clear();
-        let text = if std::mem::take(&mut self.fetch.tax.running) {
+        let replaced = self.drop_replacement();
+        let text = if replaced {
+            "받기를 멈췄습니다. 저장된 장부는 그대로입니다."
+        } else if std::mem::take(&mut self.fetch.tax.running) {
             "원장 받기를 멈췄습니다. 급여 장부는 그대로입니다."
         } else {
             "받기를 멈췄습니다. 이번에 받은 파일은 장부에 넣지 않았습니다."
@@ -365,8 +370,23 @@ impl PayrollTab {
         }
     }
 
-    fn fail(&mut self, text: String) {
+    /// 덮어쓰기를 그만둔다. 저장하지 않은 새 장부를 닫고 고른 신고 방식은 남긴다. [PAY-D24]
+    fn drop_replacement(&mut self) -> bool {
+        if self.fetch.replace.take().is_none() {
+            return false;
+        }
+        self.book = None;
+        self.retry = None;
+        self.invalidate();
+        self.show_setup = true;
+        true
+    }
+
+    pub(super) fn fail(&mut self, mut text: String) {
         self.fetch.wait = None;
+        if self.drop_replacement() {
+            text.push_str(" 저장된 장부는 그대로입니다.");
+        }
         self.fetch.log.push((text.clone(), true));
         self.error = text;
     }
@@ -402,7 +422,57 @@ impl PayrollTab {
         Ok((office, false))
     }
 
+    pub(super) fn basis(&self) -> Basis {
+        Basis { semiannual: self.semiannual, deferred: self.semiannual && self.deferred }
+    }
+
+    /// 열린 장부가 없을 때만 고른 신고 방식이 화면에 보인다. 그때 저장된 방식이 다르면 돌려준다. [PAY-D24]
+    fn other_basis(&self, office: &Office, year: i32) -> Result<Option<Saved>, String> {
+        if self.book.is_some() {
+            return Ok(None);
+        }
+        let saved = self.db.as_ref().ok_or("장부를 여세요.")?.saved(&office.code, year)?;
+        Ok(saved.filter(|s| Basis::from(s) != self.basis()))
+    }
+
     fn site(&mut self, company: String, year: i32, tab_id: i64) -> Result<(), String> {
+        if self.fetch.target.is_none() && self.book.is_none() {
+            let (office, _) = self.find_office(&company, year)?;
+            if let Some(saved) = self.other_basis(&office, year)? {
+                self.fetch.wait = None;
+                let site = ask::Site { company, year, tab_id };
+                self.ask = Some(ask::Ask::differs(office, site, saved, self.basis()));
+                return Ok(());
+            }
+        }
+        self.site_opened(ask::Site { company, year, tab_id }, false)
+    }
+
+    /// 저장된 장부는 다 받은 뒤 `finish`에서 바꾼다. 그 전에는 `book`에만 새 장부를 둔다.
+    pub(super) fn site_over(&mut self, office: Office, site: ask::Site) -> Result<(), String> {
+        let basis = self.basis();
+        let db = self.db.as_mut().ok_or("장부를 여세요.")?;
+        let (b, old) = db.blank_over(&office.code, site.year, basis.semiannual, basis.deferred)?;
+        self.code = office.code;
+        self.company = office.name;
+        self.year = site.year;
+        self.employer = self.employers.get(&self.company);
+        self.period = Period::All;
+        self.book = Some(b);
+        self.fetch.replace = Some(old);
+        self.load_tax();
+        self.years_of = None;
+        self.view = View::Sources;
+        self.show_setup = false;
+        self.invalidate();
+        self.fetch.kinds = fetch_kinds(&[true; 6]);
+        self.fetch.only = None;
+        let plan = self.plan(site)?;
+        self.run_plan(plan)
+    }
+
+    pub(super) fn site_opened(&mut self, site: ask::Site, sure: bool) -> Result<(), String> {
+        let (company, year) = (site.company.clone(), site.year);
         let (office, fresh) = self.prepare_site(company.clone(), year)?;
         if fresh {
             let detail = format!("위하고에서 받을 자료\n{}", kind_names(&self.fetch.kinds));
@@ -411,6 +481,16 @@ impl PayrollTab {
                 return Err("장부를 만들지 않았습니다. 신고 주기를 고른 뒤 다시 받으세요.".into());
             }
         }
+        let plan = self.plan(site)?;
+        if fresh || sure {
+            return self.run_plan(plan);
+        }
+        self.fetch.wait = None;
+        self.ask = Some(ask::Ask::receive(self.selected()?, self.period, plan));
+        Ok(())
+    }
+
+    fn plan(&self, site: ask::Site) -> Result<ask::Plan, String> {
         let b = self.selected()?;
         let mut prior = crate::payroll_link::Prior { pay: b.ledger().deferred, ..Default::default() };
         let mut months = b.fetch_months(self.period)?;
@@ -433,40 +513,16 @@ impl PayrollTab {
         }
         prior.daily = kinds.contains(&"daily") && b.fetch_prior_daily(self.period);
         prior.settlement = kinds.contains(&"exits") && b.fetch_settlement(self.period);
-        let mut names = kind_names(&kinds);
-        if prior.daily {
-            names.push_str(" (전년도 12월 일용직 포함)");
-        }
-        if prior.settlement {
-            names.push_str(" (전년도 연말정산현황 포함)");
-        }
-        let labels = if months.is_empty() {
-            "급여대장 제외".into()
-        } else {
-            format!("급여 귀속 {}월", month_list(&months))
-        };
-        let version = b.version();
-        if !fresh
-            && !confirm(
-                "위하고 업체 확인",
-                format!(
-                    "[{}] {} · {}년 {}{}\n{}\n{names}\n위하고에 열린 회사가 이 업체 코드와 일치합니까?",
-                    office.code,
-                    company,
-                    year,
-                    self.period.label(),
-                    if b.draft().is_some() { " 정정" } else { "" },
-                    labels
-                ),
-            )
-        {
-            return Err("자료를 받지 않았습니다.".into());
-        }
+        Ok(ask::Plan { site, version: b.version(), kinds, months, prior })
+    }
+
+    pub(super) fn run_plan(&mut self, plan: ask::Plan) -> Result<(), String> {
+        let ask::Plan { site, version, kinds, months, prior } = plan;
         self.fetch.kinds = kinds.clone();
         self.fetch.months = months.clone();
         self.fetch.prior_daily = prior.daily;
         self.fetch.settlement = prior.settlement;
-        self.wehago().link.run_scoped(prior, kinds, company, year, tab_id, months)?;
+        self.wehago().link.run_scoped(prior, kinds, site.company, site.year, site.tab_id, months)?;
         self.fetch.target = Some((version, self.period));
         self.fetch.wait = Some(Wait::page());
         self.fetch.status = "위하고 응답 대기 중".into();
@@ -585,6 +641,19 @@ impl PayrollTab {
                 .collect(),
             months: missing,
         });
+        // 저장된 장부를 덮어쓸 때는 하나라도 못 받으면 바꾸지 않는다. [PAY-D24]
+        if self.fetch.replace.is_some() {
+            let mut lost: Vec<String> = retry.iter().map(Retry::describe).collect();
+            if settlement_failed {
+                lost.push("전년도 연말정산현황".into());
+            }
+            if !lost.is_empty() {
+                return Err(format!("받지 못한 자료가 있어 덮어쓰지 않았습니다: {}.", lost.join(" · ")));
+            }
+            if files.is_empty() && empty.is_empty() && types.is_empty() {
+                return Err("받은 자료가 없어 덮어쓰지 않았습니다.".into());
+            }
+        }
         if !prior_empty.is_empty() {
             self.fetch.log.push((
                 "위하고에 전년도 12월 급여대장이 없거나 금액이 모두 0입니다. 위하고를 전년도로 바꿔 확인하세요. 실제로 급여가 없었으면 ‘빠진 달은 급여 없음으로 확인’을 누르세요.".into(),

@@ -605,11 +605,15 @@
     }
   }
   const base64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+  // 주소의 기수는 탭을 열 때 값이라 화면에서 기수를 바꿔도 그대로다. 제목에 기수가 있으면 제목을 쓴다. [EXT-D13]
+  const shownGisu = (title = document.title) => /^메인화면\((\d+)기\)/.exec(title)?.[1] || "";
+  const STALE_PERIOD = "회계 탭을 연 뒤에 기수를 바꾸신 것 같습니다. 회계 메인화면 탭을 닫고 새로 연 다음, 다시 받아 주세요.";
   // 선택 업체 쿠키는 다른 탭의 업체로 바뀔 수 있다.
   // 회계 화면 ym_insa는 인사 쪽 마지막 연도라 기수와 다를 수 있다.
   function companyKeys(year) {
     const hash = new URLSearchParams(location.hash.split("?")[1] || "");
-    const [cno, tax, gisu] = ["cNum", "taxNum", "taxAccounts"].map((k) => hash.get(k) || "");
+    const [cno, tax, opened] = ["cNum", "taxNum", "taxAccounts"].map((k) => hash.get(k) || "");
+    const gisu = shownGisu() || opened;
     const past = typeof performance === "undefined" ? [] : performance.getEntriesByType("resource").map((e) => e.name);
     const seen = [...past, ...recentRequests.map((e) => e.name)]
       .filter((u) => u.startsWith(API + "/smarta/"))
@@ -1655,12 +1659,21 @@
   // 부가세 과세기간은 달력 반기라 기수 시작 연도의 1월 1일부터 기수 끝까지 받는다. 9월말 법인 16기(2026-10~2027-09)면
   // 2026-01~2027-09. 매입매출장 서버는 기수(gisu)가 아니라 from_slip_date부터 묻기 때문에 한 번에 앞 기수까지 온다.
   // 주소의 기수는 탭을 열 때 값이다. 다른 탭에서 기수를 바꾸면 제목과 서버의 기수만 바뀐다.
+  // 화면의 숨은 칸 h_selected_gisu·h_selected_company_date(시작8+끝8)는 기수 메뉴가 제목과 함께 바꾼다. [EXT-D13]
+  // 제목의 기수와 같은 것만 쓰고, 칸과 주소가 같은 기수에 다른 기간을 말하면 쓰지 않는다.
   function fiscalRange(title = document.title) {
+    const shown = shownGisu(title);
     const hash = new URLSearchParams(location.hash.split("?")[1] || "");
-    const m = /^(\d{8})(\d{8})$/.exec(hash.get("taxDate") || "");
-    const shown = /^메인화면\((\d+)기\)/.exec(title);
-    if (!m || (shown && shown[1] !== hash.get("taxAccounts"))) return null;
-    return { from: m[1], to: m[2], year: m[1].slice(0, 4) };
+    const field = (id) => words(document.getElementById(id)?.value).trim();
+    const found = [
+      [field("h_selected_gisu"), field("h_selected_company_date")],
+      [hash.get("taxAccounts"), hash.get("taxDate")],
+    ].slice(shown ? 0 : 1)
+      .filter(([gisu, dates]) => (!shown || gisu === shown) && /^\d{16}$/.test(dates || ""))
+      .map(([, dates]) => dates);
+    if (!found.length || new Set(found).size > 1) return null;
+    const [from, to] = [found[0].slice(0, 8), found[0].slice(8)];
+    return { from, to, year: from.slice(0, 4) };
   }
   function taxRange() {
     // 인사 연도 제목은 주소에 남은 회계기수를 확인해 주지 않는다.
@@ -1852,7 +1865,7 @@
     const m = VAT_TITLE.exec(document.title);
     const range = fiscalRange();
     if (running || !m || !HOSTS.includes(location.origin)) throw Error(CHANGED);
-    if (!range || range.from > range.to) throw new ApiError("위하고 주소의 기수와 화면 기수가 다릅니다. 업체 메인화면을 새로 열어 주세요.");
+    if (!range || range.from > range.to) throw new ApiError(STALE_PERIOD);
     ledgerDate(range.from);
     ledgerDate(range.to);
     const keys = companyKeys(null);
@@ -2228,7 +2241,7 @@
       if (running || !m || !/^\d+기$/.test(m[1]) || !HOSTS.includes(location.origin)) {
         return reply({ error: "위하고 회계 메인화면(기수 표시)을 열어 주세요." });
       }
-      if (!range) return reply({ error: "위하고 주소의 기수와 화면 기수가 다릅니다. 업체 메인화면을 새로 열어 주세요." });
+      if (!range) return reply({ error: STALE_PERIOD });
       try {
         confirmed = { nonce: crypto.randomUUID(), href: location.href, title: document.title, range, gisu: parseInt(m[1], 10), keys: companyKeys(null) };
       } catch (e) {
@@ -2254,9 +2267,9 @@
         confirmed = null;
         return reply({ error: "위하고 회계 메인화면(기수 표시)을 열어 주세요." });
       }
-      if (m && !range && /^\d+기$/.test(m[1]) && /taxDate=\d{16}/.test(location.hash)) {
+      if (m && !range && /^\d+기$/.test(m[1]) ) {
         confirmed = null;
-        return reply({ error: "위하고 주소의 기수와 화면 기수가 다릅니다. 업체 메인화면을 새로 열어 주세요." });
+        return reply({ error: STALE_PERIOD });
       }
       if (running || !m || !m[2].trim() || !range || !HOSTS.includes(location.origin)) {
         confirmed = null;

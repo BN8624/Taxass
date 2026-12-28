@@ -766,7 +766,24 @@ impl Review {
     }
 }
 
+const GUARDED: &str = "마감한 장부라 덮어쓸 수 없습니다. (당초 신고값 보호)";
+
 impl Book {
+    fn blank(office: Office, creation_id: String, year: i32, semiannual: bool, deferred: bool) -> Self {
+        Self {
+            current: Data::new(&office.name, year, semiannual, deferred),
+            office,
+            creation_id,
+            version: 0,
+            original: None,
+            frozen_salary: BTreeMap::new(),
+            carry_bound: false,
+            daily_bound: false,
+            draft: None,
+            locked: [false; 14],
+            pending: BTreeMap::new(),
+        }
+    }
     pub fn office(&self) -> &Office {
         &self.office
     }
@@ -1132,6 +1149,17 @@ pub enum Change<'a> {
     Filed(i64),
 }
 
+/// 이미 있는 장부의 신고 방식. 받거나 열기 전에 고른 방식과 견준다. [PAY-D24]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Saved {
+    pub semiannual: bool,
+    pub deferred: bool,
+    /// 마감·정정 중이거나 12월분을 이어받은 다음 해 상반기가 마감돼 덮어쓸 수 없음
+    pub guarded: bool,
+    /// UTC `YYYY-MM-DD HH:MM:SS`
+    pub changed: String,
+}
+
 pub struct Store(Connection);
 fn db_error(e: rusqlite::Error) -> String {
     format!("급여 DB 작업을 완료하지 못했습니다: {e}")
@@ -1434,6 +1462,66 @@ impl Store {
         Ok(())
     }
 
+    fn guarded(c: &Connection, b: &Book) -> Result<bool> {
+        let l = b.ledger();
+        Ok(b.draft.is_some()
+            || b.locked[..13].contains(&true)
+            || (l.deferred
+                && Self::read(c, &b.office.code, l.year + 1)?.is_some_and(|n| n.locked[1] && n.ledger().deferred)))
+    }
+
+    pub fn saved(&self, code: &str, year: i32) -> Result<Option<Saved>> {
+        let Some(b) = Self::read(&self.0, code, year)? else { return Ok(None) };
+        let changed: Option<String> = self
+            .0
+            .query_row("SELECT MAX(created) FROM history WHERE code=?1 AND year=?2", params![code, year], |r| r.get(0))
+            .map_err(db_error)?;
+        Ok(Some(Saved {
+            semiannual: b.ledger().semiannual,
+            deferred: b.ledger().deferred,
+            guarded: Self::guarded(&self.0, &b)?,
+            changed: changed.unwrap_or_default(),
+        }))
+    }
+
+    /// 저장된 장부를 덮어쓸 빈 장부. 저장하지 않고 돌려주며 `overwrite`로만 저장된다. 함께 주는 것은 바뀔 장부의 버전이다.
+    /// 전년도 장부에서 이어받을 것까지 채워 무엇을 받을지 미리 정할 수 있게 한다. [PAY-D24]
+    pub fn blank_over(&mut self, code: &str, year: i32, semiannual: bool, deferred: bool) -> Result<(Book, Version)> {
+        // 이월이 저장까지 하므로 거래 안에서 셈하고 되돌린다.
+        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        let old = Self::read(&tx, code, year)?.ok_or("장부를 찾지 못했습니다.")?;
+        if Self::guarded(&tx, &old)? {
+            return Err(GUARDED.into());
+        }
+        let creation_id = tx.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0)).map_err(db_error)?;
+        let mut b = Book::blank(old.office.clone(), creation_id, year, semiannual, deferred);
+        b.version = old.version;
+        Self::rollover(&tx, &mut b)?;
+        b.version = old.version;
+        tx.rollback().map_err(db_error)?;
+        Ok((b, old.version()))
+    }
+
+    /// 받은 자료를 넣은 새 장부로 한 거래에 바꾼다. 실패하면 저장된 장부가 그대로 남는다. 업체 코드·이력·원장은 유지된다.
+    pub fn overwrite(&mut self, book: &mut Book, old: &Version, cmd: Change<'_>) -> Result<()> {
+        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        let now = Self::read(&tx, &book.office.code, book.ledger().year)?.ok_or("장부를 찾지 못했습니다.")?;
+        if now.version() != *old {
+            return Err("다른 창에서 장부를 변경했습니다. 다시 불러오세요.".into());
+        }
+        if Self::guarded(&tx, &now)? {
+            return Err(GUARDED.into());
+        }
+        let mut b = book.clone();
+        Self::rollover(&tx, &mut b)?;
+        let (_, p, reference) = b.apply(cmd)?;
+        Self::persist(&tx, &mut b, "overwrite", p, reference)?;
+        Self::rollover(&tx, &mut b)?;
+        tx.commit().map_err(db_error)?;
+        *book = b;
+        Ok(())
+    }
+
     /// 신고 방식은 새 장부에만 쓴다. 이미 있는 장부는 저장된 방식 그대로 연다.
     pub fn load(&mut self, office: Office, year: i32, semiannual: bool, deferred: bool) -> Result<Book> {
         if office.code.trim().is_empty() || office.name.trim().is_empty() || !(1900..=9999).contains(&year) {
@@ -1450,19 +1538,8 @@ impl Store {
         let mut book = if let Some(found) = Self::read(&tx, &office.code, year)? {
             found
         } else {
-            let mut b = Book {
-                current: Data::new(&name, year, semiannual, deferred),
-                office,
-                creation_id: tx.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0)).map_err(db_error)?,
-                version: 0,
-                original: None,
-                frozen_salary: BTreeMap::new(),
-                carry_bound: false,
-                daily_bound: false,
-                draft: None,
-                locked: [false; 14],
-                pending: BTreeMap::new(),
-            };
+            let creation_id = tx.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0)).map_err(db_error)?;
+            let mut b = Book::blank(office, creation_id, year, semiannual, deferred);
             Self::persist(&tx, &mut b, "new", Period::All, None)?;
             b
         };

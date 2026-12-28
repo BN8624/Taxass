@@ -247,7 +247,14 @@ impl PayrollTab {
     pub(super) fn tax_failed(&mut self, why: String) {
         self.fetch.wait = None;
         self.fetch.tax.running = false;
-        let text = format!("원장을 받지 못했습니다. 급여 장부는 그대로입니다. {why}");
+        let text = if self.fetch.target.is_some() && self.received_text().is_some() {
+            format!(
+                "원장을 받지 못했습니다. 급여 자료는 모두 받았습니다.\n{}",
+                why.replace("다시 받아 주세요", "원장만 다시 받아 주세요")
+            )
+        } else {
+            format!("원장을 받지 못했습니다. 급여 장부는 그대로입니다. {why}")
+        };
         self.fetch.log.push((text.clone(), true));
         if self.error.is_empty() {
             self.error = text;

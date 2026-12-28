@@ -101,7 +101,7 @@
 |---|---|---|---|---|---|
 | 부가세-C1-01 | 받는 중 앱에서 업체 변경 | 완료 결과 적용 안 함 | 같음 | 창 | `completed_download_uses_only_the_approved_company_settings`(앱 선택 변경만), `no_local_company_means_no_direct_download` |
 | 부가세-C1-02 | 위하고 상호와 Taxass 업체 이름 다름 | 받기 전 사용자 확인 | 같음 | 창 | 시험 없음 |
-| 부가세-C1-03 | 인사 메인화면, 주소와 제목의 기수 다름 | 막힘 | 같음 | 로그 | ext `부가세: 연도만 표시하는 인사 탭`, ext `거래처원장·부가세: 주소의 기수와 제목의 기수가` |
+| 부가세-C1-03 | 인사 메인화면, 제목의 기수와 같은 기간이 화면 칸·주소에 없음 | 막힘 | 같음 | 로그 | ext `부가세: 연도만 표시하는 인사 탭`, ext `거래처원장·부가세: 주소의 기수와 제목의 기수가` |
 | 부가세-C1-04 | 수동 파일 머리말의 회사명이 선택 업체와 다름 | 명시적 상호가 다르거나 양쪽 법인·본지점 표기가 충돌하면 기간과 함께 한 번 확인. 회사명 없음·공백·한쪽 표기 생략은 추가 확인 없음 | 같음 | 창·파일 | `manual_company_mismatch_shares_one_confirmation_with_period_and_records_it`, `manual_company_only_compares_labeled_data_headers_and_legal_name_variants`, `manual_company_uses_explicit_header_fields_and_requires_confirmation_for_conflicting_qualifiers` |
 | 부가세-C2-01 | 서버 실패 | 막힘, 파일 없음 | 같음 | 로그 | ext `부가세 매입매출장을 받다 서버가 막히면` |
 | 부가세-C2-02 | 받은 거래의 건수·금액이 위하고 월계와 다름, 월계 줄이 없거나 모양이 바뀜 | 파일은 반영하고 빨간 경고(맞다고 하지 않음) | 같음 | 로그 | ext `부가세: 받은 거래의 건수·금액을 위하고 월계와`, ext `부가세: 월계와 다르면` |

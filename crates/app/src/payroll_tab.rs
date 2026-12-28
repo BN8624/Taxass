@@ -11,6 +11,7 @@ use payroll::{Ledger, MONTHLY, SETTLEMENT, Sheet, TYPES};
 use std::path::PathBuf;
 use std::time::Duration;
 
+mod ask;
 mod ledger_check;
 mod receive;
 mod return_check;
@@ -64,6 +65,8 @@ struct Fetch {
     /// 받는 동안 표에 보일 진행. 열쇠는 (TYPES 순서, 달), 연간 자료의 달은 0
     marks: std::collections::BTreeMap<(usize, u32), receive::Mark>,
     tax: ledger_check::TaxFetch,
+    /// 덮어쓰는 중이면 저장된 장부의 버전. 그동안 `book`은 아직 저장하지 않은 새 장부다. [PAY-D24]
+    replace: Option<Version>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -162,6 +165,7 @@ pub struct PayrollTab {
     /// 다 받은 뒤 위에 보일 결과. 장부가 그 뒤 바뀌면 보이지 않는다.
     received: Option<(Version, String)>,
     return_check: return_check::Dialog,
+    ask: Option<ask::Ask>,
 }
 
 impl Default for PayrollTab {
@@ -200,6 +204,7 @@ impl Default for PayrollTab {
             retry: None,
             received: None,
             return_check: Default::default(),
+            ask: None,
         }
     }
 }
@@ -288,7 +293,7 @@ fn month_list(months: &[u32]) -> String {
 
 impl PayrollTab {
     pub fn is_busy(&self) -> bool {
-        self.fetch.wait.is_some()
+        self.fetch.wait.is_some() || self.ask.is_some()
     }
 
     fn init_db(&mut self) -> Result<(), String> {
@@ -339,7 +344,15 @@ impl PayrollTab {
     fn change(&mut self, cmd: Change<'_>) -> Result<(), String> {
         let db = self.db.as_mut().ok_or("로컬 장부를 여세요.")?;
         let b = self.book.as_mut().ok_or("업체·연도를 먼저 선택하세요.")?;
-        db.change(b, cmd)?;
+        // 덮어쓸 새 장부는 다 받은 뒤 한 번만 저장한다. 받는 중의 다른 변경이 저장된 장부를 바꾸면 안 된다.
+        if self.fetch.replace.is_some() && self.fetch.wait.is_some() {
+            return Err("받기가 끝난 뒤 다시 하세요.".into());
+        }
+        match &self.fetch.replace {
+            Some(old) => db.overwrite(b, old, cmd)?,
+            None => db.change(b, cmd)?,
+        }
+        self.fetch.replace = None;
         if let Some(p) = b.draft() {
             self.period = p;
         } else if !b.allowed(self.period) {
@@ -537,6 +550,7 @@ impl PayrollTab {
         }
         self.wehago();
         self.poll_fetch();
+        self.ask_ui(ui.ctx());
         let busy = self.fetch.wait.is_some();
         ui.ctx().request_repaint_after(Duration::from_millis(if busy { 300 } else { 1000 }));
         let drop: Vec<_> = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());

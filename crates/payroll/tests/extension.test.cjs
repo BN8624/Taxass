@@ -1740,6 +1740,48 @@ test("거래처원장: 기중에 생긴 계정만 고르면 거래처별 이월�
   assert.match(sheetXml(Buffer.from(await s.bytes[s.saved[0]].arrayBuffer())), /2026-10-01.*\[월계\].*000007.*700/);
 });
 
+// 위하고 화면의 숨은 칸. 기수 메뉴가 제목과 함께 바꾸고 주소는 그대로 둔다.
+function selectedPeriod(b, gisu, dates) {
+  const values = { h_selected_gisu: gisu, h_selected_company_date: dates };
+  b.env.document.getElementById = (id) => (id in values ? { value: values[id] } : null);
+}
+test("기수를 화면에서 바꾸면 주소가 옛 기수여도 화면의 기수와 회계기간으로 받는다", async () => {
+  const change = (b) => {
+    selectedPeriod(b, "45", "2026100120270930");
+    b.env.location.hash = b.env.location.hash.replace(/taxAccounts=45&taxDate=\d{16}/, "taxAccounts=44&taxDate=2025100120260930");
+  };
+  let b = await vatBrowser();
+  let s = ledgerServer(b, "20261001", "20270930");
+  change(b);
+  const found = await ledgerProbe(b);
+  assert.deepEqual([found.gisu, found.from, found.to], [45, "20261001", "20270930"]);
+  assert.ok(s.calls.length && s.calls.every((c) => c.form.get("gisu") === "45"));
+  b = await vatBrowser();
+  s = taxServer(b, ["20261001", "20270930"], ["20241001", "20261231"]);
+  change(b);
+  assert.equal((await b.send({ type: "probeTax", id: 1 })).year, 2026);
+  await b.send(TAX_RUN);
+  assert.equal((await settled(b)).type, "done");
+  assert.equal(b.sent.find((m) => m.type === "taxBook").start, "20261001");
+  assert.ok(s.calls.every((c) => c.form.get("gisu") === "45"));
+  b = await vatBrowser();
+  vatServer(b);
+  change(b);
+  assert.equal((await b.send({ type: "probeVat", id: 1 })).year, 2026);
+});
+test("화면 칸이 옛 기수이거나 주소와 같은 기수인데 기간이 다르면 받지 않는다", async () => {
+  for (const [gisu, dates, address] of [["44", "2025100120260930", 44], ["45", "2025100120260930", 45], ["45", "", 44]]) {
+    for (const type of ["probeTax", "probeVat"]) {
+      const b = await vatBrowser();
+      const s = vatServer(b);
+      selectedPeriod(b, gisu, dates);
+      b.env.location.hash = b.env.location.hash.replace("taxAccounts=45", "taxAccounts=" + address);
+      const answer = await b.send({ type, id: 1 });
+      assert.match(answer.message, /기수를 바꾸신 것 같습니다/, `${type} ${gisu} ${dates}`);
+      assert.equal(s.calls.length, 0);
+    }
+  }
+});
 test("거래처원장·부가세: 주소의 기수와 제목의 기수가 다르면 조회하지 않고 다시 열라고 한다", async () => {
   for (const type of ["probeLedger", "probeVat"]) {
     const b = await vatBrowser();
@@ -1747,7 +1789,7 @@ test("거래처원장·부가세: 주소의 기수와 제목의 기수가 다르
     b.env.location.hash = b.env.location.hash.replace("taxAccounts=45", "taxAccounts=46");
     const answer = type === "probeVat" ? await b.send({ type, id: 1 }) : await ledgerProbe(b);
     assert.equal(answer.type, "refused");
-    assert.match(answer.message, /주소의 기수와 화면 기수/);
+    assert.match(answer.message, /기수를 바꾸신 것 같습니다/);
     assert.equal(s.calls.length, 0);
   }
 });

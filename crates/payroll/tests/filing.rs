@@ -1022,3 +1022,62 @@ fn books_that_grouped_daily_pay_by_payment_month_join_the_salary_months_when_ope
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn overwriting_a_book_keeps_its_code_and_history_and_reconnects_the_next_year() {
+    let path = std::env::temp_dir().join(format!("taxass-overwrite-{}.sqlite3", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut db = Store::open(&path).unwrap();
+    let mut b = db.load(company("A"), 2024, true, true).unwrap();
+    import(&mut db, &mut b, All, &[mock(MONTHLY, 12, 500)], &[], &[]);
+    assert_eq!(db.load(company("A"), 2025, true, true).unwrap().status()[0][0], Status::Data, "12월을 이어받음");
+
+    let kept = db.peek("A", 2024).unwrap();
+    let (mut new, old) = db.blank_over("A", 2024, true, false).unwrap();
+    assert_eq!(new.fetch_months(All).unwrap(), (1..=12).collect::<Vec<_>>());
+    assert_eq!(db.peek("A", 2024).unwrap(), kept, "받기 전에는 저장하지 않는다");
+    assert!(db.change(&mut new, Change::Import(All, Batch::default())).is_err(), "덮어쓰기로만 저장된다");
+    let files = [mock(MONTHLY, 1, 700)];
+    let batch = || Change::Import(All, Batch { files: &files, mapped: true, ..Default::default() });
+
+    // 그사이 다른 창이 바꾸면 덮어쓰지 않는다.
+    import(&mut db, &mut b, All, &[], &[1], &[]);
+    let kept = db.peek("A", 2024).unwrap();
+    assert!(db.overwrite(&mut new, &old, batch()).is_err());
+    assert_eq!(db.peek("A", 2024).unwrap(), kept);
+
+    let (mut new, old) = db.blank_over("A", 2024, true, false).unwrap();
+    db.overwrite(&mut new, &old, batch()).unwrap();
+    let mut now = db.load(company("A"), 2024, true, true).unwrap();
+    assert!(!now.ledger().deferred);
+    assert_eq!((now.status()[0][1], now.status()[0][12]), (Status::Data, Status::Missing));
+    assert_eq!(db.offices().unwrap().len(), 1);
+    assert_eq!(
+        db.load(company("A"), 2025, true, true).unwrap().status()[0][0],
+        Status::Missing,
+        "바뀐 12월은 다시 받는다"
+    );
+    import(&mut db, &mut now, All, &[], &[2], &[]);
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    let count = |event: &str| -> i64 {
+        sql.query_row("SELECT COUNT(*) FROM history WHERE year=2024 AND event=?", [event], |r| r.get(0)).unwrap()
+    };
+    assert_eq!((count("new"), count("overwrite")), (1, 1), "예전 이력도 남는다");
+    drop((db, sql));
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn a_book_whose_december_was_filed_next_year_is_not_overwritten() {
+    let (mut db, mut b) = setup(true);
+    let months: Vec<u32> = (0..=12).collect();
+    import(&mut db, &mut b, All, &[], &months, &[1, 2, 3, 4, 5, 6]);
+    let mut next = db.load(company("A"), 2025, true, true).unwrap();
+    let months: Vec<u32> = (1..=12).collect();
+    import(&mut db, &mut next, All, &[], &months, &[1, 2, 3, 4, 5, 6]);
+    assert!(!db.saved("A", 2024).unwrap().unwrap().guarded);
+    close(&mut db, &mut next, First);
+    assert!(db.saved("A", 2024).unwrap().unwrap().guarded);
+    assert!(db.blank_over("A", 2024, true, false).is_err());
+    assert!(db.saved("A", 2023).unwrap().is_none());
+}
