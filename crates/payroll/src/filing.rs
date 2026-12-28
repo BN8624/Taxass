@@ -1563,4 +1563,33 @@ impl Store {
         *book = b;
         Ok(())
     }
+
+    /// 여러 신고기간을 한 거래로 마감한다. 하나라도 막히면 모두 마감하지 않고 막힌 기간과 까닭을 다 알린다. 이력은 기간마다 남긴다. [PAY-D26]
+    pub fn close_all(&mut self, book: &mut Book, periods: &[Period], review: &Review) -> Result<()> {
+        if periods.is_empty() {
+            return Err("마감할 기간을 고르세요.".into());
+        }
+        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        let mut b = Self::read(&tx, &book.office.code, book.ledger().year)?.ok_or("장부를 찾지 못했습니다.")?;
+        Self::rollover(&tx, &mut b)?;
+        if b.version() != book.version() || b.locked[13] != book.locked[13] {
+            return Err("장부 또는 이월분이 변경됐습니다. 다시 불러오세요.".into());
+        }
+        b.reviewed(review)?;
+        let mut blocked = vec![];
+        for &p in periods {
+            let now = Review(b.version());
+            match b.apply(Change::Close(p, &now)) {
+                Ok((event, p, reference)) => Self::persist(&tx, &mut b, event, p, reference)?,
+                Err(e) => blocked.push(format!("{}: {e}", p.label())),
+            }
+        }
+        if !blocked.is_empty() {
+            return Err(blocked.join("\n"));
+        }
+        Self::rollover(&tx, &mut b)?;
+        tx.commit().map_err(db_error)?;
+        *book = b;
+        Ok(())
+    }
 }

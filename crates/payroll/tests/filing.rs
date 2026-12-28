@@ -192,6 +192,42 @@ fn monthly_filer_can_only_correct_explicit_period() {
     assert!(b.months(All).is_err());
 }
 
+// [PAY-D26]
+#[test]
+fn several_months_close_together_or_not_at_all() {
+    let (mut db, _) = setup(false);
+    let mut b = db.load(company("A"), 2026, false, false).unwrap();
+    import(&mut db, &mut b, All, &[], &[1, 2, 3, 5], &[1, 2, 3, 4, 5, 6]);
+    let before = b.version();
+    let review = b.review("").unwrap().0;
+    let e = db.close_all(&mut b, &[Month(1), Month(4), Month(5), Month(6)], &review).unwrap_err();
+    assert!(e.contains("4월: 미입력된 급여") && e.contains("6월: 미입력된 급여") && !e.contains("5월"), "{e}");
+    let stored = db.load(company("A"), 2026, false, false).unwrap();
+    for book in [&b, &stored] {
+        assert!(book.version() == before && book.periods().iter().all(|p| !book.locked(*p)));
+    }
+    assert!(db.close_all(&mut b, &[], &review).is_err());
+
+    let mut stale = b.clone();
+    db.close_all(&mut b, &[Month(1), Month(2), Month(5)], &review).unwrap();
+    let closed = |b: &Book| b.periods().into_iter().filter(|p| b.locked(*p)).collect::<Vec<_>>();
+    assert_eq!(closed(&b), [Month(1), Month(2), Month(5)]);
+    assert_eq!(closed(&db.load(company("A"), 2026, false, false).unwrap()), closed(&b));
+    assert!(db.close_all(&mut b, &[Month(3)], &review).is_err(), "마감 뒤에는 다시 확인한 결과가 필요하다");
+    assert!(db.close_all(&mut stale, &[Month(3)], &review).is_err());
+
+    // 하나씩 마감한 것과 같은 장부가 된다.
+    let mut one = db.load(company("B"), 2026, false, false).unwrap();
+    import(&mut db, &mut one, All, &[], &[1, 2, 3, 5], &[1, 2, 3, 4, 5, 6]);
+    for m in [1, 2, 5] {
+        close(&mut db, &mut one, Month(m));
+    }
+    assert_eq!(closed(&one), closed(&b));
+    assert_eq!(one.original().unwrap().v, b.original().unwrap().v);
+    db.change(&mut b, Change::Reopen(Month(2))).unwrap();
+    assert_eq!(closed(&b), [Month(1), Month(5)]);
+}
+
 #[test]
 fn actual_file_reopen_keeps_filings_immutable_and_invalidates_other_windows() {
     let path = std::env::temp_dir().join(format!(

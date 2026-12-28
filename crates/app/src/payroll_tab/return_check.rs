@@ -35,11 +35,28 @@ pub(super) struct Dialog {
     owner: Option<(String, i32)>,
     /// 고른 신고서. 없으면 보이는 것 가운데 가장 나중 것이다.
     chosen: Option<usize>,
+    marks: Option<Marks>,
+    /// 한번에 마감하려고 고른 기간. 저절로 고르지 않는다. [PAY-D26]
+    picked: Vec<Period>,
+    /// `고른 달 마감`을 누름. 확인과 마감은 급여 탭이 한다.
+    asked: bool,
+    notice: Option<(bool, String)>,
 }
 
 impl Default for Dialog {
     fn default() -> Self {
-        Self { open: false, state: State::Pick, lookup: Lookup::default(), wanted: false, owner: None, chosen: None }
+        Self {
+            open: false,
+            state: State::Pick,
+            lookup: Lookup::default(),
+            wanted: false,
+            owner: None,
+            chosen: None,
+            marks: None,
+            picked: vec![],
+            asked: false,
+            notice: None,
+        }
     }
 }
 
@@ -95,6 +112,42 @@ fn saved(mut list: Vec<PayReturn>, office: &str) -> Vec<Saved> {
     list.into_iter().map(one).collect()
 }
 
+/// 한 신고기간의 대조 결과. 마감은 당초 신고값을 잠그는 일이라 수정신고서는 보지 않는다. [PAY-D26]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mark {
+    /// 정기·기한후 신고서가 모두 장부와 같음. 알릴 것이 있으면 true
+    Same(bool),
+    Differs(usize),
+    /// 업체·연도가 달라 대조하지 못함
+    Refused,
+    /// 수정신고서만 있음
+    OnlyAmended,
+    Missing,
+}
+
+fn mark(list: &[Saved], p: Period, b: &Book, employer: &str) -> Mark {
+    let of: Vec<_> = list.iter().filter(|s| s.period == p).collect();
+    if of.is_empty() {
+        return Mark::Missing;
+    }
+    let first: Vec<_> = of.iter().filter(|s| !s.form.amended).map(|s| check(&s.form, b, employer, p)).collect();
+    if first.is_empty() {
+        return Mark::OnlyAmended;
+    }
+    let Ok(all) = first.into_iter().collect::<Result<Vec<_>, _>>() else { return Mark::Refused };
+    match all.iter().map(Comparison::differing).max() {
+        Some(0) => Mark::Same(all.iter().any(|c| !c.notes.is_empty())),
+        n => Mark::Differs(n.unwrap_or(0)),
+    }
+}
+
+/// 장부가 바뀔 때만 다시 대조한다.
+struct Marks {
+    version: Version,
+    employer: String,
+    each: Vec<(Period, Mark)>,
+}
+
 /// 화면에서 고른 기간의 신고서. 신고 주기가 장부와 다른 것은 감추지 않고 까닭을 보인다.
 fn shown(list: &[Saved], period: Period, semiannual: bool) -> Vec<usize> {
     (0..list.len())
@@ -143,6 +196,32 @@ impl Dialog {
         self.open = false;
     }
 
+    /// 마감하려고 고른 기간. 한 번 물으면 비운다.
+    pub(super) fn take_asked(&mut self) -> Option<Vec<Period>> {
+        std::mem::take(&mut self.asked).then(|| self.picked.clone())
+    }
+
+    pub(super) fn closed(&mut self, periods: &[Period], r: Result<(), String>) {
+        self.notice = Some(match r {
+            Ok(()) => {
+                self.picked.clear();
+                (true, format!("{} 마감했습니다.", names(periods)))
+            }
+            Err(e) => (false, format!("마감하지 않았습니다. 고른 기간은 모두 그대로입니다.\n{e}")),
+        });
+    }
+
+    fn remark(&mut self, book: &Book, employer: &str) {
+        let State::Found(list) = &self.state else { return };
+        let version = book.version();
+        if self.marks.as_ref().is_some_and(|m| m.version == version && m.employer == employer) {
+            return;
+        }
+        let each: Vec<_> = book.periods().into_iter().map(|p| (p, mark(list, p, book, employer))).collect();
+        self.picked.retain(|p| !book.locked(*p) && each.iter().any(|(q, m)| q == p && matches!(m, Mark::Same(_))));
+        self.marks = Some(Marks { version, employer: employer.into(), each });
+    }
+
     fn fetch(&mut self, w: &Wehago, book: &Book, employer: &str) {
         let (office, year) = (&book.office().name, book.ledger().year);
         if std::mem::take(&mut self.wanted) {
@@ -161,7 +240,10 @@ impl Dialog {
             w.link.run_pay_returns(company, shown, tab, year)
         });
         match done {
-            Some(Ok(Returns::Pay(list))) => self.state = State::Found(saved(list, office)),
+            Some(Ok(Returns::Pay(list))) => {
+                self.state = State::Found(saved(list, office));
+                self.marks = None;
+            }
             Some(Ok(Returns::Vat(_))) => self.state = State::Failed("다른 신고서가 왔습니다. 다시 가져오세요.".into()),
             Some(Err(e)) => self.state = State::Failed(e),
             None => {}
@@ -203,10 +285,11 @@ impl Dialog {
                 Err(TryRecvError::Disconnected) => self.state = State::Error("판독이 중단되었습니다.".into()),
             }
         }
+        self.remark(book, employer);
         let mut open = true;
         egui::Window::new("급여 · 신고서 대조")
             .open(&mut open)
-            .default_width(600.0)
+            .default_width(660.0)
             .resizable(true)
             .show(ctx, |ui| self.contents(ui, book, employer, period));
         if !(self.open && open) {
@@ -255,9 +338,104 @@ impl Dialog {
                     }
                     Some(&last) => {
                         let now = self.chosen.filter(|i| seen.contains(i)).unwrap_or(last);
+                        let shown_period = list[now].period;
+                        let each = self.marks.as_ref().map_or(&[][..], |m| &m.each);
+                        let each: Vec<_> =
+                            each.iter().copied().filter(|(p, _)| period == Period::All || *p == period).collect();
+                        let same = each.iter().filter(|(_, m)| matches!(m, Mark::Same(_))).count();
+                        let filed = each.iter().filter(|(_, m)| *m != Mark::Missing).count();
+                        let unit = if l.semiannual { "반기" } else { "달" };
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {}년 · {} 신고 · 신고서가 있는 {unit} {filed}개 중 {same}개가 장부와 같음",
+                                book.office().name,
+                                l.year,
+                                if l.semiannual { "반기" } else { "매월" }
+                            ))
+                            .color(style::MUTED),
+                        );
+                        ui.add_space(4.0);
+                        let free = |p: Period, m: Mark| {
+                            matches!(m, Mark::Same(_)) && !book.locked(p) && book.draft().is_none()
+                        };
+                        let lit: Vec<_> = each.iter().map(|(p, _)| self.picked.contains(p)).collect();
+                        tiles(ui, "return-periods", &each, &lit, |ui, &(p, m)| {
+                            let latest = seen.iter().rev().copied().find(|&i| list[i].period == p);
+                            let mut on = self.picked.contains(&p);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                let check = egui::Checkbox::without_text(&mut on);
+                                if ui.add_enabled(free(p, m), check).changed() {
+                                    self.picked.retain(|q| *q != p);
+                                    if on {
+                                        self.picked.push(p);
+                                    }
+                                    self.notice = None;
+                                }
+                                let name = RichText::new(p.label()).strong();
+                                let name = egui::Button::selectable(latest.is_some() && p == shown_period, name);
+                                if ui.add_enabled(latest.is_some(), name).clicked() {
+                                    self.chosen = latest;
+                                }
+                            });
+                            let amended = list.iter().any(|s| s.period == p && s.form.amended);
+                            let (text, color) = match m {
+                                Mark::Same(noted) => {
+                                    let head = if amended { "정기 같음" } else { "같음" };
+                                    let tail = if noted { " · 안내 있음" } else { "" };
+                                    (format!("{head}{tail}"), style::OK)
+                                }
+                                Mark::Differs(n) => {
+                                    (format!("{}{n}개 다름", if amended { "정기 " } else { "" }), style::ERROR)
+                                }
+                                Mark::Refused => ("대조 못 함".into(), style::ERROR),
+                                Mark::OnlyAmended => ("정기신고서 없음".into(), style::MUTED),
+                                Mark::Missing => ("신고서 없음".into(), style::MUTED),
+                            };
+                            let (text, color) = match (book.locked(p), m) {
+                                (true, Mark::Differs(_) | Mark::Refused) => (format!("마감 · {text}"), color),
+                                (true, _) => ("마감됨".into(), style::MUTED),
+                                _ => (text, color),
+                            };
+                            ui.label(RichText::new(text).small().color(color));
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            let can: Vec<_> = each.iter().filter(|(p, m)| free(*p, *m)).map(|(p, _)| *p).collect();
+                            let all = egui::Button::new(format!("같은 {unit} 모두 선택"));
+                            if ui.add_enabled(!can.is_empty(), all).clicked() {
+                                self.picked = can.clone();
+                                self.notice = None;
+                            }
+                            // 화면에 보이지 않는 기간은 마감하지 않는다.
+                            self.picked.retain(|p| can.contains(p));
+                            self.picked.sort_by_key(|p| book.periods().iter().position(|q| q == p));
+                            let n = self.picked.len();
+                            let text = if n == 0 {
+                                format!("고른 {unit} 마감")
+                            } else {
+                                format!("고른 {n}개 {unit} 마감")
+                            };
+                            if ui.add_enabled(n > 0, widgets::main_button(&text)).clicked() {
+                                self.asked = true;
+                            }
+                            let hint = if let Some(p) = book.draft() {
+                                format!("{} 정정 중에는 마감할 수 없습니다", p.label())
+                            } else {
+                                names(&self.picked)
+                            };
+                            ui.label(RichText::new(hint).color(style::MUTED));
+                        });
+                        if let Some((good, text)) = &self.notice {
+                            ui.add_space(4.0);
+                            widgets::strip(ui, Some(*good), text, None);
+                        }
+                        ui.separator();
                         ui.horizontal_wrapped(|ui| {
                             for &i in &seen {
-                                if ui.selectable_label(i == now, &list[i].label).clicked() {
+                                if (list[i].period == shown_period || list[i].form.semiannual != l.semiannual)
+                                    && ui.selectable_label(i == now, &list[i].label).clicked()
+                                {
                                     self.chosen = Some(i);
                                 }
                             }
@@ -350,7 +528,7 @@ fn show(ui: &mut egui::Ui, c: &Comparison) {
         ui.add(egui::Label::new(RichText::new(format!("· {note}")).color(style::ERROR)).wrap());
     }
     ui.add_space(4.0);
-    egui::ScrollArea::vertical().max_height(430.0).min_scrolled_height(430.0).show(ui, |ui| {
+    egui::ScrollArea::vertical().max_height(320.0).min_scrolled_height(320.0).show(ui, |ui| {
         egui::Grid::new("withholding-return").num_columns(5).min_col_width(70.0).spacing([22.0, 6.0]).show(ui, |ui| {
             let right = |ui: &mut egui::Ui, text: RichText| {
                 // 폭을 못 박지 않으면 열이 글자에 맞춰 줄거나 창 끝까지 벌어진다.
@@ -416,5 +594,8 @@ fn show(ui: &mut egui::Ui, c: &Comparison) {
 impl Dialog {
     pub(super) fn with(r: Withholding) -> Self {
         Self { open: true, state: State::Read(r), ..Self::default() }
+    }
+    pub(super) fn found(list: Vec<PayReturn>) -> Self {
+        Self { open: true, state: State::Found(saved(list, "가상상사")), ..Self::default() }
     }
 }

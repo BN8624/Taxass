@@ -167,6 +167,8 @@ pub struct PayrollTab {
     /// 다 받은 뒤 위에 보일 결과. 장부가 그 뒤 바뀌면 보이지 않는다.
     received: Option<(Version, String)>,
     return_check: return_check::Dialog,
+    /// `다시 받기` 카드에서 고른 마감 기간. 없으면 가장 나중 것이다.
+    fix: Option<Period>,
     ask: Option<ask::Ask>,
 }
 
@@ -207,6 +209,7 @@ impl Default for PayrollTab {
             retry: None,
             received: None,
             return_check: Default::default(),
+            fix: None,
             ask: None,
         }
     }
@@ -264,6 +267,57 @@ fn month_list(months: &[u32]) -> String {
     months.iter().map(|m| if *m == 0 { "전년도 12".to_string() } else { m.to_string() }).collect::<Vec<_>>().join("·")
 }
 
+/// `상반기·하반기` 또는 `2·3·4월`
+fn names(periods: &[Period]) -> String {
+    let months: Vec<_> =
+        periods.iter().filter_map(|p| if let Period::Month(m) = p { Some(*m as u32) } else { None }).collect();
+    if months.is_empty() {
+        periods.iter().map(|p| p.label()).collect::<Vec<_>>().join("·")
+    } else {
+        format!("{}월", month_list(&months))
+    }
+}
+
+/// 이어진 달은 `1~4·6월`로 줄인다.
+fn spans(periods: &[Period]) -> String {
+    let mut runs: Vec<(u8, u8)> = vec![];
+    for p in periods {
+        let Period::Month(m) = *p else { return names(periods) };
+        match runs.last_mut() {
+            Some((_, end)) if *end + 1 == m => *end = m,
+            _ => runs.push((m, m)),
+        }
+    }
+    let one = |(a, b): &(u8, u8)| if a == b { a.to_string() } else { format!("{a}~{b}") };
+    format!("{}월", runs.iter().map(one).collect::<Vec<_>>().join("·"))
+}
+
+/// 신고기간마다 한 칸. 한 줄에 여섯 칸이고 칸 안의 글자가 줄바꿈으로 갈라지지 않는다.
+fn tiles<T>(ui: &mut egui::Ui, id: &str, items: &[T], picked: &[bool], mut add: impl FnMut(&mut egui::Ui, &T)) {
+    const GAP: f32 = 8.0;
+    let width = ((ui.available_width() - 5.0 * GAP) / 6.0).clamp(96.0, 170.0);
+    egui::Grid::new(id).spacing([GAP, GAP]).show(ui, |ui| {
+        for (i, item) in items.iter().enumerate() {
+            let on = picked.get(i) == Some(&true);
+            egui::Frame::new()
+                .fill(if on { style::ACCENT_SOFT } else { Color32::WHITE })
+                .stroke(egui::Stroke::new(1.0, if on { style::ACCENT } else { style::LINE }))
+                .corner_radius(8.0)
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(width - 18.0);
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        add(ui, item);
+                    });
+                });
+            if i % 6 == 5 {
+                ui.end_row();
+            }
+        }
+    });
+}
+
 impl PayrollTab {
     pub fn is_busy(&self) -> bool {
         self.fetch.wait.is_some() || self.ask.is_some() || self.return_check.is_busy()
@@ -298,6 +352,7 @@ impl PayrollTab {
         self.company = office.name;
         self.year = year;
         self.semiannual = b.ledger().semiannual;
+        self.fix = None;
         self.deferred = b.ledger().deferred;
         self.employer = self.employers.get(&self.company);
         self.period = b.draft().unwrap_or(Period::All);
@@ -329,6 +384,22 @@ impl PayrollTab {
         if let Some(p) = b.draft() {
             self.period = p;
         } else if !b.allowed(self.period) {
+            self.period = Period::All;
+        }
+        self.invalidate();
+        self.status = "로컬 장부에 저장했습니다.".into();
+        Ok(())
+    }
+
+    /// 신고서와 같다고 확인한 기간을 한번에 마감한다. [PAY-D26]
+    fn close_matching(&mut self, periods: &[Period]) -> Result<(), String> {
+        if self.fetch.wait.is_some() || self.fetch.replace.is_some() {
+            return Err("받기가 끝난 뒤 다시 하세요.".into());
+        }
+        let b = self.book.as_mut().ok_or("업체·연도를 먼저 선택하세요.")?;
+        let (review, _) = b.review(&self.employer)?;
+        self.db.as_mut().ok_or("로컬 장부를 여세요.")?.close_all(b, periods, &review)?;
+        if !b.allowed(self.period) {
             self.period = Period::All;
         }
         self.invalidate();
@@ -540,6 +611,22 @@ impl PayrollTab {
             self.return_check.show(ui.ctx(), b, &self.employer, self.period, &drop, &wehago);
         } else {
             self.return_check.close(&wehago.link);
+        }
+        if let Some(periods) = self.return_check.take_asked()
+            && confirm(
+                "신고분 확정마감",
+                format!(
+                    "{} · {}년 {} ({}개 {})을 마감할까요?\n신고서와 같음을 확인한 기간입니다. 실제로 신고를 마친 뒤에만 마감하세요. 마감하면 값이 잠깁니다.",
+                    self.company,
+                    self.year,
+                    names(&periods),
+                    periods.len(),
+                    if self.semiannual { "반기" } else { "달" }
+                ),
+            )
+        {
+            let r = self.close_matching(&periods);
+            self.return_check.closed(&periods, r);
         }
         if !drop.is_empty() && !self.return_check.open {
             self.import(drop, None);
@@ -884,6 +971,7 @@ impl PayrollTab {
             let periods = b.periods();
             let locked: Vec<_> = periods.into_iter().filter(|&p| b.locked(p)).collect();
             let draft = b.draft();
+            let unit = if b.ledger().semiannual { "반기" } else { "달" };
             ui.horizontal_wrapped(|ui| {
                 if let Some(p) = draft {
                     ui.colored_label(style::ERROR, format!("{} 정정 중 · 당초 신고값은 유지됩니다.", p.label()));
@@ -893,13 +981,25 @@ impl PayrollTab {
                         self.notify(r);
                     }
                 } else {
-                    for p in locked {
-                        ui.colored_label(style::OK, format!("{} 마감", p.label()));
-                        if ui.button(format!("{} 수정", p.label())).clicked() {
+                    if let Some(&last) = locked.last() {
+                        ui.label(RichText::new(format!("마감 {}", spans(&locked))).color(style::OK).strong());
+                        ui.add_space(10.0);
+                        ui.label(RichText::new(format!("마감한 {unit} 고치기")).color(style::MUTED));
+                        let mut p = self.fix.filter(|p| locked.contains(p)).unwrap_or(last);
+                        egui::ComboBox::from_id_salt("closed_period").width(80.0).selected_text(p.label()).show_ui(
+                            ui,
+                            |ui| {
+                                for &q in &locked {
+                                    ui.selectable_value(&mut p, q, q.label());
+                                }
+                            },
+                        );
+                        self.fix = Some(p);
+                        if ui.button("수정").clicked() {
                             let r = self.change(Change::Correct(p));
                             self.notify(r);
                         }
-                        if ui.small_button("마감 해제").clicked() && confirm_reopen(&self.company, self.year, p) {
+                        if ui.button("마감 해제").clicked() && confirm_reopen(&self.company, self.year, p) {
                             let r = self.change(Change::Reopen(p));
                             self.notify(r);
                         }
@@ -1203,42 +1303,46 @@ impl PayrollTab {
                     }
                     ui.checkbox(&mut rendered.checked, "표를 실제 신고값과 대조했습니다");
                     if !rendered.checked && (b.draft().is_some() || b.periods().iter().any(|p| !b.locked(*p))) {
-                        ui.label(RichText::new("← 먼저 표시하면 마감 단추가 켜집니다").small().color(style::MUTED));
+                        ui.label(RichText::new("← 먼저 표시하면 아래 마감 단추가 켜집니다").small().color(style::MUTED));
                     }
-                    if let Some(p) = b.draft() {
-                        if ui.add_enabled(rendered.checked, egui::Button::new(format!("{} 정정본 확정", p.label()))).clicked()
+                    if let Some(p) = b.draft()
+                        && ui.add_enabled(rendered.checked, egui::Button::new(format!("{} 정정본 확정", p.label()))).clicked()
                             && confirm(
                                 "정정본 확정",
                                 "당초 신고값은 보존합니다. 정정본을 확정할까요? 실제 신고는 전송하지 않습니다.",
                             )
                         {
                             action = Some(Change::Confirm(&token));
-                        }
-                    } else {
-                        for p in b.periods() {
-                            if b.locked(p) {
-                                ui.colored_label(style::OK, format!("{} 마감", p.label()));
-                                if ui.small_button("마감 해제").clicked() && confirm_reopen(&self.company, self.year, p) {
-                                    action = Some(Change::Reopen(p));
-                                }
-                            } else if ui
-                                .add_enabled(rendered.checked, egui::Button::new(format!("{} 확정마감", p.label())))
-                                .clicked()
-                                && confirm(
-                                    "신고분 확정마감",
-                                    format!(
-                                        "{} · {}년 {}의 실제 신고값과 대조했습니까? 마감한 당초값은 다시 덮어쓸 수 없습니다.",
-                                        self.company,
-                                        self.year,
-                                        p.label()
-                                    ),
-                                )
-                            {
-                                action = Some(Change::Close(p, &token));
-                            }
-                        }
                     }
                 });
+                if b.draft().is_none() {
+                    ui.add_space(4.0);
+                    tiles(ui, "close-periods", &b.periods(), &[], |ui, &p| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(p.label()).strong());
+                            if b.locked(p) {
+                                ui.colored_label(style::OK, "마감");
+                            }
+                        });
+                        if b.locked(p) {
+                            if ui.small_button("마감 해제").clicked() && confirm_reopen(&self.company, self.year, p) {
+                                action = Some(Change::Reopen(p));
+                            }
+                        } else if ui.add_enabled(rendered.checked, egui::Button::new("확정마감").small()).clicked()
+                            && confirm(
+                                "신고분 확정마감",
+                                format!(
+                                    "{} · {}년 {}의 실제 신고값과 대조했습니까? 마감한 당초값은 다시 덮어쓸 수 없습니다.",
+                                    self.company,
+                                    self.year,
+                                    p.label()
+                                ),
+                            )
+                        {
+                            action = Some(Change::Close(p, &token));
+                        }
+                    });
+                }
                 if !pending.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         for (v, p) in pending {

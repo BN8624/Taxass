@@ -95,6 +95,7 @@
 | 급여-대조-02 | 다른 업체·연도·매월/반기·기간, 수정신고서, 다른 서식 | 이유를 알리고 대조하지 않음 | 같음 | 창 | `another_cycle_or_year_is_not_compared`, `unclear_or_amended_returns_are_refused`, `shipped_withholding_worker_refuses_another_form` |
 | 급여-대조-04 | 위하고에서 신고서 가져오기: 정기·수정, 다음 해에 낸 것, 과거데이터, 없음, 본표와 목록이 다름, 다른 업체, 장부를 바꿈 | 가장 나중 것부터 보임 / 고름 / 가져옴 / 없다고 알림 / 막힘 / 막힘 / 창을 닫고 멈춤 | 같음 | 창·파일 | `saved_returns_come_from_wehago_and_the_latest_is_shown_first`, `saved_returns_are_read_whole_or_not_at_all`, ext `급여 신고서:` |
 | 급여-대조-03 | 전년도 연말정산현황: 정상, 총계 다름, 다른 연도, 마감 뒤, 못 받음(옛 도우미 포함) | D1과 대조에 씀 / 막힘 / 막힘 / 막힘 / 나머지만 반영하고 알림 | 같음 | 창·파일 | `the_year_end_report_is_kept_once_and_fills_the_result_cell`, `last_years_settlement_comes_with_the_leavers_and_never_blocks_them`, ext `전년도 연말정산현황은` |
+| 급여-대조-04 | 여러 달 한번에 마감: 모두 같음, 하나라도 마감 못 함, 다름·신고서 없음·수정신고만 있음, 옛 확인 결과 | 고른 달만 마감 / 모두 막힘 / 고를 수 없음 / 막힘 | 같음 | 창·파일 | `months_that_match_their_return_close_together`, `a_month_that_cannot_close_keeps_every_chosen_month_open`, `several_months_close_together_or_not_at_all` |
 
 ## 부가세 — `crates/vat`, `vat_tab`, 확장 부가세 받기
 
