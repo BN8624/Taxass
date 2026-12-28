@@ -1757,13 +1757,13 @@ test("기수를 화면에서 바꾸면 주소가 옛 기수여도 화면의 기�
   assert.deepEqual([found.gisu, found.from, found.to], [45, "20261001", "20270930"]);
   assert.ok(s.calls.length && s.calls.every((c) => c.form.get("gisu") === "45"));
   b = await vatBrowser();
-  s = taxServer(b, ["20261001", "20270930"], ["20241001", "20261231"]);
+  s = taxServer(b, ["20261001", "20270930"], {});
   change(b);
   assert.equal((await b.send({ type: "probeTax", id: 1 })).year, 2026);
   await b.send(TAX_RUN);
   assert.equal((await settled(b)).type, "done");
   assert.equal(b.sent.find((m) => m.type === "taxBook").start, "20261001");
-  assert.ok(s.calls.every((c) => c.form.get("gisu") === "45"));
+  assert.deepEqual([...new Set(s.calls.map((c) => c.form.get("gisu")))], ["43", "44", "45"]);
   b = await vatBrowser();
   vatServer(b);
   change(b);
@@ -1974,87 +1974,112 @@ test("카드매출: 에고라이트도 같은 작업공간·탭의 조회 전후
 });
 
 const TAX_RUN = { ...VAT_RUN, type: "runTax", calendar: 2026 };
-function taxServer(b, open, asked, change = () => {}) {
-  const row = (cd_acctit, date, nm_remark, debit, credit, balance) => ({
+// 실제 위하고처럼 이월은 물은 기수의 것이고, 과거데이터 기수(old)는 oldview=1로 물어야 온다.
+const TAX_BOOKS = {
+  44: { carry: 500, lines: [["12000", "20250131", "중도퇴사자갑근세환급액", 300, 0]] },
+  45: { carry: 800, lines: [["25400", "20260131", "1월분 갑근세예수", 0, 1000], ["12000", "20260110", "갑근세대체", 0, 800]] },
+};
+function taxServer(b, open, books = TAX_BOOKS, change = () => {}) {
+  const row = (cd_acctit, date, nm_remark, debit, credit, mn_balance = 0) => ({
     cd_acctit, nm_acctit: cd_acctit, da_date_all: date, da_date: date, nm_remark, cd_trade: "",
-    mn_bungae_cha: debit, mn_bungae_dae: credit, mn_balance: balance,
+    mn_bungae_cha: debit, mn_bungae_dae: credit, mn_balance,
   });
-  const data = {
-    [ACCOUNT_PRINT]: {
-      parameter: { "@@CO_NM": "회사명:가상상사", "@@DA_DATE": `${dot(asked[0])} ~ ${dot(asked[1])}` },
-      tables: { DataTable: [
-        row("25400", "20260131", "1월분 갑근세예수", 0, 1000, 1000),
-        row("25400", "", "[ 월 계 ]", 0, 1000, 1000),
-        row("13700", "", "전 기 이 월", 500, 0, 500),
-        row("13700", "20260228", "연말정산 갑근세환급액", 300, 0, 800),
-        row("12000", "", "전기이월", 0, 40, -40),
-      ] },
-    },
-    [TRIAL]: { main_rows: [
-      { gubun: 3, cd_acctit: "25400", llp: 0, rrp: 1000 },
-      { gubun: 3, cd_acctit: "13700", llp: 800, rrp: 0 },
-      { gubun: 3, cd_acctit: "12000", llp: 0, rrp: 40 },
-    ] },
-  };
-  change(data);
-  const s = vatServer(b, ({ u }) => data[u.pathname] ?? 404);
+  const s = vatServer(b, ({ u, form }) => {
+    const at = (k) => form?.get(k) ?? u.searchParams.get(k);
+    const book = books[at("gisu")];
+    const held = book && at("oldview") === (book.old ? "1" : "0");
+    if (u.pathname === ACCOUNT_PRINT) {
+      const data = {
+        parameter: { "@@CO_NM": "회사명:가상상사", "@@DA_DATE": `${dot(at("start_slip_date"))} ~ ${dot(at("end_slip_date"))}` },
+        tables: held ? { DataTable: [
+          row("12000", "", "전 기 이 월", book.carry, 0, book.carry), ...book.lines.map((l) => row(...l)), row("25400", "", "[ 월 계 ]", 0, 1000),
+        ] } : {},
+      };
+      change(data, at("gisu"));
+      return data;
+    }
+    if (u.pathname !== TRIAL) return 404;
+    const sum = (code) => (held ? book.lines : []).filter((l) => l[0] === code).reduce((n, l) => n + l[3] - l[4], 0);
+    const net = { 12000: (held ? book.carry : 0) + sum("12000"), 25400: sum("25400") + (book?.off || 0) };
+    return { main_rows: Object.entries(net).map(([cd_acctit, v]) => ({ gubun: 3, cd_acctit, llp: Math.max(v, 0), rrp: Math.max(-v, 0) })) };
+  });
   b.env.location.hash = b.env.location.hash.replace("2026010120261231", open.join(""));
   return s;
 }
+async function taxBook(open, books, change) {
+  const b = await vatBrowser();
+  const s = taxServer(b, open, books, change);
+  const { year } = await b.send({ type: "probeTax", id: 1 });
+  assert.equal((await b.send({ ...TAX_RUN, year })).type, "started");
+  const done = await settled(b);
+  const book = b.sent.find((m) => m.type === "taxBook");
+  return { done, s, book: book && JSON.parse(JSON.stringify(book)) };
+}
+const YEAR_2026 = ["20260101", "20261231"];
 
-for (const [name, open, asked, year] of [
-  ["12월 법인", ["20260101", "20261231"], ["20250101", "20261231"], 2026],
-  ["9월말 법인", ["20261001", "20270930"], ["20241001", "20261231"], 2026],
-  ["9월말 법인의 앞 기수", ["20251001", "20260930"], ["20241001", "20261231"], 2025],
+for (const [name, open, asked, terms] of [
+  ["12월 법인", YEAR_2026, ["20250101", "20261231"], [["44", "20250101", "20251231"], ["45", "20260101", "20261231"]]],
+  ["9월말 법인", ["20261001", "20270930"], ["20241001", "20261231"],
+    [["43", "20241001", "20250930"], ["44", "20251001", "20260930"], ["45", "20261001", "20261231"]]],
+  ["9월말 법인의 앞 기수", ["20251001", "20260930"], ["20241001", "20261231"],
+    [["44", "20241001", "20250930"], ["45", "20251001", "20260930"], ["46", "20261001", "20261231"]]],
+  ["2월말 법인", ["20260301", "20270228"], ["20240301", "20261231"],
+    [["43", "20240301", "20250228"], ["44", "20250301", "20260228"], ["45", "20260301", "20261231"]]],
 ]) {
-  test("급여 원장: 전년도 1월 1일이 든 기수의 첫날부터 그 해 끝까지 조회만 한다 " + name, async () => {
-    const b = await vatBrowser();
-    const s = taxServer(b, open, asked);
-    assert.equal((await b.send({ type: "probeTax", id: 1 })).year, year);
-    assert.equal((await b.send({ ...TAX_RUN, year })).type, "started");
-    const done = await settled(b);
+  test("급여 원장: 전년도 1월 1일이 든 기수부터 기수마다 조회만 한다 " + name, async () => {
+    const books = Object.fromEntries(terms.map(([g, from], i) => [g, { carry: 10 * (i + 1), lines: [["12000", from, `${g}기`, 1, 0]] }]));
+    const { done, s, book } = await taxBook(open, books);
     assert.equal(done.type, "done");
     assert.deepEqual(Array.from(done.files), []);
-    const book = JSON.parse(JSON.stringify(b.sent.find((m) => m.type === "taxBook")));
     assert.deepEqual(book, {
-      id: 2, type: "taxBook", from: asked[0], to: asked[1], gisu: 45, start: open[0], verified: true, opening: 460,
-      lines: [["25400", "20260131", "1월분 갑근세예수", 0, 1000], ["13700", "20260228", "연말정산 갑근세환급액", 300, 0]],
+      id: 2, type: "taxBook", from: asked[0], to: asked[1], gisu: 45, start: open[0], verified: true, opening: 10,
+      lines: terms.map(([g, from]) => ["12000", from, `${g}기`, 1, 0]),
     });
-    assert.deepEqual(s.calls.map((c) => [c.u.pathname, c.init.method]), [[ACCOUNT_PRINT, "POST"], [TRIAL, "GET"]]);
-    assert.equal(s.calls[0].form.get("cd_acctits"), "25400,13700,12000");
-    assert.deepEqual(["start_slip_date", "end_slip_date"].map((k) => s.calls[0].form.get(k)), asked);
-    assert.deepEqual(["ac_start_date", "search_date"].map((k) => s.calls[1].form.get(k)), asked);
+    const prints = s.calls.filter((c) => c.u.pathname === ACCOUNT_PRINT);
+    assert.deepEqual(prints.map((c) => ["gisu", "start_slip_date", "end_slip_date"].map((k) => c.form.get(k))), terms);
+    assert.ok(prints.every((c) => c.form.get("cd_acctits") === "25400,13700,12000" && c.form.get("oldview") === "0"));
+    const trials = s.calls.filter((c) => c.u.pathname === TRIAL);
+    assert.deepEqual(trials.map((c) => ["gisu", "ac_start_date", "search_date"].map((k) => c.u.searchParams.get(k))), terms);
+    assert.equal(s.calls.length, prints.length + trials.length);
     assert.equal(s.saved.length, 0, "원장은 파일로 남기지 않는다");
   });
 }
 
+test("급여 원장: 위하고가 과거데이터로 옮긴 기수도 받고, 시산표도 과거데이터와 맞춘다", async () => {
+  const { s, book } = await taxBook(YEAR_2026, { ...TAX_BOOKS, 44: { ...TAX_BOOKS[44], old: true } });
+  assert.deepEqual([book.opening, book.verified, book.lines.length], [500, true, 3]);
+  assert.deepEqual(book.lines[0], ["12000", "20250131", "중도퇴사자갑근세환급액", 300, 0]);
+  assert.deepEqual(s.calls.map((c) => (c.form ?? c.u.searchParams).get("oldview")), ["0", "1", "1", "0", "0"]);
+});
+
+test("급여 원장: 자료가 어디에도 없는 앞 기수는 건너뛰고 자료가 있는 첫 기수의 이월을 쓴다", async () => {
+  const { book } = await taxBook(YEAR_2026, { 45: TAX_BOOKS[45] });
+  assert.deepEqual([book.opening, book.verified, book.lines.length], [800, true, 2]);
+});
+
 test("급여 원장: 전표가 없거나 시산표와 다르면 그대로 알리고, 다른 업체·기간이면 넘기지 않는다", async () => {
-  const run = async (change) => {
-    const b = await vatBrowser();
-    taxServer(b, ["20260101", "20261231"], ["20250101", "20261231"], change);
-    await b.send({ type: "probeTax", id: 1 });
-    await b.send(TAX_RUN);
-    const done = await settled(b);
-    return [done.type, b.sent.find((m) => m.type === "taxBook")];
-  };
-  let [type, book] = await run((d) => { d[ACCOUNT_PRINT].tables = {}; });
-  assert.deepEqual([type, book.lines.length, book.verified, book.opening], ["done", 0, true, 0]);
-  [type, book] = await run((d) => { d[TRIAL].main_rows[0].rrp = 999; });
-  assert.deepEqual([type, book.lines.length, book.verified], ["done", 2, false]);
-  for (const bad of [
-    (d) => { d[ACCOUNT_PRINT].parameter["@@CO_NM"] = "회사명:가상다른"; },
-    (d) => { d[ACCOUNT_PRINT].parameter["@@DA_DATE"] = "2026.01.01 ~ 2026.12.31"; },
-    (d) => { d[ACCOUNT_PRINT].tables.DataTable[0].cd_acctit = "10100"; },
-    (d) => { d[ACCOUNT_PRINT].tables.DataTable[0].da_date_all = "20240101"; },
-  ]) {
-    [type, book] = await run(bad);
-    assert.deepEqual([type, book], ["failed", undefined]);
+  let { done, book } = await taxBook(YEAR_2026, {});
+  assert.deepEqual([done.type, book.lines.length, book.verified, book.opening], ["done", 0, true, 0]);
+  for (const g of [44, 45]) {
+    ({ done, book } = await taxBook(YEAR_2026, { ...TAX_BOOKS, [g]: { ...TAX_BOOKS[g], off: -1, lines: [...TAX_BOOKS[g].lines, ["25400", `${g + 1981}0201`, "예수", 0, 5]] } }));
+    assert.deepEqual([done.type, book.lines.length, book.verified], ["done", 4, false], `${g}기`);
+  }
+  for (const g of ["44", "45"]) {
+    for (const bad of [
+      (d) => { d.parameter["@@CO_NM"] = "회사명:가상다른"; },
+      (d) => { d.parameter["@@DA_DATE"] = "2020.01.01 ~ 2020.12.31"; },
+      (d) => { d.tables.DataTable[0].cd_acctit = "10100"; },
+      (d) => { d.tables.DataTable[1].da_date_all = "20240101"; },
+    ]) {
+      ({ done, book } = await taxBook(YEAR_2026, TAX_BOOKS, (d, gisu) => gisu === g && bad(d)));
+      assert.deepEqual([done.type, book], ["failed", undefined], `${g}기 ${bad}`);
+    }
   }
 });
 
 test("급여 원장: 인사 화면과 회계 화면의 업체 코드가 다르면 받지 않는다", async () => {
   const b = await vatBrowser();
-  taxServer(b, ["20260101", "20261231"], ["20250101", "20261231"]);
+  taxServer(b, YEAR_2026);
   b.tabs[0].url = "https://smarta.wehagot.com/#/smarta/account?wehagoT&cNum=7000001";
   b.tabs.unshift({ id: 9, title: "메인화면(2026) - 가상상사", url: "https://smarta.wehagot.com/#/smarta/human?wehagoT&cNum=7000002" });
   const refused = await b.send({ type: "probeTax", id: 1 });

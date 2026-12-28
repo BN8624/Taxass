@@ -205,6 +205,34 @@ fn a_refund_older_than_the_books_counts_as_carried() {
 }
 
 #[test]
+fn an_old_refund_used_up_before_the_year_needs_no_ground() {
+    let old = vec![
+        line("12000", "2024-12-31", "가상갑 중도퇴사자갑근세환급액", 1_000, 0),
+        paid("2025-01-09", "7-12월분 갑근세대체", 4_000),
+        line("12000", "2025-01-09", "7-12월분 갑근세대체", 0, 4_000),
+        line("12000", "2025-07-31", "가상을 중도퇴사자갑근세환급액", 6_000, 0),
+        paid("2026-01-10", "7-12월분 갑근세대체", 6_000),
+        line("12000", "2026-01-10", "7-12월분 갑근세대체", 0, 6_000),
+    ];
+    let mut b = books(old.clone());
+    b.from = day("2024-10-01");
+    b.opening = Some(3_500);
+    let r = check(&ledger(), &b);
+    assert_eq!((r.refund[0].carried, r.refund[0].offset, r.refund[0].left()), (6_000, 6_000, 0));
+    assert!(r.missing == 0 && r.unsure.is_empty());
+
+    let mut more = old;
+    more.push(line("12000", "2026-01-10", "7-12월분 갑근세대체", 0, 500));
+    let mut b = books(more);
+    for (opening, missing) in [(3_000, 500), (500, 0), (3_500, 0)] {
+        b.opening = Some(opening);
+        let r = check(&ledger(), &b);
+        assert_eq!((r.missing, r.refund[0].carried, r.refund[0].left()), (missing, 6_500, 0), "{opening}");
+        assert_eq!(r.unsure.iter().filter(|u| u.memo.contains("전년도에서")).count(), usize::from(missing != 0));
+    }
+}
+
+#[test]
 fn year_end_settlement_and_retirement_compare_by_the_year() {
     let mut p = ledger();
     p.set_extra("E1", Some(2_000));

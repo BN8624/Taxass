@@ -816,7 +816,7 @@ fn refunds(
             [whole, one].into_iter().find(|v| v.len() == 1).map(|v| v[0])
         };
         let mut push = |t: usize, r: Refund| {
-            left[t] -= r.offset + r.received;
+            left[t] = (left[t] - r.offset - r.received).max(0);
             moves.push((l, t, r));
         };
         if mates.contains_key(&i) {
@@ -848,17 +848,20 @@ fn refunds(
         }
     }
     let mut short: Vec<(&Line, usize, i64)> = Vec::new();
+    let mut spent = 0i64;
     for (t, r) in out.refund.iter_mut().enumerate() {
         let (mut run, mut low, mut before) = (0i64, 0i64, 0i64);
+        // 앞선 해에 이미 다 쓴 환급은 근거가 없어도 그 해에 넘어온 금액에 영향이 없다. 그 해에 더 모자란 만큼만 알린다.
+        let mut floor = 0i64;
         let mut first = None;
         for (l, _, m) in moves.iter().filter(|(l, tax, _)| *tax == t && l.date.year() <= year) {
             run += m.arose - m.offset - m.received;
             low = low.min(run);
-            if low < 0 {
+            if l.date.year() == year && low < floor {
                 first.get_or_insert(*l);
             }
             if l.date.year() < year {
-                before = run;
+                (before, floor) = (run, low);
             } else {
                 r.arose += m.arose;
                 r.offset += m.offset;
@@ -867,10 +870,11 @@ fn refunds(
         }
         // 쓴 것이 생긴 것보다 많으면 받은 원장보다 앞에서 생긴 환급이다.
         r.carried = before - low;
-        short.extend(first.map(|l| (l, t, -low)));
+        spent -= floor;
+        short.extend(first.map(|l| (l, t, floor - low)));
     }
     let missing: i64 = short.iter().map(|s| s.2).sum();
-    if missing == 0 || books.opening == Some(missing) {
+    if missing == 0 || [missing, missing + spent].map(Some).contains(&books.opening) {
         return;
     }
     out.missing = missing;

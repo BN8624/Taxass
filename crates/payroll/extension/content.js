@@ -2045,12 +2045,39 @@
     }
   }
 
-  // 급여 표와 맞춰 볼 예수금·가지급금·미수금 원장. 계정별원장은 기수가 아니라 날짜로 답해 여러 기수를 한 번에 준다
-  // (2026-12-24 확인). 기수 첫날부터 물어야 이월이 맞으므로 전년도 1월 1일이 든 기수의 첫날부터 받는다. [PAY-D22]
+  // 급여 표와 맞춰 볼 예수금·가지급금·미수금 원장. 전년도 1월 1일이 든 기수의 첫날부터 기수마다 따로 받는다. [PAY-D22]
+  // 전표는 날짜로 와서 여러 기수가 한 번에 오지만, 전기이월은 요청한 gisu의 것이 온다. 위하고가 과거데이터로 옮긴 기수는
+  // oldview=0이면 오류 없이 빈 표가 오고 oldview=1과 그 gisu로 물어야 온다(그때는 그 기수만 온다). 2026-12-28 확인.
   const TAX_ACCOUNTS = ["25400", "13700", "12000"];
   function taxPeriod(range, calendar) {
     const start = range.from.slice(4);
     return { from: `${calendar - (start === "0101" ? 1 : 2)}${start}`, to: `${calendar}1231` };
+  }
+  async function taxTable(keys, from, to) {
+    const book = await wehago(keys, "/smarta/sabk0107/print/", { ...ledgerSearch(from, to), cd_acctits: TAX_ACCOUNTS.join(",") }, true);
+    const dot = (d) => `${d.slice(0, 4)}.${d.slice(4, 6)}.${d.slice(6)}`;
+    if (words(book?.parameter?.["@@DA_DATE"]).replace(/\s/g, "") !== `${dot(from)}~${dot(to)}`) {
+      throw new ApiError("원장 자료의 조회기간이 요청한 기간과 다릅니다.");
+    }
+    // 세 계정에 전표가 하나도 없으면 표 자체가 오지 않는다.
+    const table = book?.tables?.DataTable;
+    const all = table == null ? [] : list(table, "계정별 원장");
+    if (all.length && flat(words(book.parameter["@@CO_NM"]).replace(/^\s*회사명\s*:/, "")) !== flat(scope.company)) {
+      throw new ApiError("원장 자료의 업체명이 위하고 메인화면과 다릅니다.");
+    }
+    if (all.some((r) => !TAX_ACCOUNTS.includes(accountCode(r)))) throw new ApiError("요청하지 않은 계정이 원장에 있습니다.");
+    return { book, all };
+  }
+  function taxTerms(range, gisu, from, to) {
+    const first = Number(from.slice(0, 4));
+    const terms = [];
+    for (let y = first; `${y}${from.slice(4)}` <= to; y++) {
+      const next = new Date(Date.UTC(y + 1, Number(from.slice(4, 6)) - 1, Number(from.slice(6)) - 1));
+      const end = next.toISOString().slice(0, 10).replace(/-/g, "");
+      const n = gisu - Number(range.from.slice(0, 4)) + y;
+      if (n > 0) terms.push({ gisu: String(n), from: `${y}${from.slice(4)}`, to: end < to ? end : to });
+    }
+    return terms;
   }
   async function runTax(ui) {
     running = true;
@@ -2059,46 +2086,45 @@
     try {
       const { keys, range, gisu } = scope.vatTab;
       const { from, to } = taxPeriod(range, scope.calendar);
-      ui.status("원장 조회 중");
-      const book = await wehago(keys, "/smarta/sabk0107/print/", { ...ledgerSearch(from, to), cd_acctits: TAX_ACCOUNTS.join(",") }, true);
-      const dot = (d) => `${d.slice(0, 4)}.${d.slice(4, 6)}.${d.slice(6)}`;
-      if (words(book?.parameter?.["@@DA_DATE"]).replace(/\s/g, "") !== `${dot(from)}~${dot(to)}`) {
-        throw new ApiError("원장 자료의 조회기간이 요청한 기간과 다릅니다.");
-      }
-      // 세 계정에 전표가 하나도 없으면 표 자체가 오지 않는다.
-      const table = book?.tables?.DataTable;
-      const all = table == null ? [] : list(table, "계정별 원장");
-      if (all.length && flat(words(book.parameter["@@CO_NM"]).replace(/^\s*회사명\s*:/, "")) !== flat(scope.company)) {
-        throw new ApiError("원장 자료의 업체명이 위하고 메인화면과 다릅니다.");
-      }
       const lines = [];
-      // 가지급금·미수금 기초잔액. 전표가 받은 기간보다 앞에 있는 환급은 여기에 있어야 한다. 줄이 없으면 0이다.
-      let opening = 0;
-      for (const r of all) {
-        const code = accountCode(r);
-        if (!TAX_ACCOUNTS.includes(code)) throw new ApiError("요청하지 않은 계정이 원장에 있습니다.");
-        const date = words(r.da_date_all).trim();
-        if (!date) {
-          if (code !== TAX_ACCOUNTS[0] && flat(words(r.nm_remark)) === "전기이월") {
-            opening += ledgerWon(r.mn_bungae_cha || 0) - ledgerWon(r.mn_bungae_dae || 0);
-          }
-          continue;
+      // 가지급금·미수금 기초잔액: 자료가 있는 첫 기수의 이월. 전표가 받은 기간보다 앞에 있는 환급은 여기에 있어야 한다. 줄이 없으면 0이다.
+      let opening = null;
+      let verified = true;
+      for (const term of taxTerms(range, gisu, from, to)) {
+        ui.status(`${term.gisu}기 원장 조회 중`);
+        let own = { ...keys, gisu: term.gisu };
+        let { book, all } = await taxTable(own, term.from, term.to);
+        if (!all.length) {
+          own = { ...own, oldview: "1" };
+          ({ book, all } = await taxTable(own, term.from, term.to));
         }
-        ledgerDate(date);
-        if (date < from || date > to) throw new ApiError("조회기간 밖의 전표가 있습니다.");
-        lines.push([code, date, words(r.nm_remark), ledgerWon(r.mn_bungae_cha || 0), ledgerWon(r.mn_bungae_dae || 0)]);
+        if (!all.length) continue;
+        let carry = 0;
+        for (const r of all) {
+          const code = accountCode(r);
+          const date = words(r.da_date_all).trim();
+          const [debit, credit] = [ledgerWon(r.mn_bungae_cha || 0), ledgerWon(r.mn_bungae_dae || 0)];
+          if (!date) {
+            if (code !== TAX_ACCOUNTS[0] && flat(words(r.nm_remark)) === "전기이월") carry += debit - credit;
+            continue;
+          }
+          ledgerDate(date);
+          if (date < term.from || date > term.to) throw new ApiError("조회기간 밖의 전표가 있습니다.");
+          lines.push([code, date, words(r.nm_remark), debit, credit]);
+        }
+        opening ??= carry;
+        ui.status(`${term.gisu}기 원장 합계 확인 중`);
+        try {
+          const sheet = await wehago(own, "/smarta/sacl0104/account/", {
+            div: 1, ac_start_date: term.from, search_date: term.to, yn_private: 1, yn_netamount: 1,
+          });
+          if (ledgerTrial(book, sheet, [...new Set(all.map(accountCode))]).trial.state !== "match") verified = false;
+        } catch (e) {
+          if (e.message === CHANGED) throw e;
+          verified = false;
+        }
       }
-      ui.status("원장 합계 확인 중");
-      const codes = [...new Set(all.map(accountCode))];
-      let verified = false;
-      try {
-        const sheet = await wehago(keys, "/smarta/sacl0104/account/", {
-          div: 1, ac_start_date: from, search_date: to, yn_private: 1, yn_netamount: 1,
-        });
-        verified = !codes.length || ledgerTrial(book, sheet, codes).trial.state === "match";
-      } catch (e) {
-        if (e.message === CHANGED) throw e;
-      }
+      opening ??= 0;
       front();
       await tell({ type: "taxBook", from, to, gisu, start: range.from, verified, opening, lines });
       ui.log(`원장 ${lines.length}줄을 받았습니다.`);
