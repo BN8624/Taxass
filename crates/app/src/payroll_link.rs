@@ -157,6 +157,7 @@ fn tax_book(v: &Value) -> Option<TaxBook> {
 
 /// 위하고에 저장된 신고서. 대조 창에만 보이고 장부에는 넣지 않는다. [PAY-D25]
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub enum Returns {
     Pay(Vec<PayReturn>),
     Vat(Vec<VatReturn>),
