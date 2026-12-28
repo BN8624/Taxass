@@ -1,3 +1,4 @@
+mod payout;
 mod receive;
 mod wehago;
 use crate::{
@@ -22,6 +23,8 @@ type Report = Result<Vec<Card>, String>;
 #[derive(Default)]
 pub struct Tab {
     manual: bool,
+    return_to_payout: bool,
+    payout: Option<payout::Panel>,
     receiver: receive::Receiver,
     received: Option<receive::Received>,
     month: Option<NaiveDate>,
@@ -44,6 +47,9 @@ impl Tab {
                 self.task.take().unwrap().join().unwrap_or_else(|_| Err("원장 처리 중 오류가 발생했습니다.".into())),
             );
         }
+        if self.return_to_payout && matches!(self.result, Some(Ok(_))) && self.task.is_none() {
+            self.open_payout();
+        }
         if self.receiver.busy() {
             match self.receiver.poll(&crate::payroll_link::shared()) {
                 Ok(Some(data)) => {
@@ -57,16 +63,36 @@ impl Tab {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             section(ui, "마감월과 원장", |ui| {
                 ui.add_enabled_ui(!self.is_busy(), |ui| {
-                    let previous = self.manual;
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.manual, false, "위하고에서 받기");
-                        ui.selectable_value(&mut self.manual, true, "엑셀로 대조");
+                    ui.horizontal_wrapped(|ui| {
+                        for (manual, label) in [(false, "위하고 자동 수신"), (true, "엑셀 직접 업로드")] {
+                            if ui.selectable_label(self.payout.is_none() && self.manual == manual, label).clicked() {
+                                self.payout = None;
+                                if self.manual != manual {
+                                    self.reset_source();
+                                    self.manual = manual;
+                                }
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                !self.receiving(),
+                                egui::Button::selectable(self.payout.is_some(), "지급예정일 대조"),
+                            )
+                            .clicked()
+                            && self.payout.is_none()
+                        {
+                            self.open_payout();
+                        }
                     });
-                    if previous != self.manual {
-                        self.reset_source();
-                    }
                 });
-                if self.manual {
+                if let Some(panel) = &mut self.payout {
+                    if panel.inputs(ui, &self.purchases) {
+                        self.payout = None;
+                        self.manual = false;
+                        self.reset_source();
+                        self.return_to_payout = true;
+                    }
+                } else if self.manual {
                     ui.add_enabled_ui(self.task.is_none(), |ui| self.inputs(ui));
                 } else {
                     ui.add_enabled_ui(self.task.is_none(), |ui| self.direct_ui(ui));
@@ -80,7 +106,12 @@ impl Tab {
                 }
             });
             ui.add_space(12.);
-            match &self.result {
+            let (result, selected) = if let Some(panel) = &mut self.payout {
+                (&panel.result, &mut panel.selected)
+            } else {
+                (&self.result, &mut self.selected)
+            };
+            match result {
                 None => (),
                 Some(Err(error)) => {
                     ui.colored_label(style::ERROR, error);
@@ -92,16 +123,28 @@ impl Tab {
                         ui.small("카드사 이름이나 확인 사유를 선택하면 상세 내역이 열립니다.");
                         egui::ScrollArea::horizontal()
                             .id_salt("card-matrix")
-                            .show(ui, |ui| matrix(ui, cards, &mut self.selected));
+                            .show(ui, |ui| matrix(ui, cards, selected));
                         ui.small("차액 = 미수금 − 원장 잔액. 매입내역을 넣으면 미수금은 지급예정액 기준입니다.");
                     });
-                    if let Some(c) = self.selected.and_then(|i| cards.get(i)) {
+                    if let Some(c) = selected.and_then(|i| cards.get(i)) {
                         ui.add_space(12.);
                         section(ui, &format!("{} 검증 상세", c.name), |ui| detail(ui, c));
                     }
                 }
             }
         });
+    }
+
+    fn open_payout(&mut self) {
+        self.return_to_payout = false;
+        let source = self
+            .result
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|cards| cards.iter().map(|c| Some((c.name.clone(), c.balance?))).collect::<Option<Vec<_>>>());
+        let date = if self.manual { self.month } else { self.received.as_ref().and_then(|d| d.request.cutoff) };
+        let company = self.received.as_ref().map(|d| (d.request.company_code.clone(), d.request.company.clone()));
+        self.payout = Some(payout::Panel::new(source, date.unwrap_or_else(latest), company));
     }
 
     fn update_inputs(&mut self, date: NaiveDate, files_changed: bool) {
@@ -114,7 +157,7 @@ impl Tab {
 
     fn purchase_buttons(&mut self, ui: &mut Ui) -> bool {
         let mut changed = false;
-        if ui.button("매입내역 추가 (선택)").clicked()
+        if ui.button("매입내역 추가 (이번만)").clicked()
             && let Some(paths) = dialog().pick_files()
         {
             for path in paths {
@@ -284,6 +327,14 @@ fn detail(ui: &mut Ui, c: &Card) {
     }
     if c.status == Status::NeedDetails {
         ui.label("매입내역을 추가하고 다시 대조하세요.");
+    }
+    if let Some(scheduled) = &c.scheduled
+        && c.forward.is_none()
+        && c.reverse.is_none()
+        && c.payments.is_empty()
+    {
+        ui.label(format!("지급예정액 {}원", won(scheduled.values().sum())));
+        return;
     }
     for (title, data) in [("역순 검증", &c.reverse), ("순차 검증", &c.forward), ("매입내역", &c.scheduled)]
     {

@@ -66,6 +66,7 @@ struct Ready {
 
 pub struct CardTab {
     ready: Option<Ready>,
+    full: bool,
     from: Month,
     to: Month,
     busy: Option<Busy>,
@@ -88,6 +89,7 @@ impl Default for CardTab {
         let month = previous_month();
         Self {
             ready: None,
+            full: false,
             from: month,
             to: month,
             busy: None,
@@ -222,8 +224,13 @@ impl CardTab {
             companies: self.ready().store.companies.clone(),
         };
         let database = crate::paths::cardsales_database();
+        let full = self.full;
+        let expected = match &self.login {
+            LoginState::LoggedIn(a) => a.storage_key().ok(),
+            _ => None,
+        };
         self.rx = Some(spawn_job(ctx.clone(), move |log| async move {
-            let options = SyncOptions { database: &database, expected: None, full: false };
+            let options = SyncOptions { database: &database, expected: expected.as_deref(), full };
             Event::Fetched(fetch(&job, options, &log).await.map_err(Failure::from))
         }));
     }
@@ -493,6 +500,10 @@ impl CardTab {
         let this_year = chrono::Local::now().year();
         let years: Vec<i32> = (this_year - 3..=this_year).collect();
         ui.add_enabled_ui(self.busy != Some(Busy::Fetching), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut self.full, false, "이어받기 · 최근 7일 중복");
+                ui.radio_value(&mut self.full, true, "선택 기간 전체 재수집");
+            });
             egui::Grid::new("card_period").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 ui.label("시작");
                 ui.horizontal(|ui| month_picker(ui, "card_from", &mut self.from, &years));

@@ -11,14 +11,15 @@ use std::time::Duration;
 
 impl Tab {
     pub fn is_busy(&self) -> bool {
-        self.task.is_some() || self.receiver.busy()
+        self.task.is_some() || self.receiver.busy() || self.payout.as_ref().is_some_and(|p| p.busy())
     }
 
     pub fn receiving(&self) -> bool {
-        !matches!(self.receiver.stage, Stage::Idle)
+        !matches!(self.receiver.stage, Stage::Idle) || self.payout.as_ref().is_some_and(|p| p.busy())
     }
 
     pub(super) fn reset_source(&mut self) {
+        self.return_to_payout = false;
         self.receiver = Default::default();
         self.received = None;
         self.result = None;
