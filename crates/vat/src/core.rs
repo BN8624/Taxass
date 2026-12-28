@@ -606,7 +606,7 @@ pub fn cell_total<S: AsRef<str>>(cells: &Cells, block: &str, labels: &[S], field
 
 pub(crate) const DEEMED_BLOCKS: [&str; 3] = [EXEMPT, CARD_EXEMPT, CASH_EXEMPT];
 
-/// 부가가치세법 제46조: 신용카드매출전표 등 발행세액공제의 연간(1기+2기) 한도. 2026-12-31까지의 공제율 13/1000에 딸린 값이다.
+/// 부가가치세법 제46조: 신용카드매출전표 등 발행세액공제의 연간(1기+2기) 한도. 공제율 13/1000과 함께 2027-12-31까지다(2026-12 개정으로 1년 연장).
 pub const CARD_CREDIT_LIMIT: i64 = 10_000_000;
 
 fn summary(
