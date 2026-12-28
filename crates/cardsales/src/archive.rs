@@ -30,6 +30,25 @@ struct Identity<'a> {
     amount: Option<i64>,
 }
 
+/// 같은 거래가 이번에 받지 않은 매입일 `saved`에 이미 있다.
+#[derive(Debug)]
+struct Moved {
+    saved: NaiveDate,
+    trade: String,
+}
+
+impl std::fmt::Display for Moved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} 거래가 다른 매입일({})에 이미 저장되어 있습니다. 매입일이 바뀌었으면 그 날짜까지 넣어 전체 재수집하고, 아니면 매입일자와 승인번호를 확인하세요.",
+            self.trade, self.saved
+        )
+    }
+}
+
+impl std::error::Error for Moved {}
+
 fn identity(row: &Record) -> Identity<'_> {
     let approval = match &row.approval_no {
         Approval::Known(v) => v,
@@ -294,13 +313,38 @@ impl Archive {
         self.store(id, by_day, false, company)
     }
 
+    #[cfg(test)]
     pub(crate) fn commit_range(&mut self, id: &str, range: MonthRange, rows: Vec<Record>) -> Result<()> {
-        let mut days: BTreeMap<_, _> =
-            range.start.iter_days().take_while(|d| *d <= range.end).map(|d| (d, vec![])).collect();
-        for r in rows {
-            days.get_mut(&r.purchase_date).context("조회 범위 밖의 매입일입니다.")?.push(r);
+        self.commit_ranges(id, &mut vec![(range, rows)], &[]).map(|_| ())
+    }
+
+    /// 받은 구간을 한 번에 저장하고 비운다. 매입일이 바뀐 거래의 예전 매입일이 아직 받지 않은 `rest`에 있으면 저장하지
+    /// 않고 남겨 두고 false를 돌려준다. 그 구간까지 받아 함께 저장해야 예전 매입일의 거래가 빠진다.
+    pub(crate) fn commit_ranges(
+        &mut self,
+        id: &str,
+        held: &mut Vec<(MonthRange, Vec<Record>)>,
+        rest: &[MonthRange],
+    ) -> Result<bool> {
+        let mut days = BTreeMap::new();
+        for (range, rows) in held.iter() {
+            let mut part: BTreeMap<_, _> =
+                range.start.iter_days().take_while(|d| *d <= range.end).map(|d| (d, vec![])).collect();
+            for r in rows {
+                part.get_mut(&r.purchase_date).context("조회 범위 밖의 매입일입니다.")?.push(r.clone());
+            }
+            days.append(&mut part);
         }
-        self.store(id, days, true, None)
+        match self.store(id, days, true, None) {
+            Ok(()) => {
+                held.clear();
+                Ok(true)
+            }
+            Err(e) => match e.downcast_ref::<Moved>() {
+                Some(m) if rest.iter().any(|r| (r.start..=r.end).contains(&m.saved)) => Ok(false),
+                _ => Err(e),
+            },
+        }
     }
 
     fn store(
@@ -332,12 +376,9 @@ impl Archive {
                 let json: String = prior.query_row(params![id, date.to_string()], |r| r.get(0))?;
                 let saved: Vec<Record> = serde_json::from_str(&json)?;
                 for r in saved {
-                    ensure!(
-                        incoming.get(&identity(&r)).is_none_or(|new| *new == date),
-                        "{} {} 거래가 다른 매입일({date})에 이미 저장되어 있습니다. 매입일자와 승인번호를 확인하세요.",
-                        r.trade_date,
-                        r.card_company
-                    );
+                    if incoming.get(&identity(&r)).is_some_and(|new| *new != date) {
+                        return Err(Moved { saved: date, trade: format!("{} {}", r.trade_date, r.card_company) }.into());
+                    }
                 }
             }
         }
@@ -540,6 +581,54 @@ mod tests {
         assert_eq!(db.summary("A", r.start, r.end)?.records.len(), 2);
         Ok(())
     }
+    fn collect_all(db: &mut Archive, plan: &[MonthRange], rows: &[Record]) -> Result<()> {
+        let mut held = vec![];
+        for (i, r) in plan.iter().enumerate() {
+            let part = rows.iter().filter(|x| (r.start..=r.end).contains(&x.purchase_date)).cloned().collect();
+            held.push((*r, part));
+            db.commit_ranges("A", &mut held, &plan[i + 1..])?;
+        }
+        assert!(held.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_purchase_moved_to_an_earlier_month_is_saved_with_the_month_it_left() -> Result<()> {
+        let month = Month { year: 2026, month: 1 };
+        let plan = month_ranges(month, Month { year: 2026, month: 3 }, "2026-03-31".parse()?)?;
+        let at = |day: &str, no: &str| {
+            let mut r = sample().remove(0);
+            r.purchase_date = day.parse().unwrap();
+            r.approval_no = no.into();
+            r
+        };
+        // 앞으로·뒤로 옮긴 거래가 함께 있고, 옮기지 않은 거래도 있다.
+        let before = [at("2026-01-31", "1"), at("2026-02-02", "2"), at("2026-03-05", "3"), at("2026-03-06", "4")];
+        let after = [at("2026-01-30", "2"), at("2026-02-01", "1"), at("2026-02-03", "3"), at("2026-03-06", "4")];
+        let dir = tempfile::tempdir()?;
+        let mut db = Archive::open(&dir.path().join("moved.db"))?;
+        db.register("A", "가")?;
+        collect_all(&mut db, &plan, &before)?;
+        let (start, end) = (plan[0].start, plan[2].end);
+        for _ in 0..2 {
+            collect_all(&mut db, &plan, &after)?;
+            let s = db.summary("A", start, end)?;
+            assert_eq!(s.records, after);
+            assert!(s.missing.is_empty() && !s.manual);
+            let left: Vec<_> = s.unresolved.iter().map(|(d, _)| d.to_string()).collect();
+            assert_eq!(left, ["2026-01-31", "2026-02-02", "2026-03-05"], "빠진 날은 확인할 때까지 남는다");
+        }
+
+        // 예전 매입일이 받을 기간 밖이면 저장하지 않고 할 일을 알린다.
+        let mut db = Archive::open(&dir.path().join("outside.db"))?;
+        db.register("A", "가")?;
+        collect_all(&mut db, &plan, &before)?;
+        let error = collect_all(&mut db, &plan[..1], &after).unwrap_err().to_string();
+        assert!(error.contains("다른 매입일(2026-02-02)") && error.contains("전체 재수집"), "{error}");
+        assert_eq!(db.summary("A", start, end)?.records, before);
+        Ok(())
+    }
+
     fn range() -> MonthRange {
         let month = Month { year: 2026, month: 1 };
         month_ranges(month, month, month.last_day()).unwrap()[0]

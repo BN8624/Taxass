@@ -141,13 +141,17 @@ async fn collect(
     let mut db = Archive::open(options.database)?;
     db.register(&id, &account.display())?;
     let plan = db.plan(&id, &ranges, options.full)?;
+    let mut held = vec![];
     for (i, range) in plan.iter().enumerate() {
         log(format!("{} ~ {} 매입내역 수집 중", range.start, range.end));
         let rows =
             download(&mut browser, work.path(), &group, *range, i + 1 == plan.len(), log).await.inspect_err(|_| {
                 log(format!("{} ~ {} 수집 중단. 저장된 이전 구간은 유지됩니다.", range.start, range.end))
             })?;
-        db.commit_range(&id, *range, rows)?;
+        held.push((*range, rows));
+        if !db.commit_ranges(&id, &mut held, &plan[i + 1..])? {
+            log(format!("{} ~ {} 매입일이 바뀐 거래가 있어 다음 구간과 함께 저장합니다.", range.start, range.end));
+        }
     }
     let saved = db.summary(&id, ranges[0].start, ranges.last().unwrap().end)?;
     if !saved.missing.is_empty() || saved.manual {
