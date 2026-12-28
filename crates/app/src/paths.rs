@@ -8,6 +8,10 @@
 
 use std::path::{Path, PathBuf};
 
+pub fn cardsales_database() -> PathBuf {
+    app_data_dir().join("cardsales-v1.sqlite3")
+}
+
 pub fn app_data_dir() -> PathBuf {
     data_dir("Taxass", "taxass")
 }

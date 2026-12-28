@@ -1,0 +1,329 @@
+pub use crate::sheet::{Approval, Record};
+use crate::{period::MonthRange, sheet};
+use anyhow::{Context, Result, ensure};
+use chrono::{Days, NaiveDate};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
+pub struct Archive(Connection);
+
+#[derive(Clone, Debug, Default)]
+pub struct Summary {
+    pub records: Vec<Record>,
+    pub missing: Vec<NaiveDate>,
+    pub changed: usize,
+    pub unresolved: Vec<NaiveDate>,
+    pub last: String,
+    pub manual: bool,
+}
+
+fn key(row: &Record) -> (&str, &str, &str, &str, bool) {
+    let id = match &row.approval_no {
+        Approval::Known(v) => v,
+        Approval::Held { raw, .. } => raw,
+    };
+    (&row.trade_date, &row.card_company, &row.card_no, id, row.sales_amount < 0.)
+}
+
+fn valid(r: &Record) -> Result<()> {
+    ensure!(!r.card_company.trim().is_empty(), "카드사가 비었습니다.");
+    r.trade_date.parse::<NaiveDate>()?;
+    r.pay_date.parse::<NaiveDate>()?;
+    for n in [r.sales_amount, r.fee, r.payout] {
+        ensure!(n.fract() == 0. && n.abs() < (1u64 << 53) as f64, "원 단위 금액을 확인하세요.");
+    }
+    Ok(())
+}
+
+fn merge(old: &[Record], fresh: &[Record], complete: bool) -> Result<(Vec<Record>, bool)> {
+    let mut rows = fresh.to_vec();
+    let mut matched = vec![false; fresh.len()];
+    let mut missing = false;
+    let mut positions = BTreeMap::new();
+    for (i, r) in fresh.iter().enumerate() {
+        positions.entry(key(r)).or_insert_with(Vec::new).push(i);
+    }
+    let mut unmatched = Vec::new();
+    for previous in old {
+        let exact = positions
+            .get(&key(previous))
+            .and_then(|ids| ids.iter().copied().find(|&i| !matched[i] && fresh[i] == *previous));
+        if let Some(i) = exact {
+            matched[i] = true;
+        } else {
+            unmatched.push(previous);
+        }
+    }
+    for previous in unmatched {
+        if let Some(i) = positions.get(&key(previous)).and_then(|ids| ids.iter().copied().find(|&i| !matched[i])) {
+            ensure!(
+                !key(previous).3.is_empty() || complete,
+                "승인번호가 비어 있는 거래가 겹칩니다. 해당 일자를 다시 수집하세요."
+            );
+            matched[i] = true;
+        } else if complete {
+            missing = true;
+        } else {
+            rows.push(previous.clone());
+        }
+    }
+    Ok((rows, missing))
+}
+
+impl Archive {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let db = Connection::open(path)?;
+        db.busy_timeout(std::time::Duration::from_secs(3))?;
+        db.execute_batch("PRAGMA foreign_keys=ON;
+            CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,label TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS links(company TEXT PRIMARY KEY,account TEXT NOT NULL UNIQUE REFERENCES accounts(id));
+            CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,account TEXT NOT NULL REFERENCES accounts(id),start TEXT,end TEXT,source TEXT,at TEXT DEFAULT(datetime('now','localtime')));
+            CREATE TABLE IF NOT EXISTS days(account TEXT,day TEXT,run INTEGER REFERENCES runs(id),records TEXT NOT NULL,verified INTEGER,missing INTEGER,PRIMARY KEY(account,day));
+            CREATE TABLE IF NOT EXISTS changes(run INTEGER REFERENCES runs(id),day TEXT,previous TEXT,current TEXT,missing INTEGER);
+            CREATE TABLE IF NOT EXISTS checks(account TEXT,month TEXT,at TEXT DEFAULT(datetime('now','localtime')),result TEXT);
+            CREATE INDEX IF NOT EXISTS runs_account ON runs(account,id);")?;
+        Ok(Self(db))
+    }
+
+    pub fn register(&self, id: &str, label: &str) -> Result<()> {
+        ensure!(!id.is_empty() && !label.trim().is_empty(), "업체를 확인하세요.");
+        self.0.execute(
+            "INSERT INTO accounts VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET label=excluded.label",
+            params![id, label],
+        )?;
+        Ok(())
+    }
+
+    pub fn accounts(&self) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .0
+            .prepare("SELECT id,label FROM accounts ORDER BY label")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn linked(&self, company: &str) -> Result<Option<String>> {
+        Ok(self.0.query_row("SELECT account FROM links WHERE company=?", [company], |r| r.get(0)).optional()?)
+    }
+
+    pub fn link(&self, company: &str, id: &str) -> Result<()> {
+        ensure!(!company.trim().is_empty(), "업체코드가 없습니다.");
+        self.0
+            .execute(
+                "INSERT INTO links VALUES(?1,?2) ON CONFLICT(company) DO UPDATE SET account=excluded.account",
+                params![company, id],
+            )
+            .context("다른 업체와 이미 연결된 계정인지 확인하세요.")?;
+        Ok(())
+    }
+
+    pub fn save_check(&self, id: &str, month: NaiveDate, result: &str) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO checks(account,month,result) VALUES(?,?,?)",
+            params![id, month.to_string(), result],
+        )?;
+        Ok(())
+    }
+
+    pub fn plan(&self, id: &str, ranges: &[MonthRange], full: bool) -> Result<Vec<MonthRange>> {
+        if full || ranges.is_empty() {
+            return Ok(ranges.to_vec());
+        }
+        let first = ranges[0].start;
+        let last = ranges.last().unwrap().end;
+        let dates = self
+            .0
+            .prepare("SELECT day FROM days WHERE account=? AND day BETWEEN ? AND ? AND verified=1")?
+            .query_map(params![id, first.to_string(), last.to_string()], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+        let overlap = dates.last().map(|s| s.parse::<NaiveDate>()).transpose()?.map(|d| d - Days::new(6));
+        let mut out = vec![];
+        for range in ranges {
+            let mut start = None;
+            for d in range.start.iter_days().take_while(|d| *d <= range.end) {
+                if overlap.is_none_or(|cut| d >= cut) || !dates.contains(&d.to_string()) {
+                    start.get_or_insert(d);
+                } else if let Some(begin) = start.take() {
+                    out.push(MonthRange { start: begin, end: d.pred_opt().unwrap(), ..*range });
+                }
+            }
+            if let Some(start) = start {
+                out.push(MonthRange { start, ..*range });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn import(&mut self, id: &str, files: &[PathBuf]) -> Result<()> {
+        let mut by_day = BTreeMap::<NaiveDate, Vec<Record>>::new();
+        for path in files {
+            ensure!(path.metadata()?.len() <= 64 * 1024 * 1024, "매입내역 파일이 너무 큽니다.");
+            let mut part = BTreeMap::<NaiveDate, Vec<Record>>::new();
+            for row in
+                sheet::parse_upload(&std::fs::read(path)?).with_context(|| format!("{} 읽기 실패", path.display()))?
+            {
+                part.entry(row.purchase_date).or_default().push(row);
+            }
+            ensure!(!part.is_empty(), "매입내역이 비어 있습니다.");
+            for (day, rows) in part {
+                if let Some(old) = by_day.get(&day) {
+                    ensure!(old == &rows, "{day} 자료가 파일마다 다릅니다. 최신 파일만 선택하세요.");
+                }
+                by_day.insert(day, rows);
+            }
+        }
+        self.store(id, by_day, false)
+    }
+
+    pub(crate) fn commit_range(&mut self, id: &str, range: MonthRange, rows: Vec<Record>) -> Result<()> {
+        let mut days: BTreeMap<_, _> =
+            range.start.iter_days().take_while(|d| *d <= range.end).map(|d| (d, vec![])).collect();
+        for r in rows {
+            days.get_mut(&r.purchase_date).context("조회 범위 밖의 매입일입니다.")?.push(r);
+        }
+        self.store(id, days, true)
+    }
+
+    fn store(&mut self, id: &str, days: BTreeMap<NaiveDate, Vec<Record>>, complete: bool) -> Result<()> {
+        let start = days.keys().next().context("저장할 자료가 없습니다.")?.to_string();
+        let end = days.keys().next_back().unwrap().to_string();
+        let tx = self.0.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO runs(account,start,end,source) VALUES(?,?,?,?)",
+            params![id, start, end, if complete { "자동" } else { "엑셀" }],
+        )?;
+        let run = tx.last_insert_rowid();
+        for (day, records) in days {
+            let day = day.to_string();
+            for r in &records {
+                valid(r)?;
+            }
+            let old = tx
+                .query_row(
+                    "SELECT records,missing,verified FROM days WHERE account=? AND day=?",
+                    params![id, day],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, bool>(2)?)),
+                )
+                .optional()?;
+            let mut verified = complete;
+            let mut lost = false;
+            let mut current = serde_json::to_string(&records)?;
+            if let Some((previous, flag, checked)) = old {
+                let prior: Vec<Record> = serde_json::from_str(&previous)?;
+                let (merged, missing) = merge(&prior, &records, complete)?;
+                current = serde_json::to_string(&merged)?;
+                lost = flag || missing;
+                if previous != current {
+                    tx.execute("INSERT INTO changes VALUES(?,?,?,?,?)", params![run, day, previous, current, missing])?;
+                } else {
+                    verified |= checked;
+                }
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO days VALUES(?,?,?,?,?,?)",
+                params![id, day, run, current, verified, lost],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn summary(&self, id: &str, start: NaiveDate, end: NaiveDate) -> Result<Summary> {
+        let mut s = Summary::default();
+        let mut stmt = self.0.prepare(
+            "SELECT day,records,missing,verified FROM days WHERE account=? AND day BETWEEN ? AND ? ORDER BY day",
+        )?;
+        let args = params![id, start.to_string(), end.to_string()];
+        let mut rows = stmt.query(args)?;
+        let mut days = BTreeSet::new();
+        while let Some(r) = rows.next()? {
+            let day = r.get::<_, String>(0)?.parse::<NaiveDate>()?;
+            days.insert(day);
+            if r.get::<_, bool>(2)? {
+                s.unresolved.push(day);
+            }
+            s.manual |= !r.get::<_, bool>(3)?;
+            s.records.extend(serde_json::from_str::<Vec<Record>>(&r.get::<_, String>(1)?)?);
+        }
+        s.missing = start.iter_days().take_while(|d| *d <= end).filter(|d| !days.contains(d)).collect();
+        s.changed = self.0.query_row(
+            "SELECT count(*) FROM changes c JOIN runs r ON c.run=r.id WHERE account=? AND day BETWEEN ? AND ?",
+            args,
+            |r| r.get(0),
+        )?;
+        s.last=self.0.query_row("SELECT at || ' · ' || source || ' · ' || start || ' ~ ' || end FROM runs WHERE account=? AND end>=? AND start<=? ORDER BY id DESC LIMIT 1",args,|r|r.get(0)).optional()?.unwrap_or_default();
+        Ok(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::period::{Month, month_ranges};
+    fn range() -> MonthRange {
+        let month = Month { year: 2026, month: 1 };
+        month_ranges(month, month, month.last_day()).unwrap()[0]
+    }
+    fn sample() -> Vec<Record> {
+        sheet::parse_upload(include_bytes!("../tests/fixtures/synthetic-dates.xls")).unwrap()
+    }
+    #[test]
+    fn overlap_updates_and_reopen_preserve_history_and_scope() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("archive.sqlite3");
+        let mut db = Archive::open(&path)?;
+        db.register("A", "업체 가")?;
+        db.register("B", "업체 나")?;
+        db.link("001", "A")?;
+        assert!(db.link("002", "A").is_err());
+        let r = range();
+        let mut records = sample();
+        db.commit_range("A", r, records.clone())?;
+        db.commit_range("A", r, records.clone())?;
+        assert_eq!(db.summary("A", r.start, r.end)?.changed, 0);
+        let mut first = r;
+        first.end = r.start + Days::new(9);
+        db.commit_range("B", first, vec![])?;
+        assert_eq!(db.plan("B", &[r], false)?[0].start, r.start + Days::new(3));
+        assert_eq!(db.plan("A", &[r], false)?[0].start, r.end - Days::new(6));
+        assert_eq!(db.plan("A", &[r], true)?, [r]);
+        let removed = records.pop().unwrap();
+        records[0].payout += 1.;
+        db.commit_range("A", r, records.clone())?;
+        drop(db);
+        let db = Archive::open(&path)?;
+        assert_eq!(db.linked("001")?.as_deref(), Some("A"));
+        let s = db.summary("A", r.start, r.end)?;
+        assert_eq!(s.records, records);
+        assert_eq!(s.unresolved, [removed.purchase_date]);
+        assert_eq!(s.changed, 2);
+        assert!(db.summary("B", r.start, r.end)?.records.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn partial_upload_is_idempotent_and_invalid_range_rolls_back() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Archive::open(&dir.path().join("sample.db"))?;
+        db.register("A", "가")?;
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/synthetic-dates.xls");
+        db.import("A", std::slice::from_ref(&path))?;
+        db.import("A", &[path])?;
+        let r = range();
+        let before = db.summary("A", r.start, r.end)?;
+        assert_eq!(before.records, sample());
+        assert!(before.manual && !before.missing.is_empty());
+        let mut broken = sample();
+        broken[1].payout = 0.5;
+        assert!(db.commit_range("A", r, broken).is_err());
+        let after = db.summary("A", r.start, r.end)?;
+        assert_eq!(after.records, before.records);
+        assert_eq!(after.missing, before.missing);
+        Ok(())
+    }
+}

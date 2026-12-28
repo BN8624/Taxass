@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use cardsales::bridge::{self, Bridge};
 use cardsales::browser::{BrowserKind, Trouble, trouble};
 use cardsales::credentials::{self, Store};
-use cardsales::fetch::{Account, FetchJob, FetchOutput, check_login, fetch};
+use cardsales::fetch::{Account, FetchJob, FetchOutput, SyncOptions, check_login, fetch};
 use cardsales::launch::Launcher;
 use cardsales::native_host;
 use cardsales::period::Month;
@@ -221,8 +221,10 @@ impl CardTab {
             browser: self.ready().settings.browser,
             companies: self.ready().store.companies.clone(),
         };
+        let database = crate::paths::cardsales_database();
         self.rx = Some(spawn_job(ctx.clone(), move |log| async move {
-            Event::Fetched(fetch(&job, &log).await.map_err(Failure::from))
+            let options = SyncOptions { database: &database, expected: None, full: false };
+            Event::Fetched(fetch(&job, options, &log).await.map_err(Failure::from))
         }));
     }
 

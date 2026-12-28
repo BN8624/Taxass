@@ -8,7 +8,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use calamine::{Data, DataType, Range, Reader, Xls};
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, IgnoreError, Workbook};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Approval {
     Known(String),
     Held { source_row: u32, raw: String },
@@ -20,7 +20,7 @@ impl From<&str> for Approval {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Record {
     pub trade_date: String,
     pub purchase_date: chrono::NaiveDate,
@@ -47,7 +47,22 @@ const COL_PAY_DATE: &str = "지급예정일";
 
 /// 사이트 .xls 파일 내용을 Record 목록으로 바꾼다.
 pub fn parse_site_xls(bytes: &[u8]) -> Result<Vec<Record>> {
-    let mut wb = Xls::new(Cursor::new(bytes)).context("사이트 엑셀을 열 수 없습니다")?;
+    let wb = Xls::new(Cursor::new(bytes)).context("사이트 엑셀을 열 수 없습니다")?;
+    read_details(wb, Some(bytes))
+}
+
+pub fn parse_upload(bytes: &[u8]) -> Result<Vec<Record>> {
+    if bytes.starts_with(b"PK") {
+        read_details(calamine::Xlsx::new(Cursor::new(bytes))?, None)
+    } else {
+        parse_site_xls(bytes)
+    }
+}
+
+fn read_details<'a, R: Reader<Cursor<&'a [u8]>>>(mut wb: R, source: Option<&'a [u8]>) -> Result<Vec<Record>>
+where
+    R::Error: std::error::Error + Send + Sync + 'static,
+{
     let mut detail = None;
     let mut incomplete = None;
     for (index, name) in wb.sheet_names().into_iter().enumerate() {
@@ -75,7 +90,7 @@ pub fn parse_site_xls(bytes: &[u8]) -> Result<Vec<Record>> {
         }
     }
     let (index, range) = detail.or(incomplete).context("사이트 엑셀에 카드 상세 자료 시트가 없습니다")?;
-    records_with_styles(&range, Some((bytes, index)))
+    records_with_styles(&range, source.map(|bytes| (bytes, index)))
 }
 
 fn cell_text(d: &Data) -> String {

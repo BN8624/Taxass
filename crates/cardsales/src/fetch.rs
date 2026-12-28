@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use crate::archive::Archive;
 use crate::browser::{Browser, BrowserKind, FetchRequest, FetchResult};
 use crate::credentials::Company;
 use crate::period::{DaySummary, MAX_ROWS_PER_REQUEST, Month, MonthRange, chunk_days, month_ranges};
@@ -24,6 +25,7 @@ pub struct FetchJob {
 /// 브라우저에 로그인돼 있는 계정.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
+    pub group_code: String,
     pub id: Option<String>,
     /// 가맹점그룹 이름 (사이트가 알려 주는 이름).
     pub group: String,
@@ -32,6 +34,15 @@ pub struct Account {
 }
 
 impl Account {
+    pub fn storage_key(&self) -> Result<String> {
+        let id =
+            self.id.as_deref().filter(|id| !id.trim().is_empty()).context("카드매출 회원 ID를 확인할 수 없습니다.")?;
+        Ok(serde_json::to_string(&(id, &self.group_code))?)
+    }
+    pub fn display(&self) -> String {
+        format!("{} · {} · {}", self.label(), self.id.as_deref().unwrap_or("?"), self.group_code)
+    }
+
     /// 화면과 파일 이름에 쓸 이름: 등록된 상호 이름, 없으면 가맹점그룹 이름.
     pub fn label(&self) -> &str {
         self.company.as_deref().unwrap_or(&self.group)
@@ -55,61 +66,100 @@ pub async fn check_login(kind: BrowserKind, site_url: &str, companies: &[Company
     let probe = Browser::new(kind, site_url).run(&[], true).await?;
     let group = pick_group(&probe.groups)?;
     let company = company_for(companies, probe.member_id.as_deref()).map(|c| c.name.clone());
-    Ok(Account { id: probe.member_id, group: group.name.clone(), company })
+    Ok(Account { group_code: group.code.clone(), id: probe.member_id, group: group.name.clone(), company })
 }
 
-/// 이번 받기 동안 받은 파일을 두는 임시 폴더 (끝나면 지움).
-struct WorkDir(PathBuf);
-
-impl WorkDir {
-    fn new() -> Result<Self> {
-        let dir = std::env::temp_dir().join(format!("card_sales_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir)?;
-        Ok(Self(dir))
-    }
-    fn file(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
+pub struct SyncOptions<'a> {
+    pub database: &'a Path,
+    pub expected: Option<&'a str>,
+    pub full: bool,
 }
 
-impl Drop for WorkDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+pub async fn fetch(job: &FetchJob, options: SyncOptions<'_>, log: &(dyn Fn(String) + Sync)) -> Result<FetchOutput> {
+    let (account, all, ranges) =
+        collect(Browser::new(job.browser, &job.site_url), job, options, log, yesterday()?).await?;
+    export(job, account, &all, &ranges, log)
 }
 
-pub async fn fetch(job: &FetchJob, log: &(dyn Fn(String) + Sync)) -> Result<FetchOutput> {
-    let yesterday = chrono::Local::now().date_naive().pred_opt().context("날짜 계산 실패")?;
-    fetch_using(Browser::new(job.browser, &job.site_url), job, log, yesterday).await
+pub async fn collect_only(job: &FetchJob, options: SyncOptions<'_>, log: &(dyn Fn(String) + Sync)) -> Result<Account> {
+    Ok(collect(Browser::new(job.browser, &job.site_url), job, options, log, yesterday()?).await?.0)
 }
 
+fn yesterday() -> Result<chrono::NaiveDate> {
+    chrono::Local::now().date_naive().pred_opt().context("날짜 계산 실패")
+}
+
+#[cfg(test)]
 pub(crate) async fn fetch_using(
-    mut browser: Browser,
+    browser: Browser,
     job: &FetchJob,
     log: &(dyn Fn(String) + Sync),
     yesterday: chrono::NaiveDate,
 ) -> Result<FetchOutput> {
+    let path = job.out.join("test.sqlite3");
+    let options = SyncOptions { database: &path, expected: None, full: false };
+    let (account, all, ranges) = collect(browser, job, options, log, yesterday).await?;
+    export(job, account, &all, &ranges, log)
+}
+
+async fn collect(
+    mut browser: Browser,
+    job: &FetchJob,
+    options: SyncOptions<'_>,
+    log: &(dyn Fn(String) + Sync),
+    yesterday: chrono::NaiveDate,
+) -> Result<(Account, Vec<sheet::Record>, Vec<MonthRange>)> {
     let ranges = month_ranges(job.from, job.to, yesterday)?;
-    std::fs::create_dir_all(&job.out).with_context(|| format!("{} 폴더를 만들 수 없습니다", job.out.display()))?;
-
-    let work = WorkDir::new()?;
-
+    let work = tempfile::tempdir()?;
     // 1) 브라우저에 로그인돼 있는 계정 확인 (로그인은 사용자가 미리 해 둔다)
     log(format!("{}에 로그인된 계정을 확인합니다...", job.browser.label()));
     let probe = browser.run(&[], false).await?;
     let group = pick_group(&probe.groups)?.clone();
     let company = company_for(&job.companies, probe.member_id.as_deref()).map(|c| c.name.clone());
-    let account = Account { id: probe.member_id, group: group.name.clone(), company };
+    let account = Account { group_code: group.code.clone(), id: probe.member_id, group: group.name.clone(), company };
     log(format!("로그인 계정: {} / 가맹점그룹: {}", account.id.as_deref().unwrap_or("?"), group.name));
 
+    let id = account.storage_key()?;
+    if options.expected.is_some_and(|wanted| wanted != id) {
+        bail!("로그인된 카드매출 계정과 선택한 업체가 다릅니다.");
+    }
+    let mut db = Archive::open(options.database)?;
+    db.register(&id, &account.display())?;
+    let plan = db.plan(&id, &ranges, options.full)?;
+    for (i, range) in plan.iter().enumerate() {
+        log(format!("{} ~ {} 매입내역 수집 중", range.start, range.end));
+        let rows =
+            download(&mut browser, work.path(), &group, *range, i + 1 == plan.len(), log).await.inspect_err(|_| {
+                log(format!("{} ~ {} 수집 중단. 저장된 이전 구간은 유지됩니다.", range.start, range.end))
+            })?;
+        db.commit_range(&id, *range, rows)?;
+    }
+    let saved = db.summary(&id, ranges[0].start, ranges.last().unwrap().end)?;
+    if !saved.missing.is_empty() || saved.manual {
+        bail!("자동 수집이 완료되지 않았습니다.");
+    }
+    if !saved.unresolved.is_empty() {
+        log(format!("기존 거래가 사라진 날짜가 있습니다. 확인 필요 {:?}", saved.unresolved));
+    }
+    Ok((account, saved.records, ranges))
+}
+
+async fn download(
+    browser: &mut Browser,
+    work: &Path,
+    group: &MerchantGroup,
+    range: MonthRange,
+    finish: bool,
+    log: &dyn Fn(String),
+) -> Result<Vec<sheet::Record>> {
+    let ranges = [range];
     // 일별 요약은 1일 1행이다. 한 요청이 한 페이지를 넘지 않게 기간을 나눈다.
     let windows = term_windows(&ranges);
     let term_reqs: Vec<_> = windows
         .iter()
         .enumerate()
         .map(|(i, (_, from, to))| {
-            FetchRequest::new(site::term_url(&group.code, *from, *to), &work.file(&format!("term_{i}.html")))
+            FetchRequest::new(site::term_url(&group.code, *from, *to), &work.join(format!("term_{i}.html")))
         })
         .collect();
     let term_results = browser.run(&term_reqs, false).await?.results;
@@ -130,26 +180,23 @@ pub(crate) async fn fetch_using(
     let mut excel_month = Vec::new(); // 각 엑셀 요청이 몇 번째 달 것인지
     for (mi, (_, days)) in month_days.iter().enumerate() {
         for chunk in chunk_days(days, MAX_ROWS_PER_REQUEST)? {
-            let path = work.file(&format!("detail_{}.xls", excel_reqs.len()));
+            let path = work.join(format!("detail_{}.xls", excel_reqs.len()));
             excel_reqs.push(FetchRequest::new(site::detail_excel_url(&group.code, &chunk), &path));
             excel_month.push(mi);
         }
     }
-    let excel_results = browser.run(&excel_reqs, true).await?.results;
+    let excel_results = browser.run(&excel_reqs, finish).await?.results;
 
-    let path = output_path(&job.out, account.label(), &ranges);
-    let rows = save_reconciled_details(&path, &month_days, &excel_reqs, &excel_results, &excel_month, log)?;
-    Ok(FetchOutput { account, path, rows })
+    read_reconciled_details(&month_days, &excel_reqs, &excel_results, &excel_month, log)
 }
 
-fn save_reconciled_details(
-    path: &Path,
+fn read_reconciled_details(
     month_days: &[(MonthRange, Vec<DaySummary>)],
     excel_reqs: &[FetchRequest],
     excel_results: &[FetchResult],
     excel_month: &[usize],
     log: &dyn Fn(String),
-) -> Result<usize> {
+) -> Result<Vec<sheet::Record>> {
     if excel_results.len() != excel_reqs.len() {
         bail!("요청한 상세 엑셀 중 일부가 도착하지 않았습니다");
     }
@@ -173,14 +220,26 @@ fn save_reconciled_details(
         all.extend(records);
     }
 
-    sheet::write_xlsx(path, &all)?;
+    Ok(all)
+}
+
+fn export(
+    job: &FetchJob,
+    account: Account,
+    all: &[sheet::Record],
+    ranges: &[MonthRange],
+    log: &dyn Fn(String),
+) -> Result<FetchOutput> {
+    std::fs::create_dir_all(&job.out)?;
+    let path = output_path(&job.out, account.label(), ranges);
+    sheet::write_xlsx(&path, all)?;
     let held = all.iter().filter(|r| matches!(r.approval_no, sheet::Approval::Held { .. })).count();
     if held != 0 {
         log(format!(
             "승인번호 {held}건은 표시 서식을 확인할 수 없어 비워 두었습니다. '승인번호 확인' 시트를 확인하세요."
         ));
     }
-    Ok(all.len())
+    Ok(FetchOutput { account, path, rows: all.len() })
 }
 
 fn term_windows(ranges: &[MonthRange]) -> Vec<(usize, chrono::NaiveDate, chrono::NaiveDate)> {
@@ -268,7 +327,11 @@ mod tests {
         let days = [(range, vec![DaySummary { date: "20260102".into(), count: 1, amount: 1000 }])];
         let requests = [FetchRequest::new(String::new(), &input)];
         let results = [FetchResult { status: 200, content_type: String::new() }];
-        let save = || save_reconciled_details(&out, &days, &requests, &results, &[0], &|_| {});
+        let save = || -> Result<usize> {
+            let rows = read_reconciled_details(&days, &requests, &results, &[0], &|_| {})?;
+            sheet::write_xlsx(&out, &rows)?;
+            Ok(rows.len())
+        };
         std::fs::write(&out, b"previous").unwrap();
         std::fs::write(&input, include_bytes!("../tests/fixtures/synthetic-missing-fee.xls")).unwrap();
         let err = save().unwrap_err().to_string();
@@ -345,7 +408,7 @@ mod tests {
         assert_eq!(company_for(&cs, Some("happy01")).unwrap().name, "행복상회");
         assert!(company_for(&cs, Some("other")).is_none());
         assert!(company_for(&cs, None).is_none());
-        let a = Account { id: Some("x".into()), group: "그룹".into(), company: None };
+        let a = Account { group_code: "1".into(), id: Some("x".into()), group: "그룹".into(), company: None };
         assert_eq!(a.label(), "그룹");
         assert_eq!(Account { company: Some("상회".into()), ..a }.label(), "상회");
     }

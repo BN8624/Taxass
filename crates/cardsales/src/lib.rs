@@ -2,6 +2,7 @@
 //! 매입내역을 월별로 받아 '신용카드 매출' 양식의 엑셀로 만든다. 원본은 PC의 card_sales 앱(`43fa3ea`).
 
 mod approval;
+pub mod archive;
 pub mod bridge;
 pub mod browser;
 pub mod credentials;

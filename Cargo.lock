@@ -763,6 +763,7 @@ dependencies = [
  "calamine",
  "cfb",
  "chrono",
+ "rusqlite",
  "rust_xlsxwriter",
  "scraper",
  "serde",
