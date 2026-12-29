@@ -1594,6 +1594,18 @@ async function pastFetch(past, now) {
   return { b, s, done, sheet: s.bytes[VAT_FILE.split("/").pop()] };
 }
 
+test("부가세: 처음 받은 거래도 요청한 날짜 밖이면 월계가 맞아도 파일을 넘기지 않는다", async () => {
+  const stray = (y) => LEDGER_ROWS.map((r) => ({ ...r, da_date: r.da_date.replace("2026", y) }));
+  for (const [rows, count] of [[[...LEDGER_ROWS, ...stray("2027")], 0], [stray("2025"), 0], [LEDGER_ROWS, 1]]) {
+    const b = await vatBrowser();
+    const s = vatServer(b, ({ u, form }) => u.pathname.includes("/environ/") ? LEDGER_ENV : u.pathname.endsWith("/tab_search/") ? { result: form.get("oldview") === "1" ? [] : rows } : 404);
+    await b.send({ type: "probeVat", id: 1 });
+    await b.send(VAT_RUN);
+    await settled(b);
+    assert.equal(s.saved.length, count);
+  }
+});
+
 test("부가세: 과거데이터로 옮긴 기수의 거래와 분개장도 받아 날짜순으로 합친다", async () => {
   const { s, done, sheet } = await pastFetch({ 44: pastRows("2024").map((r) => ({ ...r, da_date: r.da_date.replace("202411", "202501") })) });
   assert.equal(done.type, "done");
@@ -2303,6 +2315,28 @@ test("급여 신고서: 매월신고는 귀속 연도로 고르고, 본표 총�
   assert.equal(wrong.done.type, "failed");
   assert.match(wrong.done.message, /총합계가 목록과 다릅니다/);
   assert.equal(wrong.returns, undefined);
+});
+
+test("급여 신고서: 총합계 금액이 없거나 같은 코드가 두 번이면 넘기지 않고, 0원과 상세 빈칸은 받는다", async () => {
+  const drop = (r, k) => Object.fromEntries(Object.entries(r).filter(([x]) => x !== k));
+  const a99 = (change) => (g) => g.map((r) => (r.cd_srctax === "A99" ? change(r) : r));
+  const zero = { am_totincom: 0, am_incomrtntax: 0 };
+  const one = listed("202501", "202506");
+  for (const k of ["am_totincom", "am_incomrtntax"]) {
+    const row = drop({ ...one, ...zero }, k);
+    const { done, returns } = await payReturns({ "2025/0": [row] }, (g) => g.map((r) => drop({ ...r, ...zero }, k)));
+    assert.match(done.message, /총합계 금액을 확인할 수 없습니다/);
+    assert.equal(returns, undefined);
+    const blank = await payReturns({ "2025/0": [{ ...one, [k]: null }] }, (g) => [line("A10", 0, 30), ...a99((r) => ({ ...r, [k]: null }))(g)]);
+    assert.match(blank.done.message, /총합계 금액을 확인할 수 없습니다/);
+  }
+  const none = await payReturns({ "2025/0": [{ ...one, ...zero }] }, (g) => g.map((r) => ({ ...r, ...zero })));
+  assert.deepEqual(none.returns[0].rows, [["A01", 2, 0, 0], ["A99", 2, 0, 0]]);
+  const detail = await payReturns({ "2025/0": [one] }, (g) => [...g, { cd_srctax: "A02", mod_gu: 0, num_incompay: null }]);
+  assert.deepEqual(detail.returns[0].rows[2], ["A02", 0, 0, 0]);
+  const twice = await payReturns({ "2025/0": [one] }, (g) => [line("A01", 0, 5), ...g]);
+  assert.match(twice.done.message, /A01 줄이 두 번/);
+  assert.equal(twice.returns, undefined);
 });
 
 test("급여 신고서: 같은 귀속월을 두 달에 걸쳐 지급한 매월신고는 반기로 보지 않는다", async () => {

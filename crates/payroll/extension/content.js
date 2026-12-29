@@ -1795,7 +1795,13 @@
       return list(r?.result, "매입매출장");
     };
     const within = (date, term) => date.slice(0, 6) >= term.from.slice(0, 6) && date.slice(0, 6) <= term.to.slice(0, 6);
+    // 거래 줄은 요청한 날짜 안이어야 한다. 합계 줄은 날짜 자리에 50·60 같은 값이 오므로 보지 않는다.
+    const inside = (found, from, to) => {
+      const day = (r) => words(r.da_date).replace(/\D/g, "");
+      if (!found.every((r) => r.ty_col != null || (day(r) >= from && day(r) <= to))) throw new ApiError("조회기간 밖의 거래가 있습니다.");
+    };
     let rows = await search(keys, ctx.from, ctx.to);
+    inside(rows, ctx.from, ctx.to);
     const past = [];
     for (const term of fiscalTerms(ctx.open, Number(keys.gisu), ctx.from, ctx.to)) {
       if (rows.some((r) => within(words(r.da_date), term))) continue;
@@ -1804,6 +1810,7 @@
       const found = await search(own, term.from, term.to);
       if (!found.length) continue;
       if (!found.every((r) => within(words(r.da_date), term))) throw new ApiError("조회기간 밖의 거래가 있습니다.");
+      inside(found, term.from, term.to);
       past.push({ ...term, keys: own, rows: found });
     }
     if (past.length) {
@@ -2213,11 +2220,22 @@
         ym_rvrsfrom: from, ym_rvrsto: to, ym_payfrom: payFrom, ym_payto: payTo, fg_report: report, cnt_chasu: count, ty_report, is_ai: "0", gubun: "",
       });
       // 수정신고서는 당초(mod_gu 1)와 정정(0) 줄이 함께 온다.
-      const rows = list(sheet?.grp1, "신고서").filter((x) => words(x.mod_gu) === "0")
-        .map((x) => [words(x.cd_srctax), ...["num_incompay", "am_totincom", "am_incomrtntax"].map((k) => ledgerWon(x[k] || 0))]);
+      const lines = list(sheet?.grp1, "신고서").filter((x) => words(x.mod_gu) === "0");
+      const when = `${payTo.slice(0, 4)}년 ${Number(payTo.slice(4))}월 지급분 신고서`;
+      const codes = lines.map((x) => words(x.cd_srctax)).filter((c) => /^A\d\d$/.test(c));
+      const twice = codes.find((c, i) => codes.indexOf(c) !== i);
+      if (twice) throw new ApiError(`${when}에 ${twice} 줄이 두 번 있습니다. 위하고에서 신고서를 확인하세요.`);
+      // 목록과 A99에 금액 칸이 아예 없으면 0원으로 보지 않는다. null·빈칸은 실제 0원 신고서가 어떻게 오는지 확인 전이라
+      // 소계(A10)와 어긋날 때만 막는다. 상세 줄의 빈칸은 정상이다.
+      const [whole, part] = ["A99", "A10"].map((c) => lines.find((x) => words(x.cd_srctax) === c));
+      for (const k of ["am_totincom", "am_incomrtntax"]) {
+        const lost = whole && (whole[k] === undefined || (words(whole[k]).trim() === "" && Number(part?.[k] || 0) > 0));
+        if (r[k] === undefined || lost) throw new ApiError(`${when}의 총합계 금액을 확인할 수 없습니다. 위하고에서 신고서를 확인하세요.`);
+      }
+      const rows = lines.map((x) => [words(x.cd_srctax), ...["num_incompay", "am_totincom", "am_incomrtntax"].map((k) => ledgerWon(x[k] || 0))]);
       const total = rows.find((x) => x[0] === "A99");
       if (!total || total[2] !== ledgerWon(r.am_totincom || 0) || total[3] !== ledgerWon(r.am_incomrtntax || 0)) {
-        throw new ApiError(`${payTo.slice(0, 4)}년 ${Number(payTo.slice(4))}월 지급분 신고서의 총합계가 목록과 다릅니다. 위하고에서 신고서를 다시 저장한 뒤 가져오세요.`);
+        throw new ApiError(`${when}의 총합계가 목록과 다릅니다. 위하고에서 신고서를 다시 저장한 뒤 가져오세요.`);
       }
       returns.push({ earned: from, paid: payTo, half, report: Number(report), count, rows });
     }

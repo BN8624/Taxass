@@ -50,6 +50,9 @@ impl Checked {
         if !r.no_ledger.is_empty() {
             parts.push(format!("{}월은 원장 없음", ranges(&r.no_ledger)));
         }
+        if !r.unposted.is_empty() {
+            parts.push(format!("{}는 원장 없음", r.unposted.join("·")));
+        }
         if !r.notes.is_empty() {
             parts.push(format!("안내 {}건", r.notes.len()));
         }
@@ -59,7 +62,8 @@ impl Checked {
         let good = if !r.diffs.is_empty() {
             Some(false)
         } else {
-            (clean && r.compared > 0 && r.no_ledger.is_empty() && self.verified).then_some(true)
+            (clean && r.compared > 0 && r.no_ledger.is_empty() && r.unposted.is_empty() && self.verified)
+                .then_some(true)
         };
         (good, parts.join(" · "))
     }

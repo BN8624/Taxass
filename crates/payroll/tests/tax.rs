@@ -625,3 +625,52 @@ fn a_year_end_refund_of_someone_missing_from_this_years_payroll_explains_the_gap
     let got: Vec<_> = run(1_499).diffs.iter().map(|d| (d.income, d.tax, d.payroll, d.ledger)).collect();
     assert_eq!(got, [(Income::YearEnd, 0, 2_000, 1_499)]);
 }
+
+#[test]
+fn yearly_taxes_are_compared_even_without_monthly_postings() {
+    for memo in ["연말정산", "퇴직", "배당"] {
+        let mut l = blank();
+        match memo {
+            "연말정산" => {
+                l.set_extra("E1", Some(2_000));
+                l.set_extra("F1", Some(200));
+            }
+            "퇴직" => l.exits.push(payroll::Exit {
+                code: "01".into(),
+                name: "가상갑".into(),
+                month: Some(2),
+                reported_month: None,
+                settled_month: None,
+                employee: None,
+                retirement: Some([100_000, 2_000, 200]),
+                payments: vec![],
+            }),
+            _ => l.payouts.push(payroll::Payout {
+                kind: payroll::PayoutKind::Dividend,
+                name: "가상갑".into(),
+                nonresident: false,
+                year: 2026,
+                month: 2,
+                paid: day("2026-02-28"),
+                amounts: [100_000, 2_000, 200, 0],
+                income: String::new(),
+                uncertain: false,
+            }),
+        }
+        let lines = |amounts: [i64; 2]| {
+            let names = ["소득세예수", "지방소득세예수"];
+            let rows = names.iter().zip(amounts).filter(|(_, v)| *v != 0);
+            books(rows.map(|(n, v)| held("2026-02-28", &format!("{memo} {n}"), v)).collect())
+        };
+        let r = check(&l, &lines([2_000, 200]));
+        assert_eq!((r.compared, r.diffs.len(), r.unposted.len()), (2, 0, 0), "{memo} {r:?}");
+        assert_eq!(check(&l, &lines([5_000, 500])).diffs.len(), 2, "{memo}");
+        // 일부만 들어왔거나 아예 없으면 0원과 비교하지 않고 원장이 없다고 알린다.
+        let r = check(&l, &lines([2_000, 0]));
+        assert_eq!((r.compared, r.diffs.len(), r.unposted.len()), (1, 0, 1), "{memo} {r:?}");
+        let r = check(&l, &books(vec![]));
+        assert_eq!((r.compared, r.diffs.len(), r.unposted.len()), (0, 0, 2), "{memo} {r:?}");
+        let r = check(&blank(), &lines([2_000, 200]));
+        assert_eq!((r.compared, r.unsure.len()), (0, 2), "{memo} {r:?}");
+    }
+}

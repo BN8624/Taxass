@@ -245,8 +245,12 @@ fn parse_amount(v: &Value, sheet: &str, row: u32, column: &str) -> Result<Decima
     }
 }
 
-fn is_aggregate_label(text: &str) -> bool {
-    text.replace(' ', "").contains('계')
+/// 전표일자 칸에 소계·합계 이름이 있고 유형·계정이 없는 줄. 유형이나 계정이 있으면 거래이므로 날짜 오류로 멈춘다.
+fn is_total_row(row: &[Value], columns: &ColumnMap) -> bool {
+    let at = |name: &str| cell(row, col(columns, name).expect("필수 열"));
+    clean_text(at("전표일자")).contains('계')
+        && is_aggregate_caption(at("전표일자"))
+        && ["매입/매출 유형", "계정코드", "계정과목"].iter().all(|c| clean_text(at(c)).is_empty())
 }
 
 fn is_aggregate_caption(v: &Value) -> bool {
@@ -573,7 +577,7 @@ fn parse_sheet(sheet: &SheetGrid, header_row: usize, columns: ColumnMap) -> Resu
         let division = clean_text(&at(row, "구분"));
         let Some(date) = date else {
             let date_text = clean_text(&raw_date);
-            if is_aggregate_label(&date_text) || !looks_like_detail(row, &columns) {
+            if is_total_row(row, &columns) || !looks_like_detail(row, &columns) {
                 continue;
             }
             if date_text.is_empty() {
@@ -726,6 +730,26 @@ mod tests {
         assert!(parse_grids(std::slice::from_ref(&grid)).unwrap().is_empty());
         grid.rows.push(vec![s("매출"), s(""), s("가상상사"), s("3건"), s("100"), s("10"), s("110"), s("11.과세")]);
         assert!(parse_grids(&[grid]).unwrap_err().contains("전표일자 누락"));
+    }
+
+    #[test]
+    fn a_date_mentioning_a_total_word_is_an_error_not_a_total_row() {
+        let header = REQUIRED_COLUMNS.map(|name| s(if name == "계정코드" { "Code" } else { name }));
+        let read =
+            |row: Vec<Value>| parse_grids(&[SheetGrid { name: "가상".into(), rows: vec![header.to_vec(), row] }]);
+        let sums = [s("100"), s("10"), s("110")];
+        let row = |division: &str, date: &str, account: &[Value]| {
+            [&[s(division), s(date), s("가상상사"), s("물품")][..], &sums[..], account].concat()
+        };
+        for date in ["계약일 미정", "날짜 미정", "합계"] {
+            let error = read(row("매입", date, &[s("51.과세"), s("146"), s("상품")])).unwrap_err();
+            assert!(error.contains("전표일자 형식 오류"), "{date}");
+        }
+        assert!(read(row("매입", "계약일 미정", &[])).is_err());
+        for date in ["월 계", "누  계", "[ 합 계 ]", "소계"] {
+            assert!(read(row("", date, &[])).unwrap().is_empty(), "{date}");
+        }
+        assert!(read(header.to_vec()).unwrap().is_empty());
     }
 
     #[test]

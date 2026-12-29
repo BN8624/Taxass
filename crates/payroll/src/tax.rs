@@ -153,6 +153,8 @@ pub struct Report {
     pub compared: usize,
     /// 장부에는 세금이 있지만 원장에 아직 전표가 없는 달
     pub no_ledger: Vec<u32>,
+    /// 달마다의 전표가 하나도 없는 원장에서, 장부에는 있지만 전표를 찾지 못해 0원과 비교하지 않은 연간 세금
+    pub unposted: Vec<String>,
     /// 소득세, 지방세
     pub refund: [Refund; 2],
     /// 넘어온 환급 가운데 발생 전표도, 금액이 같은 기초잔액도 없어 쓴 금액으로 거꾸로 셈한 금액(국세+지방세).
@@ -749,7 +751,9 @@ pub fn check_with(l: &Ledger, prior: Option<&Ledger>, books: &Books) -> Report {
     }
     for i in &free {
         let line = &books.lines[*i];
-        if line.account == WITHHELD && line.date.year() == l.year && !is_tax(&line.memo) {
+        // 장부에 그 소득의 자료가 없어 놓을 칸이 없는 연말정산·퇴직·이자배당 세금도 빠뜨리지 않고 알린다.
+        let unread = !is_tax(&line.memo) || yearly(income(&line.memo));
+        if line.account == WITHHELD && line.date.year() == l.year && unread {
             let (date, memo) = (line.date, line.memo.trim().into());
             out.unsure.push(Unsure { date, account: "예수금", memo, amount: value[*i] });
         }
@@ -778,8 +782,14 @@ pub fn check_with(l: &Ledger, prior: Option<&Ledger>, books: &Books) -> Report {
             slots.retain(|k, _| k.1 != m);
         }
     }
+    // 달마다의 전표가 없어도 연말정산·퇴직·이자배당 전표가 있으면 그 칸은 비교한다.
     if recorded == 0 {
-        slots.clear();
+        slots.retain(|&(income, _, tax), slot| {
+            if slot.items.is_empty() && slot.payroll != 0 {
+                out.unposted.push(format!("{} {}", income.label(), TAX_NAMES[tax]));
+            }
+            !slot.items.is_empty()
+        });
     }
     let (gone, left) = absent(l);
     let mut explained = Vec::new();
