@@ -348,8 +348,8 @@ impl CpcTab {
             let text =
                 format!("{} · {} · {kind} {count}건 · 매출이 있는 날 {days}일", got.company, self.receive.label());
             egui::Frame::new()
-                .fill(egui::Color32::from_rgb(230, 245, 236))
-                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(169, 216, 187)))
+                .fill(style::OK_SOFT)
+                .stroke(egui::Stroke::new(1.0, style::OK_LINE))
                 .corner_radius(6.0)
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
