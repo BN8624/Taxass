@@ -32,7 +32,7 @@ enum Source {
 
 enum Event {
     Log(String),
-    Read(Vec<anyhow::Result<Part>>),
+    Read(Vec<(PathBuf, anyhow::Result<Part>)>),
     Fetched(Result<FetchOutput, Failure>),
 }
 
@@ -347,10 +347,14 @@ impl CardTab {
                 Event::Log(s) => self.log.push(s),
                 Event::Read(parts) => {
                     let mut failed = vec![];
-                    for part in parts {
+                    for (path, part) in parts {
+                        // 다시 고른 파일은 새로 읽은 것만 남긴다. 읽지 못했으면 예전 내용도 합치지 않는다.
+                        let before = self.parts().len();
+                        self.parts_mut().retain(|p| p.path != path);
+                        let dropped = if self.parts().len() < before { " 목록에서 뺐습니다." } else { "" };
                         match part {
                             Ok(part) => self.parts_mut().push(part),
-                            Err(e) => failed.push(format!("{e:#}")),
+                            Err(e) => failed.push(format!("{e:#}{dropped}")),
                         }
                     }
                     self.parts_mut().sort_by_key(|p| (p.first, p.last));
@@ -393,16 +397,15 @@ impl CardTab {
         }
     }
 
-    /// 합칠 엑셀을 읽어 목록에 더한다. 이미 있는 파일은 건너뛴다.
-    fn add_parts(&mut self, ctx: &egui::Context, mut paths: Vec<PathBuf>) {
-        paths.retain(|p| !self.parts().iter().any(|part| part.path == *p));
+    /// 합칠 엑셀을 읽어 목록에 더한다. 이미 있는 파일은 새로 읽어 바꾼다.
+    fn add_parts(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
         if self.rx.is_some() || paths.is_empty() {
             return;
         }
         self.collecting = false;
         let kind = self.kind;
         self.rx = Some(spawn_job(ctx.clone(), move |_| async move {
-            Event::Read(paths.iter().map(|path| Part::read(path, kind)).collect())
+            Event::Read(paths.into_iter().map(|path| (path.clone(), Part::read(&path, kind))).collect())
         }));
     }
 
@@ -1038,8 +1041,9 @@ mod tests {
         std::fs::write(&good, include_bytes!("../../cardsales/tests/fixtures/synthetic-dates.xls")).unwrap();
         let (tx, rx) = channel();
         tab.rx = Some(rx);
-        tx.send(Event::Read(vec![Part::read(&good, Kind::Purchase), Err(anyhow::anyhow!("다른파일.xls 오류"))]))
-            .unwrap();
+        let read = || Part::read(&good, Kind::Purchase);
+        let failed = |path: &str| (PathBuf::from(path), Err(anyhow::anyhow!("다른파일.xls 오류")));
+        tx.send(Event::Read(vec![(good.clone(), read()), failed("다른파일.xls")])).unwrap();
         let shown = texts(&mut tab);
         for text in
             ["하나로 합치기", "가상1월.xls", "2026-01-10 ~ 2026-01-19 · 2건", "파일 1개 · 2건", "다른파일.xls 오류"]
@@ -1047,8 +1051,21 @@ mod tests {
             assert!(shown.contains(text), "{text}");
         }
         assert!(!shown.contains("2. 기간") && !shown.contains("수집 시작\""));
-        tab.add_parts(&ctx, vec![good]);
-        assert!(!tab.is_busy());
+        // 같은 파일을 다시 고르면 새로 읽어 바꾸고, 읽지 못하면 예전 내용도 뺀다.
+        let again = |tab: &mut CardTab| {
+            tab.add_parts(&ctx, vec![good.clone()]);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while tab.is_busy() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                tab.poll();
+            }
+            tab.parts().len()
+        };
+        assert_eq!(again(&mut tab), 1);
+        std::fs::write(&good, "엑셀이 아님").unwrap();
+        assert_eq!(again(&mut tab), 0);
+        assert!(texts(&mut tab).contains("목록에서 뺐습니다"));
+        tab.last = None;
         // 입금내역은 넣은 파일을 따로 두고, 앱에 쌓지 않으므로 저장 자료와 이어받기가 없다.
         tab.kind = Kind::Deposit;
         let shown = texts(&mut tab);

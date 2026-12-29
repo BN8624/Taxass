@@ -32,6 +32,7 @@ impl Output {
         owner: Option<&str>,
         month: NaiveDate,
         sources: impl Iterator<Item = &'a Path>,
+        read: [&ledger::Sources; 2],
     ) {
         ui.add_space(6.);
         ui.horizontal_wrapped(|ui| {
@@ -63,6 +64,7 @@ impl Output {
                     let dir = tempfile::tempdir()?;
                     let file = dir.path().join("카드미수금.xlsx");
                     std::fs::write(&file, workbook(cards, &title)?)?;
+                    unchanged(read)?;
                     self.job = Some(print::start(ui.ctx(), &file));
                     self.copy = Some(dir);
                 } else {
@@ -94,11 +96,7 @@ impl Output {
                     {
                         return Ok(());
                     }
-                    let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("저장 폴더를 확인하세요.")?)?;
-                    temp.write_all(&workbook(cards, &title)?)?;
-                    temp.as_file().sync_all()?;
-                    if exists { temp.persist(path) } else { temp.persist_noclobber(path) }
-                        .context("저장하지 못했습니다. 엑셀에서 파일이 열려 있는지 확인하세요.")?;
+                    save(&path, exists, &workbook(cards, &title)?, read)?;
                 }
                 Ok(())
             };
@@ -107,6 +105,21 @@ impl Output {
             }
         });
     }
+}
+
+/// 창을 닫은 뒤 실제로 내보내기 직전에 부른다. 창이 떠 있는 동안에도 원본이 바뀔 수 있다.
+fn unchanged(read: [&ledger::Sources; 2]) -> Result<()> {
+    read.iter().try_for_each(|sources| sources.check())
+}
+
+fn save(path: &Path, exists: bool, bytes: &[u8], read: [&ledger::Sources; 2]) -> Result<()> {
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("저장 폴더를 확인하세요.")?)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    unchanged(read)?;
+    if exists { temp.persist(path) } else { temp.persist_noclobber(path) }
+        .context("저장하지 못했습니다. 엑셀에서 파일이 열려 있는지 확인하세요.")?;
+    Ok(())
 }
 
 fn error(text: &str) {
@@ -260,6 +273,29 @@ fn workbook(cards: &[&Card], title: &str) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     use std::io::{Cursor, Read};
+
+    #[test]
+    fn nothing_is_saved_when_a_source_changed_after_the_comparison() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (source, out) = (dir.path().join("거래처원장.xlsx"), dir.path().join("결과.xlsx"));
+        let mut book = Workbook::new();
+        book.add_worksheet()
+            .write_row(0, 0, ["회사명: 가상상사", "2026-01-01 ~ 2026-11-30"])?
+            .write_row(1, 0, ["거래처", "전기(월)이월", "차변", "대변", "잔액"])?
+            .write_row(2, 0, ["국민카드", "0", "1000", "0", "1000"])?;
+        book.save(&source)?;
+        let month = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let read = ledger::receivables::partner_ledger(&source, month)?.source;
+        let none = ledger::Sources::default();
+        save(&out, false, b"old", [&read, &none])?;
+        std::fs::write(&source, "다른 내용")?;
+        assert!(save(&out, true, b"new", [&read, &none]).is_err());
+        std::fs::remove_file(&source)?;
+        assert!(save(&out, true, b"new", [&none, &read]).is_err());
+        assert_eq!(std::fs::read(&out)?, b"old");
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
+    }
 
     #[test]
     fn landscape_tray_and_both_blocks_share_dates_and_totals() -> Result<()> {

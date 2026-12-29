@@ -162,6 +162,7 @@ pub fn review(account: &Path, partners: &Path, purchases: &[PathBuf], month: Nai
 }
 
 pub fn review_files(account: &Path, partners: &Path, purchases: &[PathBuf], month: NaiveDate) -> Result<super::Review> {
+    let (ledgers, bought) = sources([account, partners], purchases)?;
     let period = Period::through_month_of(month)?;
     let end = period.end;
     let mut partner = Origin::default();
@@ -213,7 +214,15 @@ pub fn review_files(account: &Path, partners: &Path, purchases: &[PathBuf], mont
             }
         }
     }
-    Ok(super::Review { company: partner.company.or(account_origin.company), cards, unassigned: vec![] })
+    // 읽는 사이에 바뀐 파일이면 어느 내용으로 대조했는지 알 수 없다.
+    ledgers.check()?;
+    bought.check()?;
+    let company = partner.company.or(account_origin.company);
+    Ok(super::Review { company, cards, unassigned: vec![], ledgers, purchases: bought })
+}
+
+fn sources(ledgers: [&Path; 2], purchases: &[PathBuf]) -> Result<(crate::Sources, crate::Sources)> {
+    Ok((crate::Sources::of(ledgers)?, crate::Sources::of(purchases.iter().map(PathBuf::as_path))?))
 }
 
 type Books = BTreeMap<String, Book>;
@@ -272,6 +281,7 @@ pub fn review_direct(
     let [first, second] = paths else {
         bail!("계정별원장과 거래처별 초기이월이 모두 필요합니다.")
     };
+    let (ledgers, bought) = sources([first, second], purchases)?;
     let read = |path: &Path| -> Result<Vec<u8>> {
         let mut data = vec![];
         crate::open_bounded(path, &path.display().to_string())?.read_to_end(&mut data)?;
@@ -323,7 +333,10 @@ pub fn review_direct(
         book.totals = Some([vendor.opening, debit, credit, vendor.opening + debit - credit]);
     }
     let cards = finish(books, order, end, purchases, total)?;
-    Ok(super::Review { company: Some(request.company.clone()), cards, unassigned: input.unassigned })
+    ledgers.check()?;
+    bought.check()?;
+    let company = Some(request.company.clone());
+    Ok(super::Review { company, cards, unassigned: input.unassigned, ledgers, purchases: bought })
 }
 
 fn partner_books(partners: &Path, period: &Period, origin: &mut Origin) -> Result<(Books, Vec<String>, i64, u64)> {
@@ -361,9 +374,11 @@ pub fn partner_balances(path: &Path, month: NaiveDate) -> Result<Vec<(String, i6
 pub struct PartnerLedger {
     pub company: Option<String>,
     pub balances: Vec<(String, i64)>,
+    pub source: crate::Sources,
 }
 
 pub fn partner_ledger(path: &Path, month: NaiveDate) -> Result<PartnerLedger> {
+    let source = crate::Sources::of([path])?;
     let mut origin = Origin::default();
     let (books, order, _, _) = partner_books(path, &Period::through_month_of(month)?, &mut origin)?;
     let balances = order
@@ -374,7 +389,8 @@ pub fn partner_ledger(path: &Path, month: NaiveDate) -> Result<PartnerLedger> {
             Ok((name, b))
         })
         .collect::<Result<_>>()?;
-    Ok(PartnerLedger { company: origin.company, balances })
+    source.check()?;
+    Ok(PartnerLedger { company: origin.company, balances, source })
 }
 
 pub fn compare_payouts<'a>(

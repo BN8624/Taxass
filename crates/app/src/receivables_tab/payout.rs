@@ -177,6 +177,7 @@ pub(super) struct Panel {
     pub selected: Option<usize>,
     balances: Option<Balances>,
     partner: Option<PathBuf>,
+    pub(super) source: ledger::Sources,
     partner_name: Option<String>,
     company: Option<(String, String)>,
     month: NaiveDate,
@@ -209,6 +210,7 @@ impl Panel {
             db,
             balances,
             partner: None,
+            source: Default::default(),
             partner_name: None,
             company,
             month: month.with_day(1).unwrap(),
@@ -420,6 +422,7 @@ impl Panel {
                             self.partner_name = rows.company;
                             self.balances = Some(rows.balances);
                             self.partner = Some(file);
+                            self.source = rows.source;
                         }
                         Err(e) => self.error = format!("{e:#}"),
                     }

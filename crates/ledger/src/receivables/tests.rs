@@ -34,6 +34,12 @@ fn mixed_ledgers_do_not_match_by_amount_alone() -> anyhow::Result<()> {
         }
     }
     assert_eq!(partner_ledger(&b, day(1))?.company.as_deref(), Some("가상A"));
+    let source = partner_ledger(&b, day(1))?.source;
+    let bytes = std::fs::read(&b)?;
+    std::fs::write(&b, b"changed")?;
+    assert!(source.check().is_err());
+    std::fs::write(&b, bytes)?;
+    assert!(source.check().is_ok());
     assert!(partner_balances(&b, day(1)).is_ok());
     assert!(partner_balances(&b, day(1).pred_opt().unwrap()).is_err());
     std::fs::remove_file(a)?;
@@ -254,6 +260,14 @@ fn received_ledger_splits_opening_by_vendor_and_ignores_later_settlements() -> a
     opening.worksheet_from_index(0)?.write_string(4, 4, "40")?;
     opening.save(&files[0])?;
     let report = review_direct(&files, &request, "12000", &[])?;
+    assert!(report.ledgers.check().is_ok() && report.purchases.check().is_ok());
+    let original = std::fs::read(&files[0])?;
+    std::fs::write(&files[0], b"changed")?;
+    assert!(report.ledgers.check().unwrap_err().to_string().contains("다시 대조"));
+    std::fs::remove_file(&files[0])?;
+    assert!(report.ledgers.check().is_err());
+    std::fs::write(&files[0], original)?;
+    assert!(report.ledgers.check().is_ok());
     assert_eq!(report.cards.iter().map(|c| c.balance).collect::<Vec<_>>(), [Some(0), Some(-10)]);
     assert_eq!(report.unassigned.len(), 2);
     let gap = &report.unassigned[0].transaction;

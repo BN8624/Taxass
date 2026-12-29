@@ -86,6 +86,8 @@
 | 급여-C6-01 | 서버 응답의 합계 키 없음·null, 사원 교체·중복 | 재조회 안내(그 달 미반영). 0원·순서 변경은 통과 | 같음 | 로그 | ext `서버 급여: 필수 합계 누락` |
 | 급여-C6-02 | 연말정산 세목 상세와 합계 다름 | 막힘 | 같음 | 창 | `audit_mismatched_annual_settlement_total_rejects_source` |
 | 급여-C6-03 | 사업·기타소득 파일에 연간소득계 줄이 없음 | 집계하되 결과 안내에 확인 사항(건수·합계). 일용직은 원래 합계 줄이 없어 안내 없음 | 같음 | 파일 | `income_file_without_its_total_line_asks_for_a_check` |
+| 급여-C6-04 | 저장된 신고서의 목록·총합계(A99) 금액 칸이 없음, 같은 신고서 안에 같은 코드가 두 번 | 막힘. 0원과 상세 빈칸은 통과. 총합계가 null·빈칸이면 소계(A10)가 있을 때만 막음(실제 0원 응답 모양 `미확인`) | 같음 | 로그 | ext `급여 신고서: 총합계 금액이 없거나` |
+| 급여-C6-05 | 월별 예수 전표 없이 연말정산·퇴직·이자배당 세금만 있는 원장, 그 일부만 있는 원장, 장부에 자료가 없는 연간 세금 | 있는 칸은 비교, 없는 칸은 `원장 없음`(0원으로 비교 안 함), 장부에 없으면 `확인할 것` | 같음 | 창 | `yearly_taxes_are_compared_even_without_monthly_postings` |
 | 급여-C7-01 | 지급일이 일련번호·날짜 글자 | 같은 날짜 | 같음 | 파일 | `pay_dates` |
 | 급여-C7-02 | 귀속년월이 날짜형 칸(일련번호, 1904 기준 포함) | 같은 연월 | 같음 | 파일 | `year_months_from_date_cells`(함수만). 시험 없음: 급여대장 파일 |
 | 급여-C8-01 | 지원 원천 시트가 둘인 파일 | 막힘 | 같음 | 창 | 시험 없음 |
@@ -122,6 +124,7 @@
 | 부가세-C4-02 | 기간 이름표는 있으나 날짜를 못 읽음, 머리말 없음 | 사용자 확인(출처·기간마다 한 번, 검산 시트에 기록) | 같음 | 창·파일 | `unreadable_manual_heading_requires_one_confirmation_for_the_same_source_and_period`, `manual_ledger_without_a_period_heading_asks_once_before_saving` |
 | 부가세-C4-03 | 과세기간 안 무거래 달 | 수동은 사용자 확인, 직접 받기는 정보 줄 | 같음 | 창·파일 | `manual_missing_month_does_not_export_without_consent`, `each_filing_period_flags_a_month_with_no_purchase_or_sale_without_failing_amount_checks` |
 | 부가세-C4-04 | 수동 원장의 거래일이 머리말 조회기간 밖(앞뒤 하루, 다른 연도) | 막힘(건수·행·날짜 안내, 확인으로 넘길 수 없음). 조회기간 안이면 다른 과세기간 거래가 있어도 통과. 직접 받기는 확장이 막음 | 같음 | 창 | `a_row_outside_the_heading_range_blocks_the_export` |
+| 부가세-C4-05 | 직접 받기의 처음 응답이나 과거데이터 응답에 요청한 날짜 밖 거래 | 막힘, 파일 안 넘김(월계가 맞아도) | 같음 | 로그 | ext `부가세: 처음 받은 거래도` |
 | 부가세-C5-01 | 연도를 넘는 기수 | 기간마다 원본과 같은 검산 결과(통과·실패가 섞임) | 같음 | 파일 | 사례 `연도넘김-전자없음`, ext `9월말 법인은 기수 시작 연도` |
 | 부가세-C6-01 | 응답 금액 키 없음·null, 공급가액+세액≠합계 | 막힘, 파일 안 넘김 | 같음 | 로그 | ext `부가세: 공급가액·세액·합계 누락` |
 | 부가세-C6-02 | 수동 필수 열 없음, 금액·날짜 오류 | 막힘 | 같음 | 창 | 사례 `오류-열없음`·`오류-금액`·`오류-날짜없음`·`오류-날짜형식` |
@@ -130,6 +133,7 @@
 | 부가세-C6-05 | 카드공제가 연 1,000만원을 넘음, 앞선 신고에서 이미 공제받음 | 한도에서 이미 받은 금액을 뺀 만큼만 공제 | 같음 | 파일 | `card_credit_stops_at_the_annual_limit_minus_what_was_already_taken`, `workbook_saved_before_the_limit_is_read_with_its_own_formula` |
 | 부가세-C6-06 | 복수거래 전표의 합이 공급가액과 다름, 매입매출장에 없는 손입력 줄이 섞임, 똑같은 전표 둘 | 정확히 맞을 때만 나누고 아니면 후보를 적어 미분류 | 같음 | 파일 | ext `부가세 복수거래: 같은 번호의 분개에서`, `compound_purchase_counts_once_on_the_largest_account_and_divides_amounts`, `compound_accounts_must_add_up_to_the_supply_amount` |
 | 부가세-C6-07 | 카드·현금 매입의 계정별 구분, 예전 모양으로 저장한 결과의 신고서 검토 | 금액은 예전 모양과 같고 의제만 카면·현면 원재료만큼 늘어남. 예전 결과는 그때 틀로 읽음 | 같음 | 파일 | `new_form_keeps_every_amount_of_the_original_form`, `unchanged_taxass_exports_reopen_without_excel_for_every_industry` |
+| 부가세-C6-08 | 전표일자에 `계`가 든 글자(`계약일 미정`), 유형·계정이 있는 줄의 `합계` | 날짜 오류로 막힘. 유형·계정이 없는 월계·누계·합계 줄과 반복 머리말만 건너뜀 | 같음 | 창 | `a_date_mentioning_a_total_word_is_an_error_not_a_total_row` |
 | 부가세-C7-01 | 수동 파일 날짜가 엑셀 날짜형 | 같은 날짜 | 같음 | 파일 | `every_case_matches_original_outcome`(사례 원장의 날짜 칸이 날짜형, 출력 날짜까지 비교) |
 | 부가세-C8-01 | 필수 열을 갖춘 원장 시트 둘 | 막힘 | 같음 | 창 | 사례 `오류-원장두개` |
 | 부가세-C9-01 | 처리 뒤 같은 경로 파일 교체 | 저장·기간 변경 막힘 | 같음 | 창 | `same_path_replaced_workbook_cannot_export_or_change_period` |
@@ -195,7 +199,7 @@
 | 카드-C7-03 | 보류 행의 지급예정일 | `미확인`(HANDOFF 6) | 미정 | 파일 | 시험 없음 |
 | 카드-C8-01 | 상세 엑셀에 자료 시트 둘 | 자료 표 둘은 차단. 자료와 안내는 순서와 무관하게 통과 | 같음 | 로그 | `detail_xls_accepts_guides_but_not_two_data_sheets` |
 | 카드-C9-01 | 여러 달 수집이 중간에 멈춤 | 고른 첫 달부터 빠진 날 없이 저장된 달까지 엑셀로 바로 꺼내는 버튼을 보임(사이트 접속 없음). 첫 달부터 빠졌으면 버튼 없음 | 같음 | 창·파일 | `a_stopped_collection_offers_what_was_saved_until_the_choice_changes`, `interrupted_second_month_keeps_first_and_resumes_with_overlap` |
-| 카드-C9-02 | 직접 받은 월별 상세 엑셀 합치기. 날이 겹치는 파일, 다른 엑셀 | 매입일 순서로 한 파일. 똑같은 날은 한 번만, 내용이 다르거나 같은 거래가 두 번이면 만들지 않고 알림. 다른 엑셀은 넣지 않음. 기존 파일 보존 | 같음 | 창·파일 | `months_join_in_purchase_order_and_a_repeated_day_counts_once`, `differing_days_and_a_purchase_listed_twice_write_nothing`, `only_site_details_are_read`. 시험 없음: 다른 업체 파일이 섞임(가리지 못함) |
+| 카드-C9-02 | 직접 받은 월별 상세 엑셀 합치기. 날이 겹치는 파일, 다른 엑셀 | 매입일 순서로 한 파일. 똑같은 날은 한 번만, 내용이 다르거나 같은 거래가 두 번이면 만들지 않고 알림. 다른 엑셀은 넣지 않음. 같은 파일을 다시 고르면 새로 읽어 바꾸고, 읽지 못하면 목록에서 뺌. 기존 파일 보존 | 같음 | 창·파일 | `months_join_in_purchase_order_and_a_repeated_day_counts_once`, `differing_days_and_a_purchase_listed_twice_write_nothing`, `only_site_details_are_read`. 시험 없음: 다른 업체 파일이 섞임(가리지 못함) |
 | 카드-C9-03 | 직접 받은 기간별 입금내역 합치기. 건수·합계가 안 맞는 파일, 매입내역 엑셀 | 통장 업로드 양식 한 파일(입금일자·카드사·실입금, 출금액·잔액 공란). 표 위 건수·합계와 다르거나 다른 엑셀이면 넣지 않고 알림. 겹친 날은 카드-C9-02와 같음 | 같음 | 창·파일 | `deposits_become_the_bankbook_upload_form`, `deposits_that_disagree_with_their_totals_or_kind_are_refused` |
 | 카드-C9-04 | 입금내역 사이트 수집. 화면과 엑셀이 다름, 달 끝에 계정이 바뀜, 목록이 아닌 응답 | 날마다 매출건수·입금합계를 맞추고 통장 양식으로 저장. 문제가 있으면 그 달에서 멈추고 앞 달까지는 꺼낼 수 있음 | 같음 | 로그·파일 | `payment_list_and_excel_follow_the_site_buttons`, `deposits_are_checked_by_day_and_finished_months_survive_a_stop` |
 
@@ -211,6 +215,7 @@
 | 제로-C2-03 | 응답 `COMMON_HEAD.ERROR`가 true | 대기 | 같음 | 로그 | zp `an empty reply to this period`, zp `redrawn rows do not enable download` |
 | 제로-C2-04 | 로그인 HTML을 내려받음 | 막힘 | 같음 | 로그 | `does_not_treat_html_login_as_a_transaction_export` |
 | 제로-C2-05 | `직접 다운로드`에서 실제 클릭으로 조회 | 그 조회를 확인하고 다운로드를 허용 | 같음 | 창·파일 | zp `manual export requires`. 시험 없음: 파일 저장까지 |
+| 제로-C2-08 | `직접 다운로드`에서 조회한 결과가 0건 | 확인된 매장·기간으로 새로 누른 조회가 성공하고 빈 목록일 때만 `내역 없음`으로 완료. 빈 화면·실패·목록 없음·지난 조회·다른 매장은 대기 | 같음(실사이트 `미확인`) | 창 | zp `manual zero is confirmed only` |
 | 제로-C2-06 | 서버 받기 실패(HTTP 오류, 오류 응답, JSON 아님) 또는 로그인 끊김, 앞 구간의 늦은 응답 | `확인 필요`에 이유, 로그인 끊김은 로그인 요청. 늦은 응답은 버림 | 같음 | 로그·창 | zp `a failed or expired direct request`, zp `a late reply to the previous period` |
 | 제로-C2-07 | 서버 받기가 보내는 요청 | 목록·요약·거래 조회(`01`·`02`·`03`·`06`)만. 메모 저장(`04`)은 보내지 않음 | 같음 | 사이트 | zp `the direct request asks only`, zp `a payment arriving between` |
 | 제로-C3-01 | 서버 응답 0건 | 연결한 사업장·매장이 이 로그인의 목록에 있고 요약도 0건일 때만 빈 달. 아니면 `확인 필요` | 같음 | 파일 | `a_wrong_store_answering_zero_rows_is_not_an_empty_period` |

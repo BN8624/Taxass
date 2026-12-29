@@ -22,6 +22,8 @@ pub struct Review {
     pub company: Option<String>,
     pub cards: Vec<Card>,
     pub unassigned: Vec<crate::model::Unassigned>,
+    pub ledgers: crate::Sources,
+    pub purchases: crate::Sources,
 }
 
 pub type Daily = BTreeMap<NaiveDate, i64>;

@@ -113,6 +113,32 @@ impl SourceVersion {
     }
 }
 
+/// 대조에 읽은 원본들. 저장·인쇄 직전에 `check`로 그 뒤 바뀌거나 지워지지 않았는지 본다.
+#[derive(Default)]
+pub struct Sources(Vec<SourceVersion>);
+
+impl Sources {
+    pub(crate) fn of<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Result<Self> {
+        let one = |path: &Path| -> Result<SourceVersion> {
+            let mut bytes = Vec::new();
+            open_bounded(path, &path.display().to_string())?.read_to_end(&mut bytes)?;
+            Ok(SourceVersion { path: path.to_owned(), digest: Sha256::digest(&bytes).into() })
+        };
+        paths.into_iter().map(one).collect::<Result<_>>().map(Self)
+    }
+
+    pub fn check(&self) -> Result<()> {
+        for source in &self.0 {
+            ensure!(
+                source.current().unwrap_or(false),
+                "{} 파일이 대조한 뒤 바뀌었거나 읽을 수 없습니다. 원본을 확인하고 다시 대조하세요.",
+                source.path.file_name().unwrap_or_default().to_string_lossy()
+            );
+        }
+        Ok(())
+    }
+}
+
 impl Report {
     pub fn unmarked_sheets(&self) -> &[String] {
         &self.unmarked_sheets

@@ -76,6 +76,9 @@ pub struct Tab {
     task: Option<JoinHandle<Result<Review, String>>>,
     unassigned: Vec<Unassigned>,
     result: Option<Report>,
+    /// `result`를 만들 때 읽은 원장과 매입내역
+    ledgers: ledger::Sources,
+    bought: ledger::Sources,
     selected: Option<usize>,
 }
 
@@ -102,6 +105,8 @@ impl Tab {
                     .map(|report| {
                         self.owner = report.company;
                         self.unassigned = report.unassigned;
+                        self.ledgers = report.ledgers;
+                        self.bought = report.purchases;
                         report.cards
                     }),
             );
@@ -183,10 +188,13 @@ impl Tab {
             let partner = partner.map(|p| p.to_owned());
             let by_ledger = self.payout.is_none();
             let missing_note = self.payout.as_ref().and_then(|p| p.missing_note());
-            let (result, selected, groups) = if let Some(panel) = &mut self.payout {
-                (&panel.result, &mut panel.selected, &mut panel.groups)
+            let none = ledger::Sources::default();
+            let original = self.payout.as_ref().is_some_and(|p| p.uses_original());
+            let (result, selected, groups, read) = if let Some(panel) = &mut self.payout {
+                let read = if original { &self.ledgers } else { &panel.source };
+                (&panel.result, &mut panel.selected, &mut panel.groups, [read, &none])
             } else {
-                (&self.result, &mut self.selected, &mut self.groups)
+                (&self.result, &mut self.selected, &mut self.groups, [&self.ledgers, &self.bought])
             };
             match result {
                 None => (),
@@ -225,7 +233,7 @@ impl Tab {
                                 .chain(&self.purchases)
                                 .map(|p| p.as_path())
                                 .chain(partner.as_deref());
-                            self.output.buttons(ui, &cards, owner.as_deref(), month, sources);
+                            self.output.buttons(ui, &cards, owner.as_deref(), month, sources, read);
                         });
                         if let Some(c) = selected.and_then(|i| cards.get(i)) {
                             ui.add_space(12.);
@@ -284,9 +292,10 @@ impl Tab {
             && let Some(paths) = dialog().pick_files()
         {
             for path in paths {
+                // 같은 파일을 다시 고르면 바뀐 내용으로 다시 대조한다.
+                changed = true;
                 if !self.purchases.contains(&path) {
                     self.purchases.push(path);
-                    changed = true;
                 }
             }
         }
