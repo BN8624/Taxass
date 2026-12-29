@@ -120,20 +120,19 @@ fn workbook(cards: &[&Card], title: &str) -> Result<Vec<u8>> {
     let dates = cards.iter().copied().filter_map(amounts).flat_map(|a| a.keys().copied()).collect::<BTreeSet<_>>();
     let base = Format::new()
         .set_font_name("맑은 고딕")
-        .set_font_size(11)
-        .set_font_color(0x15283Fu32)
+        .set_font_size(12)
+        .set_font_color(0x000000u32)
         .set_border(FormatBorder::Thin)
-        .set_border_color(0xBFCDDAu32)
+        .set_border_color(0xCCCCCCu32)
         .set_align(FormatAlign::VerticalCenter)
         .set_shrink();
     let center = base.clone().set_align(FormatAlign::Center);
-    let head = center.clone().set_bold().set_font_color(0xFFFFFFu32).set_background_color(0x244A73u32);
-    let key = center.clone().set_bold().set_background_color(0xE8F0FAu32);
-    let money = base.clone().set_num_format("#,##0;[Red]-#,##0;0").set_align(FormatAlign::Right).set_indent(1);
-    let subtotal = money.clone().set_background_color(0xF0F5FBu32).set_bold();
-    let grand = subtotal.clone().set_background_color(0xD7E9FDu32);
-    let warn = key.clone().set_font_color(0xAB3C16u32).set_background_color(0xFFF2DFu32);
-    let diff = subtotal.clone().set_background_color(0xFFE6DFu32).set_font_color(0xAC2917u32);
+    let edge = 0x555555u32;
+    let key = center.clone().set_bold();
+    let head = key.clone().set_background_color(0xF2F2F2u32).set_border_top_color(edge);
+    let money = base.clone().set_num_format("#,##0;-#,##0;0").set_align(FormatAlign::Right).set_indent(1);
+    let subtotal = money.clone().set_bold();
+    let diff = subtotal.clone().set_background_color(0xE2E2E2u32).set_font_color(0x9C1515u32);
     let width = cards.len().min(5) as u16 + u16::from(cards.len().is_multiple_of(5) || cards.len() < 5);
     ws.set_name("카드미수금")?
         .set_landscape()
@@ -143,46 +142,57 @@ fn workbook(cards: &[&Card], title: &str) -> Result<Vec<u8>> {
         .set_screen_gridlines(false);
     ws.set_column_width(0, 18)?;
     ws.set_column_range_width(1, width, if width == 6 { 18. } else { 21. })?;
-    ws.merge_range(
-        0,
-        0,
-        0,
-        width,
-        title,
-        &center.clone().set_bold().set_font_size(16).set_background_color(0xEBF3FCu32),
-    )?;
-    ws.set_row_height(0, 32.)?;
+    ws.merge_range(0, 0, 0, width, title, &key.clone().set_font_size(18).set_border(FormatBorder::None))?;
+    ws.set_row_height(0, 38.)?;
     ws.set_row_height(1, 7.)?;
     let mut row = 2;
     let complete = cards.iter().all(|c| amounts(c).is_some());
     for (n, block) in cards.chunks(5).enumerate() {
         let last = (n + 1) * 5 >= cards.len();
         let total_col = block.len() as u16 + 1;
-        ws.set_row_height(row, 24.)?;
-        ws.write_string_with_format(row, 0, "거래일자", &head)?;
+        let border = |fmt: &Format, col: u16| {
+            let mut f = fmt.clone();
+            if col == 0 {
+                f = f.set_border_left_color(edge);
+            }
+            if col == total_col - u16::from(!last) {
+                f = f.set_border_right_color(edge);
+            }
+            if last && col == total_col {
+                f = f.set_border_left(FormatBorder::Medium).set_border_left_color(edge);
+            }
+            f
+        };
+        ws.set_row_height(row, 28.)?;
+        ws.write_string_with_format(row, 0, "거래일자", &border(&head, 0))?;
         for (i, c) in block.iter().enumerate() {
-            ws.write_string_with_format(row, i as u16 + 1, &c.name, &head)?;
+            ws.write_string_with_format(row, i as u16 + 1, &c.name, &border(&head, i as u16 + 1))?;
         }
         if last {
             ws.write_string_with_format(
                 row,
                 total_col,
                 if complete { "전체 합계" } else { "전체 합계 (일부)" },
-                &head,
+                &border(&head, total_col),
             )?;
         }
         row += 1;
         for date in &dates {
-            ws.set_row_height(row, 19.)?;
-            ws.write_string_with_format(row, 0, date.format("%m/%d").to_string(), &center)?;
+            ws.set_row_height(row, 25.)?;
+            ws.write_string_with_format(row, 0, date.format("%m/%d").to_string(), &border(&center, 0))?;
             let value = |c: &&Card| amounts(c).and_then(|a| a.get(date)).copied();
             for (i, c) in block.iter().enumerate() {
                 let col = i as u16 + 1;
                 if let Some(v) = value(c) {
                     let mismatch = c.scheduled.is_some() && c.reverse.as_ref().is_some_and(|r| r.get(date) != Some(&v));
-                    ws.write_number_with_format(row, col, v as f64, if mismatch { &diff } else { &money })?;
+                    ws.write_number_with_format(
+                        row,
+                        col,
+                        v as f64,
+                        &border(if mismatch { &diff } else { &money }, col),
+                    )?;
                 } else {
-                    ws.write_blank(row, col, &money)?;
+                    ws.write_blank(row, col, &border(&money, col))?;
                 }
             }
             if last {
@@ -190,14 +200,14 @@ fn workbook(cards: &[&Card], title: &str) -> Result<Vec<u8>> {
                     row,
                     total_col,
                     cards.iter().filter_map(value).sum::<i64>() as f64,
-                    &grand,
+                    &border(&subtotal, total_col),
                 )?;
             }
             row += 1;
         }
         for (i, label) in super::LABELS.iter().enumerate() {
-            ws.set_row_height(row, 21.)?;
-            ws.write_string_with_format(row, 0, *label, &key)?;
+            ws.set_row_height(row, 26.)?;
+            ws.write_string_with_format(row, 0, *label, &border(if i == 2 { &center } else { &key }, 0))?;
             for j in 0..block.len() + usize::from(last) {
                 let total = j == block.len();
                 let value = if total {
@@ -207,25 +217,28 @@ fn workbook(cards: &[&Card], title: &str) -> Result<Vec<u8>> {
                 };
                 let col = j as u16 + 1;
                 if let Some(v) = value {
-                    let fmt = if i == 2 && v != 0 {
-                        &diff
-                    } else if total {
-                        &grand
-                    } else {
-                        &subtotal
+                    let fmt = match (i, v) {
+                        (2, 0) => &money,
+                        (2, _) => &diff,
+                        _ => &subtotal,
                     };
-                    ws.write_number_with_format(row, col, v as f64, fmt)?;
+                    ws.write_number_with_format(row, col, v as f64, &border(fmt, col))?;
                 } else {
-                    ws.write_string_with_format(row, col, super::missing(i, total), &warn)?;
+                    ws.write_string_with_format(row, col, super::missing(i, total), &border(&key, col))?;
                 }
             }
             row += 1;
         }
-        ws.set_row_height(row, 22.)?;
-        ws.write_string_with_format(row, 0, "확인 사유", &key)?;
+        ws.set_row_height(row, 26.)?;
+        ws.write_string_with_format(row, 0, "확인 사유", &border(&center, 0).set_border_bottom_color(edge))?;
         for (i, c) in block.iter().enumerate() {
             let ok = c.status == Status::Matched;
-            ws.write_string_with_format(row, i as u16 + 1, reason(&c.status).0, if ok { &center } else { &warn })?;
+            ws.write_string_with_format(
+                row,
+                i as u16 + 1,
+                reason(&c.status).0,
+                &border(if ok { &center } else { &key }, i as u16 + 1).set_border_bottom_color(edge),
+            )?;
         }
         if last {
             let count = cards.iter().filter(|c| c.status != Status::Matched).count();
@@ -233,11 +246,11 @@ fn workbook(cards: &[&Card], title: &str) -> Result<Vec<u8>> {
                 row,
                 total_col,
                 if count == 0 { "정상".into() } else { format!("확인 {count}개사") },
-                if count == 0 { &key } else { &warn },
+                &border(if count == 0 { &center } else { &key }, total_col).set_border_bottom_color(edge),
             )?;
         }
         row += 2;
-        ws.set_row_height(row - 1, 10.)?;
+        ws.set_row_height(row - 1, 16.)?;
     }
     ws.set_print_area(0, 0, row - 2, width)?.set_print_fit_to_pages(1, if row <= 31 { 1 } else { 0 });
     payroll::output::single_sheet_tray1(&wb.save_to_buffer()?).map_err(anyhow::Error::msg)
@@ -294,6 +307,9 @@ mod tests {
                 archive.by_name(name)?.read_to_string(&mut xml)?;
                 Ok(xml)
             };
+            let styles = read("xl/styles.xml")?;
+            assert!(styles.contains("FFF2F2F2") && styles.contains("style=\"medium\""));
+            assert!(!styles.contains("FF244A73") && !styles.contains("FFD7E9FD"));
             let sheet = read("xl/worksheets/sheet1.xml")?;
             assert!(sheet.contains("orientation=\"landscape\"") && sheet.contains("paperSize=\"9\""));
             assert!(sheet.contains("r:id=\"rPrinter\""));
