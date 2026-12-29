@@ -46,7 +46,7 @@ fn day(d: u32) -> NaiveDate {
 }
 
 #[test]
-fn same_balance_does_not_hide_partial_payment() {
+fn reverse_match_does_not_require_earlier_split_payments_to_match() {
     let book = Book {
         totals: Some([0, 200, 100, 100]),
         days: BTreeMap::from([(day(20), [100, 0]), (day(22), [0, 60]), (day(23), [0, 40]), (day(30), [100, 0])]),
@@ -54,16 +54,44 @@ fn same_balance_does_not_hide_partial_payment() {
     };
     let c = book.check("A".into(), day(30), false);
     assert_eq!(c.reverse, Some(Daily::from([(day(30), 100)])));
+    assert_eq!(c.status, Status::Matched);
+    assert!(c.forward.is_none() && c.payments.is_empty() && c.issues.is_empty());
+}
+
+#[test]
+fn old_adjustments_do_not_block_a_recent_match_or_a_cleared_balance() {
+    for (paid, balance) in [(0, 100), (100, 0)] {
+        let book = Book {
+            totals: Some([20, 80, paid, balance]),
+            days: BTreeMap::from([(day(1), [-20, 0]), (day(29), [100, 0]), (day(30), [0, paid])]),
+            adjustment: true,
+            ..Default::default()
+        };
+        let card = book.check("A".into(), day(30), false);
+        assert_eq!(card.status, Status::Matched);
+        assert_eq!(card.reverse.unwrap().values().sum::<i64>(), balance);
+        assert!(card.forward.is_none());
+    }
+}
+
+#[test]
+fn reverse_failure_runs_forward_and_reports_the_unmatched_payment() {
+    let book = Book {
+        totals: Some([10, 100, 60, 50]),
+        days: BTreeMap::from([(day(1), [0, 10]), (day(28), [100, 0]), (day(29), [0, 50])]),
+        ..Default::default()
+    };
+    let c = book.check("A".into(), day(30), false);
     assert_eq!(c.status, Status::NeedDetails);
-    assert!(c.forward.is_none());
-    assert!(c.issues[0].contains("11-22"));
+    assert_eq!(c.payments[0].sources, [(None, 10)]);
+    assert!(c.issues.iter().any(|e| e.contains("11-29")));
 }
 
 #[test]
 fn old_debit_and_equal_totals_on_different_days_are_flagged() {
     let book = Book {
-        totals: Some([0, 200, 100, 100]),
-        days: BTreeMap::from([(day(1), [100, 0]), (day(3), [0, 100]), (day(5), [100, 0])]),
+        totals: Some([0, 100, 0, 100]),
+        days: BTreeMap::from([(day(1).pred_opt().unwrap(), [100, 0])]),
         ..Default::default()
     };
     assert_eq!(book.check("A".into(), day(30), false).status, Status::Check);
@@ -138,8 +166,8 @@ fn reads_original_sheet_in_ledger_order_and_reconciles_net_by_trade_date() -> an
     assert!(
         cards.iter().all(|c| c.status == Status::Check && c.issues.iter().any(|reason| reason.contains("조회 기간")))
     );
-    assert_eq!(cards[0].payments[0].sources, [(None, 10)]);
-    assert_eq!(cards[1].payments[0].sources, [(Some(day(26)), 30), (Some(day(27)), 30)]);
+    assert!(cards.iter().all(|c| c.payments.is_empty()));
+    assert_eq!(cards[1].reverse, Some(Daily::from([(day(30), 30)])));
     assert_eq!(cards[1].scheduled, Some(Daily::from([(day(30), 30)])));
     assert!(review(&account, &partners, &[detail.clone(), detail.clone()], day(1)).is_err());
     assert!(review(&account, &partners, &[], day(1).pred_opt().unwrap()).is_err());
@@ -215,9 +243,8 @@ fn received_ledger_splits_opening_by_vendor_and_ignores_later_settlements() -> a
     assert!(cards.iter().all(|c| c.status == Status::Matched));
     assert_eq!(cards.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["삼성카드", "국민카드"]);
     assert_eq!(cards[0].balance, Some(0));
-    assert_eq!(cards[0].payments[0].sources, [(None, 20)]);
-    assert_eq!(cards[1].payments[0].sources, [(None, 50)]);
-    assert_eq!(cards[1].forward, Some(Daily::from([(day(30), 80)])));
+    assert!(cards.iter().all(|c| c.forward.is_none()));
+    assert_eq!(cards[1].reverse, Some(Daily::from([(day(30), 80)])));
     assert!(review_direct(&files, &request, "12100", &[]).is_err());
     request.company_code = "999".into();
     assert!(review_direct(&files, &request, "12000", &[]).is_err());

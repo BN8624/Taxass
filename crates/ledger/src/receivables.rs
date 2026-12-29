@@ -51,6 +51,9 @@ impl Book {
             if remaining <= 0 {
                 break;
             }
+            if debit < 0 {
+                return None;
+            }
             if debit != 0 {
                 pending.insert(day, debit);
                 remaining -= debit;
@@ -112,28 +115,20 @@ impl Book {
             ));
         }
         let mut payments = vec![];
-        let (reverse, forward) = if self.adjustment || opening < 0 {
-            issues.push("음수 조정 또는 취소 전표가 있어 직접 확인이 필요합니다.".into());
-            (None, None)
+        let reverse = self.reverse(opening + sum(0) - sum(1));
+        let forward = if reverse.is_some() {
+            None
+        } else if self.adjustment || opening < 0 {
+            issues.push("역순으로 잔액이 맞지 않고 음수 조정 또는 취소 전표가 있어 매입내역 확인이 필요합니다.".into());
+            None
         } else {
-            let reverse = self.reverse(opening + sum(0) - sum(1));
-            if reverse.is_none() {
-                issues.push("최근 매출을 역순으로 합쳐도 잔액과 맞지 않습니다.".into());
-            }
-            let forward = self.forward(opening, &mut payments).map_err(|e| issues.push(e)).ok();
-            (reverse, forward)
+            self.forward(opening, &mut payments).map_err(|e| issues.push(e)).ok()
         };
-        let matched = consistent && reverse.is_some() && reverse == forward;
-        if let Some(pending) = &forward {
-            let longest = payments
-                .iter()
-                .flat_map(|p| p.sources.iter().filter_map(move |(date, _)| date.map(|d| (p.date - d).num_days())))
-                .max();
-            if let Some((&first, _)) = pending.first_key_value()
-                && (first.month() != end.month() || longest.is_some_and(|days| (end - first).num_days() > days))
-            {
-                issues.push(format!("{first} 매출이 이전 달부터 남았거나 과거 입금 기간을 넘었습니다."));
-            }
+        let pending = reverse.as_ref().or(forward.as_ref());
+        if let Some((&first, _)) = pending.and_then(|daily| daily.first_key_value())
+            && (first.year(), first.month()) != (end.year(), end.month())
+        {
+            issues.push(format!("{first} 매출이 이전 달부터 남았습니다."));
         }
         let scheduled = external.then_some(self.scheduled);
         let status = if let Some(detail) = &scheduled {
@@ -143,7 +138,7 @@ impl Book {
             } else if diff != 0 {
                 issues.push(format!("지급예정액과 원장 잔액 차이 {diff}원. 매입내역 기간도 확인하세요."));
                 Status::Difference
-            } else if !matched || reverse.as_ref() != Some(detail) {
+            } else if pending != Some(detail) {
                 issues.push("지급예정 합계는 같지만 매출일별 대응을 확인하세요.".into());
                 Status::Check
             } else if issues.is_empty() {
@@ -153,7 +148,7 @@ impl Book {
             }
         } else if !consistent {
             Status::Difference
-        } else if !matched {
+        } else if pending.is_none() {
             Status::NeedDetails
         } else if !issues.is_empty() {
             Status::Check

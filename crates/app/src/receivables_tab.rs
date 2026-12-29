@@ -248,7 +248,7 @@ impl Tab {
 }
 
 fn amounts(card: &Card) -> Option<&Daily> {
-    card.scheduled.as_ref().or(card.forward.as_ref()).or(card.reverse.as_ref())
+    card.scheduled.as_ref().or(card.reverse.as_ref()).or(card.forward.as_ref())
 }
 
 fn reason(status: &Status) -> (&'static str, Color32, Color32) {
@@ -352,9 +352,16 @@ fn detail(ui: &mut Ui, c: &Card) {
                     ui.label(format!("{}  {}원", d.format("%m/%d"), won(*v)));
                 }
             } else {
-                ui.label(if title == "매입내역" { "미사용" } else { "미확정" });
+                ui.label(match title {
+                    "매입내역" => "미사용",
+                    "순차 검증" if c.reverse.is_some() => "역순 일치 · 순차 검증 생략",
+                    _ => "미확정",
+                });
             }
         });
+    }
+    if c.payments.is_empty() {
+        return;
     }
     ui.push_id(&c.name, |ui| {
         ui.collapsing("입금에 대응한 매출 보기", |ui| {
