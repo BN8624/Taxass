@@ -1,7 +1,9 @@
 use chrono::{Datelike, NaiveDate};
 use std::collections::{BTreeMap, VecDeque};
 
+mod calendar;
 mod excel;
+mod lag;
 #[cfg(test)]
 mod tests;
 pub use excel::{compare_payouts, partner_balances, partner_ledger, review, review_direct, review_files};
@@ -146,6 +148,9 @@ impl Book {
             && (first.year(), first.month()) != (end.year(), end.month())
         {
             issues.push(format!("{first} 매출이 이전 달부터 남았습니다."));
+        }
+        if !external && let Some(reason) = pending.and_then(|daily| lag::overdue(&self.days, daily, end)) {
+            issues.push(reason);
         }
         let scheduled = external.then_some(self.scheduled);
         let status = if let Some(detail) = &scheduled {

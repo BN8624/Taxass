@@ -181,6 +181,7 @@ impl Tab {
             };
             let owner = owner.map(str::to_owned);
             let partner = partner.map(|p| p.to_owned());
+            let by_ledger = self.payout.is_none();
             let missing_note = self.payout.as_ref().and_then(|p| p.missing_note());
             let (result, selected, groups) = if let Some(panel) = &mut self.payout {
                 (&panel.result, &mut panel.selected, &mut panel.groups)
@@ -203,6 +204,11 @@ impl Tab {
                             ui.strong(summary(&cards, separate));
                             if let Some(note) = &missing_note {
                                 ui.colored_label(style::ERROR, note);
+                            }
+                            if by_ledger
+                                && cards.iter().any(|c| matches!(c.status, Status::Check | Status::NeedDetails))
+                            {
+                                ui.colored_label(style::ACCENT, ADVICE);
                             }
                             ui.small("카드사 이름이나 확인 사유를 선택하면 상세 내역이 열립니다.");
                             egui::ScrollArea::horizontal()
@@ -358,6 +364,8 @@ impl Tab {
         });
     }
 }
+
+const ADVICE: &str = "‘입금 확인’·‘자료 필요’는 원장만으로 확정할 수 없습니다. 위쪽 ‘지급예정일 대조’로 확인하세요.";
 
 fn amounts(card: &Card) -> Option<&Daily> {
     card.scheduled.as_ref().or(card.reverse.as_ref()).or(card.forward.as_ref())

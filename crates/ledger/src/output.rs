@@ -289,7 +289,7 @@ fn escape(value: &str) -> String {
     value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
-fn comma(won: i64) -> String {
+pub(crate) fn comma(won: i64) -> String {
     let digits = won.unsigned_abs().to_string();
     let mut text = String::new();
     if won < 0 {
