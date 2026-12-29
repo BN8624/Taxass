@@ -153,7 +153,7 @@ impl VatTab {
                 break;
             }
             let r = match e {
-                Event::Site { company, year, tab_id } => self.site(company, year, tab_id),
+                Event::Site { company, year, tab_id, .. } => self.site(company, year, tab_id),
                 Event::Failed(e) => Err(e),
                 Event::Done { files, todo, trial, .. } => {
                     self.fetch.wait = None;

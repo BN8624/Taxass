@@ -227,6 +227,8 @@ pub enum Event {
     /// 위하고 메인화면에서 읽은 정보. 파일명 변환 전의 업체명이다.
     Site {
         company: String,
+        /// 위하고 업체코드(주소의 `cNum`). 읽지 못하면 빈 글자
+        company_code: String,
         year: i32,
         tab_id: i64,
     },
@@ -303,7 +305,7 @@ fn parse(v: &Value) -> Option<Result<Event, Hello>> {
             let company = text("company");
             match (v["year"].as_i64(), v["tabId"].as_i64()) {
                 (Some(year @ 1000..=9999), Some(tab_id @ 0..)) if !company.trim().is_empty() => {
-                    Event::Site { company, year: year as i32, tab_id }
+                    Event::Site { company, company_code: text("companyCode"), year: year as i32, tab_id }
                 }
                 _ => Event::Refused("위하고 업체·연도 또는 탭을 확인하지 못했습니다.".into()),
             }
@@ -1217,7 +1219,12 @@ mod tests {
         };
         link.probe_vat().unwrap();
         assert_eq!(next(&mut rx), json!({"type": "probeVat", "id": 1}));
-        link.push_for_test(Event::Site { company: "가상상사".into(), year: 2026, tab_id: 7 });
+        link.push_for_test(Event::Site {
+            company: "가상상사".into(),
+            company_code: "1000001".into(),
+            year: 2026,
+            tab_id: 7,
+        });
         assert!(link.run_vat(" ".into(), 2026, 7).is_err());
         assert!(link.run_vat("가상상사".into(), 26, 7).is_err());
         assert!(rx.try_recv().is_err(), "잘못된 값으로는 보내지 않는다");
@@ -1358,9 +1365,13 @@ mod tests {
         let no_tab = json!({"id":id, "type":"refused", "message":"화면 없음", "elsewhere":"tab"});
         ends[0].1.write_all(format!("{no_tab}\n").as_bytes()).await.unwrap();
         assert_eq!(read(&mut ends[1]).await, json!({"id":id, "type":"probe"}));
-        let site = json!({"id":id, "type":"site", "company":"가상상사", "year":2026, "tabId":7});
+        let site =
+            json!({"id":id, "type":"site", "company":"가상상사", "companyCode":"1000001", "year":2026, "tabId":7});
         ends[1].1.write_all(format!("{site}\n").as_bytes()).await.unwrap();
-        assert_eq!(events().await, vec![Event::Site { company: "가상상사".into(), year: 2026, tab_id: 7 }]);
+        assert_eq!(
+            events().await,
+            vec![Event::Site { company: "가상상사".into(), company_code: "1000001".into(), year: 2026, tab_id: 7 }]
+        );
         link.run_scoped(Prior::default(), vec!["exits"], "가상상사".into(), 2026, 2026, 7, vec![]).unwrap();
         assert_eq!(read(&mut ends[1]).await["type"], "runScoped", "확인에 답한 브라우저에서 받는다");
         link.stop();
@@ -1547,14 +1558,22 @@ mod tests {
         for msg in [
             json!({"type":"done","id":probe_id}),
             json!({"type":"site","company":"이전","year":2024,"tabId":9,"id":probe_id - 1}),
-            json!({"type":"site","company":"가상상사","year":2024,"tabId":7,"id":probe_id}),
+            json!({"type":"site","company":"가상상사","companyCode":"1000001","year":2024,"tabId":7,"id":probe_id}),
         ] {
             w.write_all(format!("{msg}\n").as_bytes()).await.unwrap();
         }
         loop {
             let events = link.take_events();
             if !events.is_empty() {
-                assert_eq!(events, vec![Event::Site { company: "가상상사".into(), year: 2024, tab_id: 7 }]);
+                assert_eq!(
+                    events,
+                    vec![Event::Site {
+                        company: "가상상사".into(),
+                        company_code: "1000001".into(),
+                        year: 2024,
+                        tab_id: 7
+                    }]
+                );
                 break;
             }
             tokio::task::yield_now().await;

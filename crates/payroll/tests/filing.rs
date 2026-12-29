@@ -548,6 +548,26 @@ fn books_list_by_company_then_year_and_delete_takes_one_book_with_its_history() 
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn a_book_and_a_wehago_company_are_linked_one_to_one_until_the_book_is_gone() {
+    let mut db = Store::open(Path::new(":memory:")).unwrap();
+    db.load(company("A"), 2023, true, false).unwrap();
+    let before = db.load(company("A"), 2024, true, false).unwrap();
+    db.load(company("B"), 2024, true, false).unwrap();
+    db.link("A", "1000001").unwrap();
+    db.link("A", "1000001").unwrap();
+    for (code, other) in [("A", "1000002"), ("B", "1000001"), ("없음", "1000003"), ("B", ""), ("B", "x")] {
+        assert!(db.link(code, other).is_err(), "{code} {other}");
+    }
+    assert_eq!(db.linked().unwrap(), [("A".to_string(), "1000001".to_string())].into());
+    assert!(db.load(company("A"), 2024, true, false).unwrap().version() == before.version(), "장부는 바뀌지 않는다");
+    db.delete("A", 2023).unwrap();
+    assert_eq!(db.linked().unwrap().len(), 1);
+    db.delete("A", 2024).unwrap();
+    assert!(db.linked().unwrap().is_empty());
+    db.link("B", "1000001").unwrap();
+}
+
 fn salary_month(m: u32, last: u32, last_tax: i64) -> Sheet {
     let mut people: Vec<(&str, &str, i64, i64)> = vec![("01", "가상갑", 1_000, 10)];
     if m <= last {

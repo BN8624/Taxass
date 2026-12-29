@@ -1,9 +1,11 @@
 //! 원천징수이행상황신고서와 장부의 대조 창. 위하고에 저장된 신고서를 조회해 오고(사용자 2026-12-28 시안 승인), PDF는 보조다.
 //! 신고서 값은 보여 주기만 한다. [PAY-D20] [PAY-D25]
+use super::receive::Tie;
 use super::*;
 use crate::payroll_link::{PayReturn, Returns};
 use crate::saved_returns::Lookup;
 use payroll::compare::{Comparison, Filed, FiledRow, compare};
+use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use vat::review::withholding::{Row, Withholding};
 
@@ -43,6 +45,10 @@ pub(super) struct Dialog {
     notice: Option<(bool, String)>,
     /// 전년도 장부의 사원별 소득세. 창을 열거나 다시 가져올 때 한 번 읽는다. [PAY-D29]
     prior: Option<Option<Vec<(String, i64)>>>,
+    /// 장부와 위하고 업체코드의 연결. `prior`와 함께 읽는다. [PAY-D33]
+    links: Result<BTreeMap<String, String>, String>,
+    /// 연결할지 물어야 하는 위하고 업체(상호, 업체코드)
+    unlinked: Option<(String, String)>,
 }
 
 impl Default for Dialog {
@@ -59,6 +65,8 @@ impl Default for Dialog {
             asked: false,
             notice: None,
             prior: None,
+            links: Ok(BTreeMap::new()),
+            unlinked: None,
         }
     }
 }
@@ -259,10 +267,18 @@ impl Dialog {
                 Err(e) => State::Failed(e),
             };
         }
-        let done = self.lookup.poll(&w.link, |company, shown, tab| {
+        let (links, unlinked) = (&self.links, &mut self.unlinked);
+        let done = self.lookup.poll(&w.link, |company, company_code, shown, tab| {
             let same = |name: &str| !name.trim().is_empty() && super::receive::same_name(name, company);
-            if !same(office) && !same(employer) {
-                return Err(format!("위하고에 열린 업체는 ‘{company}’, 장부는 ‘{office}’입니다. 위하고에서 이 업체의 인사 메인화면을 연 뒤 다시 가져오세요."));
+            let named = same(office) || same(employer);
+            let tie = super::receive::tie(links.as_ref().map_err(Clone::clone)?, &book.office().code, company_code, named);
+            if tie == Tie::Unasked {
+                *unlinked = Some((company.into(), company_code.into()));
+                return Err("위하고 업체와 연결하지 않아 신고서를 가져오지 않았습니다.".into());
+            }
+            if tie == Tie::Different {
+                let why = super::receive::other_code(named);
+                return Err(format!("위하고에 열린 업체는 ‘{company}’, 장부는 ‘{office}’입니다.{why} 위하고에서 이 업체의 인사 메인화면을 연 뒤 다시 가져오세요."));
             }
             w.link.run_pay_returns(company, shown, tab, year)
         });
@@ -277,10 +293,21 @@ impl Dialog {
         }
     }
 
+    pub(super) fn take_unlinked(&mut self) -> Option<(String, String)> {
+        self.unlinked.take()
+    }
+
+    pub(super) fn fail(&mut self, why: String) {
+        self.state = State::Failed(why);
+    }
+
     /// `show` 전에 부른다. 창을 열 때 한 번만 읽는다. [PAY-D29]
     pub(super) fn load_prior(&mut self, db: Option<&Store>, book: &Book) {
         if !self.open || self.prior.is_some() {
             return;
+        }
+        if let Some(db) = db {
+            self.links = db.linked();
         }
         self.prior = Some(match db.map(|db| db.withheld(&book.office().code, book.ledger().year - 1)) {
             Some(Ok(found)) => found,

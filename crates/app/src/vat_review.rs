@@ -243,7 +243,7 @@ impl Dialog {
         {
             self.state = State::Failed(e);
         }
-        let done = self.lookup.poll(&w.link, |company, year, tab| {
+        let done = self.lookup.poll(&w.link, |company, _, year, tab| {
             let ask = format!(
                 "위하고 상호 '{company}'와 Taxass 업체 '{}'의 이름이 다릅니다. 같은 업체입니까?",
                 source.company
@@ -731,7 +731,12 @@ mod tests {
         let fetch = |view: &mut Dialog, list: Vec<VatReturn>| {
             view.start(Ok(source()));
             seen(view);
-            link.push_for_test(News::Site { company: "가상 상사".into(), year: 2026, tab_id: 7 });
+            link.push_for_test(News::Site {
+                company: "가상 상사".into(),
+                company_code: "1000001".into(),
+                year: 2026,
+                tab_id: 7,
+            });
             seen(view);
             link.push_for_test(News::Returns(Returns::Vat(list)));
             link.push_for_test(done());

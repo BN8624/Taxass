@@ -16,6 +16,7 @@ fn tab() -> PayrollTab {
         ..Default::default()
     };
     tab.open_book(employee("001"), 2024).unwrap();
+    tab.link(&employee("001"), "1000001").unwrap();
     tab
 }
 
@@ -132,11 +133,12 @@ fn partial_download_applies_what_arrived_and_retries_only_the_rest() {
     t.period = Period::All;
     t.retry_fetch(r);
     assert_eq!(t.period, Period::First);
-    t.wehago
-        .as_ref()
-        .unwrap()
-        .link
-        .push_for_test(Event::Site { company: "가상상사".into(), year: 2024, tab_id: 7 });
+    t.wehago.as_ref().unwrap().link.push_for_test(Event::Site {
+        company: "가상상사".into(),
+        company_code: "1000001".into(),
+        year: 2024,
+        tab_id: 7,
+    });
     t.poll_fetch();
     say(&mut t);
     let msgs: Vec<serde_json::Value> =
@@ -285,13 +287,180 @@ fn manual_and_browser_path_create_the_same_result_sheet() {
 #[test]
 fn duplicate_company_name_requires_choosing_the_code() {
     let mut t = tab();
+    t.open_book(employee("002"), 2023).unwrap();
     t.open_book(employee("002"), 2024).unwrap();
+    t.open_book(employee("003"), 2024).unwrap();
     t.book = None;
     t.fetch = Fetch { wait: Some(Wait::page()), kinds: vec!["daily"], ..Default::default() };
-    poll(&mut t, vec![Event::Site { company: "가상상사".into(), year: 2024, tab_id: 7 }]);
-    assert!(t.book.is_none());
-    assert!(t.fetch.target.is_none());
-    assert!(t.error.contains("코드"));
+    ANSWER.with(|a| a.set(false));
+    let site =
+        |code: &str| Event::Site { company: "가상상사".into(), company_code: code.into(), year: 2024, tab_id: 7 };
+    poll(&mut t, vec![site("1000005")]);
+    let (title, rows, _, buttons) = shown(&t);
+    assert_eq!((title.as_str(), rows[0].as_str()), ("위하고 업체 연결 확인", "위하고: 가상상사 · 업체코드 1000005"));
+    assert_eq!(buttons, ["취소", "연결하고 받기"]);
+    let choices = t.ask.as_ref().unwrap().choices.clone();
+    let choice = |text: &str, free: bool| (text.to_string(), free);
+    assert_eq!(
+        choices,
+        [
+            choice("코드 001 · 가상상사 · 다른 위하고 업체(1000001)와 연결됨", false),
+            choice("코드 002 · 가상상사 · 2023년, 2024년", true),
+            choice("코드 003 · 가상상사 · 2024년", true),
+            choice("새 장부 만들기", true),
+        ]
+    );
+    egui::__run_test_ui(|ui| t.ui(ui));
+    t.answer(ask::Answer::Go);
+    assert!(t.book.is_none() && t.fetch.target.is_none() && !t.error.is_empty(), "고르지 않으면 받지 않는다");
+    assert_eq!(t.db.as_ref().unwrap().linked().unwrap().len(), 1);
+
+    let receive = |t: &mut PayrollTab, code: &str| {
+        t.book = None;
+        t.fetch = Fetch { wait: Some(Wait::page()), kinds: vec!["daily"], ..Default::default() };
+        poll(t, vec![site(code)]);
+    };
+    receive(&mut t, "1000005");
+    t.ask.as_mut().unwrap().picked = Some(1);
+    t.error.clear();
+    let (link, _sent) = Link::connected();
+    t.wehago = Some(Wehago { link: Arc::new(link), extension: Ok(PathBuf::new()), register_error: None });
+    t.answer(ask::Answer::Go);
+    assert!(t.ask.is_none() && t.fetch.target.is_some(), "연결하고 바로 받는다: {}", t.error);
+    assert_eq!(t.selected().unwrap().office().code, "002");
+
+    // 그 뒤에는 묻지 않고 업체코드로 찾는다. 새 장부를 고르면 이름이 같아도 따로 만든다.
+    receive(&mut t, "1000005");
+    assert_eq!(shown(&t).0, "[002] 가상상사 · 2024년 전체");
+    receive(&mut t, "1000006");
+    t.ask.as_mut().unwrap().picked = Some(3);
+    t.answer(ask::Answer::Go);
+    assert_eq!(shown(&t).0, "가상상사 · 2024년 새 장부");
+    assert_eq!(t.db.as_ref().unwrap().offices().unwrap().len(), 3, "묻기만 하고 만들지 않는다");
+    ANSWER.with(|a| a.set(true));
+    say(&mut t);
+    assert_eq!(t.selected().unwrap().office().code, "4");
+    assert_eq!(t.db.as_ref().unwrap().linked().unwrap()["4"], "1000006");
+}
+#[test]
+fn an_unlinked_book_is_asked_about_once_and_never_joined_by_its_name_alone() {
+    ANSWER.with(|a| a.set(false));
+    let unlinked = || {
+        let mut t = tab();
+        t.db = Some(Store::open(Path::new(":memory:")).unwrap());
+        t.open_book(employee("001"), 2024).unwrap();
+        t
+    };
+    let mut t = unlinked();
+    ask_site(&mut t, [true; 6]);
+    let (title, rows, _, buttons) = shown(&t);
+    assert_eq!(title, "위하고 업체 연결 확인");
+    assert_eq!(rows, ["위하고: 가상상사 · 업체코드 1000001", "저장된 장부: 코드 001 · 가상상사 · 2024년"]);
+    assert_eq!(buttons, ["취소", "다른 업체입니다 · 새 장부", "연결하고 받기"]);
+    t.answer(ask::Answer::Cancel);
+    assert!(t.db.as_ref().unwrap().linked().unwrap().is_empty() && t.fetch.target.is_none());
+
+    ask_site(&mut t, [true; 6]);
+    t.answer(ask::Answer::Separate);
+    assert_eq!(shown(&t).0, "가상상사 · 2024년 새 장부");
+    t.answer(ask::Answer::Go);
+    assert_eq!(t.selected().unwrap().office().code, "2");
+    let links = t.db.as_ref().unwrap().linked().unwrap();
+    assert!(links.len() == 1 && links["2"] == "1000001");
+
+    let mut t = unlinked();
+    ask_site(&mut t, [true; 6]);
+    t.answer(ask::Answer::Go);
+    assert!(t.ask.is_none() && t.fetch.target.is_some());
+    t.stop_fetch();
+    let event =
+        |code: &str, name: &str| Event::Site { company: name.into(), company_code: code.into(), year: 2024, tab_id: 7 };
+    // 연결한 뒤 상호가 바뀌어도 같은 장부이고, 업체코드가 없거나 다르면 이름이 같아도 그 장부에 받지 않는다.
+    for (code, name, title) in [
+        ("1000001", "가상상사 개명", Some("[001] 가상상사 · 2024년 전체")),
+        ("1000009", "가상상사", Some("가상상사 · 2024년 새 장부")),
+        ("", "가상상사", None),
+    ] {
+        ask_site(&mut t, [true; 6]);
+        t.ask = None;
+        t.fetch.wait = Some(Wait::page());
+        t.wehago().link.push_for_test(event(code, name));
+        t.poll_fetch();
+        assert_eq!(t.ask.as_ref().map(|a| a.title.as_str()), title, "{}", t.error);
+    }
+    assert!(t.error.contains("업체코드를 읽지 못했습니다"));
+}
+#[test]
+fn files_of_a_renamed_company_go_into_its_linked_book() {
+    let mut t = tab();
+    let dir = std::env::temp_dir().join(format!("taxass-renamed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("가상_개명-일용직-2024.xlsx");
+    std::fs::copy(fixture("일용직급여.xlsx"), &path).unwrap();
+    for (company, taken) in [("다른 상호", false), ("가상/개명", true)] {
+        let b = t.selected().unwrap();
+        t.fetch = Fetch {
+            wait: Some(Wait::page()),
+            kinds: vec!["daily"],
+            target: Some((b.version(), t.period)),
+            company: company.into(),
+            ..Fetch::default()
+        };
+        t.error.clear();
+        poll(&mut t, vec![Event::Started, done(vec![path.clone()], &[], &[("daily", "got")])]);
+        assert_eq!(t.selected().unwrap().ledger().has_daily, taken, "{}", t.error);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn checks_against_wehago_ask_before_using_an_unlinked_book() {
+    ANSWER.with(|a| a.set(false));
+    let mut t = tab();
+    t.db = Some(Store::open(Path::new(":memory:")).unwrap());
+    t.open_book(employee("001"), 2024).unwrap();
+    let (link, mut sent) = Link::connected();
+    let link = Arc::new(link);
+    t.wehago = Some(Wehago { link: link.clone(), extension: Ok(PathBuf::new()), register_error: None });
+    let site =
+        |code: &str| Event::Site { company: "가상상사".into(), company_code: code.into(), year: 2024, tab_id: 7 };
+    let mut sent = move || std::iter::from_fn(|| sent.try_recv().ok()).collect::<String>();
+
+    t.return_check.start();
+    texts(&mut t);
+    link.push_for_test(site("1000001"));
+    texts(&mut t);
+    assert_eq!(shown(&t).3, ["취소", "연결하고 가져오기"]);
+    assert!(!sent().contains("runPayReturns"));
+    t.answer(ask::Answer::Cancel);
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s.contains("연결하지 않아 신고서를 가져오지 않았습니다")), "{seen:?}");
+
+    t.chosen = [false; 6];
+    t.return_check.close(&link);
+    t.start_fetch();
+    link.push_for_test(site("1000001"));
+    t.poll_fetch();
+    t.answer(ask::Answer::Cancel);
+    assert!(t.error.contains("연결하지 않았습니다") && !sent().contains("runTax"), "{}", t.error);
+    t.start_fetch();
+    link.push_for_test(site("1000001"));
+    t.poll_fetch();
+    t.answer(ask::Answer::Go);
+    link.push_for_test(site("1000001"));
+    t.poll_fetch();
+    assert!(sent().contains("runTax") && t.error.is_empty(), "{}", t.error);
+    t.stop_fetch();
+
+    for (code, runs) in [("1000009", false), ("1000001", true)] {
+        t.return_check.start();
+        texts(&mut t);
+        link.push_for_test(site(code));
+        texts(&mut t);
+        let seen = texts(&mut t);
+        assert!(t.ask.is_none());
+        assert_eq!(sent().contains("runPayReturns"), runs, "{seen:?}");
+        assert_eq!(seen.iter().any(|s| s.contains("이름은 같지만 위하고 업체코드가 다릅니다")), !runs, "{seen:?}");
+    }
 }
 #[test]
 fn unknown_wehago_company_gets_the_next_code_and_the_chosen_cycle() {
@@ -300,20 +469,44 @@ fn unknown_wehago_company_gets_the_next_code_and_the_chosen_cycle() {
     t.semiannual = false;
     t.fetch = Fetch { wait: Some(Wait::page()), kinds: vec!["daily"], ..Default::default() };
     ANSWER.with(|a| a.set(false));
-    poll(&mut t, vec![Event::Site { company: "주식회사 가상업체을".into(), year: 2024, tab_id: 7 }]);
+    poll(
+        &mut t,
+        vec![Event::Site {
+            company: "주식회사 가상업체을".into(),
+            company_code: "1000002".into(),
+            year: 2024,
+            tab_id: 7,
+        }],
+    );
     ANSWER.with(|a| a.set(true));
     assert!(t.book.is_none());
     assert_eq!(t.db.as_ref().unwrap().offices().unwrap().len(), 1);
 
     t.fetch = Fetch { wait: Some(Wait::page()), kinds: vec!["daily"], ..Default::default() };
-    poll(&mut t, vec![Event::Site { company: "주식회사 가상업체을".into(), year: 2024, tab_id: 7 }]);
+    poll(
+        &mut t,
+        vec![Event::Site {
+            company: "주식회사 가상업체을".into(),
+            company_code: "1000002".into(),
+            year: 2024,
+            tab_id: 7,
+        }],
+    );
     let b = t.selected().unwrap();
     assert_eq!(b.office(), &Office { code: "2".into(), name: "주식회사 가상업체을".into() });
     assert!(!b.ledger().semiannual);
 
     t.book = None;
     t.fetch = Fetch { wait: Some(Wait::page()), kinds: vec!["daily"], ..Default::default() };
-    poll(&mut t, vec![Event::Site { company: "주식회사 가상업체을".into(), year: 2025, tab_id: 7 }]);
+    poll(
+        &mut t,
+        vec![Event::Site {
+            company: "주식회사 가상업체을".into(),
+            company_code: "1000002".into(),
+            year: 2025,
+            tab_id: 7,
+        }],
+    );
     assert_eq!(t.selected().unwrap().office().code, "2");
     assert_eq!(t.selected().unwrap().ledger().year, 2025);
     assert_eq!(t.db.as_ref().unwrap().offices().unwrap().len(), 2);
@@ -349,7 +542,7 @@ fn new_site_does_not_inherit_last_company_state() {
     t.open_book(office.clone(), 2024).unwrap();
     t.open_book(employee("001"), 2024).unwrap();
     t.fetch = Fetch { wait: Some(Wait::page()), kinds: vec!["daily"], ..Default::default() };
-    assert_eq!(t.prepare_site("두번째".into(), 2024).unwrap(), (office.clone(), false));
+    assert_eq!(t.prepare_site(office.clone(), 2024).unwrap(), (office.clone(), false));
     assert_eq!(t.selected().unwrap().office(), &office);
     assert!(t.fetch.target.is_none());
 }
@@ -569,7 +762,12 @@ fn stopping_a_fetch_cancels_it_and_ignores_files_that_arrive_late() {
     t.chosen = [true, false, false, false, false, false];
     t.start_fetch();
     let link = t.wehago.as_ref().unwrap().link.clone();
-    link.push_for_test(Event::Site { company: "가상상사".into(), year: 2024, tab_id: 7 });
+    link.push_for_test(Event::Site {
+        company: "가상상사".into(),
+        company_code: "1000001".into(),
+        year: 2024,
+        tab_id: 7,
+    });
     t.poll_fetch();
     say(&mut t);
     let msgs = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>| -> Vec<serde_json::Value> {
@@ -760,7 +958,12 @@ fn the_chosen_year_is_received_whatever_year_wehago_shows() {
     let run = |t: &mut PayrollTab, shown: i32| {
         t.start_fetch();
         assert!(t.fetch.wait.is_some(), "{}", t.error);
-        t.wehago().link.push_for_test(Event::Site { company: "가상새로".into(), year: shown, tab_id: 7 });
+        t.wehago().link.push_for_test(Event::Site {
+            company: "가상새로".into(),
+            company_code: "1000003".into(),
+            year: shown,
+            tab_id: 7,
+        });
         t.poll_fetch();
         shown_ask(t)
     };
@@ -1071,7 +1274,8 @@ fn saved_returns_come_from_wehago_and_the_latest_is_shown_first() {
         t.return_check.start();
         texts(t);
         assert!(t.is_busy());
-        link.push_for_test(Event::Site { company: company.into(), year: 2025, tab_id: 7 });
+        let company_code = if company == "가상상사" { "1000001" } else { "1000009" }.into();
+        link.push_for_test(Event::Site { company: company.into(), company_code, year: 2025, tab_id: 7 });
         texts(t);
         if t.is_busy() {
             link.push_for_test(Event::Returns(Returns::Pay(list)));
@@ -1165,7 +1369,12 @@ fn the_ledger_follows_the_payroll_receive_and_never_touches_the_book() {
     t.chosen = [false; 6];
     t.start_fetch();
     assert!(sent.try_recv().unwrap().contains("probeTax"));
-    link.push_for_test(Event::Site { company: "가상상사".into(), year: 2024, tab_id: 7 });
+    link.push_for_test(Event::Site {
+        company: "가상상사".into(),
+        company_code: "1000001".into(),
+        year: 2024,
+        tab_id: 7,
+    });
     t.poll_fetch();
     assert_eq!(t.error, "");
 
@@ -1232,7 +1441,10 @@ fn a_ledger_that_fails_or_belongs_to_another_company_keeps_payroll_and_the_old_l
     let (mut t, lines) = daily_book();
     for (events, why) in [
         (vec![Event::Refused("회계 메인화면을 열어 주세요.".into())], "회계 메인화면"),
-        (vec![Event::Site { company: "가상다른".into(), year: 2024, tab_id: 7 }], "가상다른"),
+        (
+            vec![Event::Site { company: "가상다른".into(), company_code: "1000009".into(), year: 2024, tab_id: 7 }],
+            "가상다른",
+        ),
         (vec![tax_book(lines), Event::Failed("끊김".into())], "끊김"),
         (vec![done(vec![], &[], &[])], "오지 않았습니다"),
     ] {
@@ -1334,7 +1546,12 @@ fn ask_for(t: &mut PayrollTab, kinds: Vec<&'static str>, only: Option<Vec<u32>>)
     t.wehago = Some(Wehago { link: Arc::new(link), extension: Ok(PathBuf::new()), register_error: None });
     t.fetch = Fetch { wait: Some(Wait::page()), kinds, only, ..Default::default() };
     t.error.clear();
-    t.wehago().link.push_for_test(Event::Site { company: "가상상사".into(), year: 2024, tab_id: 7 });
+    t.wehago().link.push_for_test(Event::Site {
+        company: "가상상사".into(),
+        company_code: "1000001".into(),
+        year: 2024,
+        tab_id: 7,
+    });
     t.poll_fetch();
 }
 /// 1월 급여가 든 익월지급 장부를 닫고 당월지급을 고른 화면
@@ -1344,6 +1561,7 @@ fn deferred_book_with_same_month_chosen() -> PayrollTab {
     t.db = Some(Store::open(Path::new(":memory:")).unwrap());
     t.deferred = true;
     t.open_book(employee("001"), 2024).unwrap();
+    t.link(&employee("001"), "1000001").unwrap();
     let s = Sheet::read(&sal(1)).unwrap();
     t.change(Change::Import(Period::All, Batch { files: &[s], ..Default::default() })).unwrap();
     t.book = None;

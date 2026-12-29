@@ -165,6 +165,13 @@ function stillSite(site, tabId, title) {
   return !!now && now.tabId === site.tabId && now.company === site.company && (site.vat || now.year === site.year);
 }
 
+// 이름이 같은 다른 업체로 바뀐 것은 제목으로 알 수 없어 주소의 업체코드로 가린다. 메뉴 화면의 주소에는 cno로 적힌다.
+function otherCompany(site, url) {
+  const hash = new URLSearchParams((url || "").split("#")[1]?.split("?")[1] || "");
+  const code = hash.get("cNum") || hash.get("cno");
+  return !!site.companyCode && !!code && code !== site.companyCode;
+}
+
 function validScope({ kinds, months, prior }) {
   return Array.isArray(kinds) && kinds.every((k) => KINDS.includes(k)) && new Set(kinds).size === kinds.length &&
     Array.isArray(months) && months.every((m) => Number.isInteger(m) && m >= (prior ? 0 : 1) && m <= 12) &&
@@ -294,9 +301,9 @@ async function prepare(msg, previous) {
         !Number.isInteger(answer.year)) {
       throw Error(SITE_CHANGED);
     }
-    const found = { ...site, year: answer.year };
+    const found = { ...site, year: answer.year, companyCode: answer.companyCode || "" };
     prepared = { ...found, nonce: answer.nonce, id: msg.id, vat, ledger, tax };
-    if (ledger) return { type: "ledgerAccounts", ...found, companyCode: answer.companyCode, gisu: answer.gisu, from: answer.from, to: answer.to, accounts: answer.accounts };
+    if (ledger) return { type: "ledgerAccounts", ...found, gisu: answer.gisu, from: answer.from, to: answer.to, accounts: answer.accounts };
     return { type: "site", ...found };
   }
 
@@ -333,11 +340,11 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   const reload = change.status === "loading";
-  if (prepared?.tabId === tabId && (reload || (change.title && !stillSite(prepared, tabId, change.title)))) {
+  if (prepared?.tabId === tabId && (reload || (change.title && !stillSite(prepared, tabId, change.title)) || otherCompany(prepared, change.url))) {
     prepared = null;
   }
   if (job?.tabId !== tabId) return;
-  if (change.title?.startsWith("메인화면") && !stillSite(job, tabId, change.title)) {
+  if ((change.title?.startsWith("메인화면") && !stillSite(job, tabId, change.title)) || otherCompany(job, change.url)) {
     failJob(SITE_CHANGED);
   } else if (change.status === "complete") {
     // 같은 문서 안에서 메뉴를 바꿔도 탭 상태가 바뀔 수 있다. 실제 문서가 바뀌었는지 확인한다.

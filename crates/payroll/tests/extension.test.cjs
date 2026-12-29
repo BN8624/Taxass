@@ -233,6 +233,7 @@ async function browser(manual = false, start = scoped) {
       chrome.tabs.onUpdated.emit(tab.id, { status: "complete" });
       await new Promise(setImmediate);
     },
+    move: (url) => chrome.tabs.onUpdated.emit(tab.id, { url }),
     disconnect: () => port.onDisconnect.emit(),
     get: (name, trigger, suffix) => env.window.download(name, trigger, false, 80, suffix),
     month: env.window.month,
@@ -549,12 +550,30 @@ test("확인만으로는 창 이동이나 다운로드가 없고, 업체·기수
   ]) {
     const b = await browser(true);
     const site = await b.send({ type: "probe", id: 1 });
-    assert.deepEqual({ ...site }, { id: 1, type: "site", company: "가상상사", year: 2026, tabId: 7 });
+    assert.deepEqual({ ...site }, { id: 1, type: "site", company: "가상상사", companyCode: "", year: 2026, tabId: 7 });
     assert.equal(b.activated.length, 0);
     assert.equal(b.offer("a.xlsx").filename, undefined);
     await change(b);
     assert.equal((await b.send(scoped)).type, "refused");
     assert.deepEqual(b.runs, []);
+  }
+});
+
+test("이름이 같은 다른 업체로 바뀌면 업체코드로 알아채고 멈춘다", async () => {
+  const at = (query) => "https://smarta.wehagot.com/#/smarta/humanresource" + query;
+  for (const [query, stops] of [["?cNum=7000002", true], ["/SWTA0101?sao&cno=7000002", true], ["/SWTA0101?sao&cno=7000001", false], ["", false]]) {
+    for (const running of [false, true]) {
+      const b = await browser(true);
+      b.env.location = new URL(at("?wehagoT&cNum=7000001"));
+      b.env.window.answers({ exits: () => new Promise(() => {}) });
+      const site = await b.send({ type: "probe", id: 1 });
+      assert.equal(site.companyCode, "7000001");
+      if (running) assert.equal((await b.send({ ...scoped, kinds: ["exits"], months: [] })).type, "started");
+      b.move(at(query));
+      if (running) assert.equal(b.sent.some((m) => m.type === "failed"), stops, query);
+      else assert.equal((await b.send(scoped)).type === "refused", stops, query);
+      b.disconnect();
+    }
   }
 });
 
@@ -1369,7 +1388,7 @@ test("부가세: 회계 메인화면에서 기수 전체 매입매출장을 서�
   b.tabs.unshift({ id: 9, title: "메인화면(2026) - 가상인사" });
   const s = vatServer(b);
   const site = await b.send({ type: "probeVat", id: 1 });
-  assert.deepEqual({ ...site }, { id: 1, type: "site", company: "가상상사", year: 2026, tabId: 7 }, "연도는 제목의 기수가 아니라 주소의 기수 기간에서 읽는다");
+  assert.deepEqual({ ...site }, { id: 1, type: "site", company: "가상상사", companyCode: "7000001", year: 2026, tabId: 7 }, "연도는 제목의 기수가 아니라 주소의 기수 기간에서 읽는다");
   assert.equal(b.activated.length, 0);
   assert.equal((await b.send(VAT_RUN)).type, "started");
   const done = await settled(b);

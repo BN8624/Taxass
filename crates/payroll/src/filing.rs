@@ -1200,6 +1200,8 @@ impl Store {
               filed_version INTEGER,snapshot TEXT,created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
               PRIMARY KEY(code,year,version),FOREIGN KEY(code,year) REFERENCES book(code,year));
             CREATE TABLE IF NOT EXISTS tax_books(code TEXT,year INTEGER,state TEXT NOT NULL,PRIMARY KEY(code,year));
+            CREATE TABLE IF NOT EXISTS wehago(code TEXT PRIMARY KEY,company TEXT NOT NULL UNIQUE);
+            DELETE FROM wehago WHERE code NOT IN (SELECT code FROM office);
             CREATE TRIGGER IF NOT EXISTS history_no_edit BEFORE UPDATE ON history
               BEGIN SELECT RAISE(ABORT,'immutable'); END;
             DROP TRIGGER IF EXISTS history_no_delete;
@@ -1289,6 +1291,39 @@ impl Store {
         tx.execute("DELETE FROM tax_books WHERE code=?1 AND year=?2", params![code, year]).map_err(db_error)?;
         tx.execute("DELETE FROM office WHERE code=?1 AND NOT EXISTS(SELECT 1 FROM book WHERE code=?1)", params![code])
             .map_err(db_error)?;
+        tx.execute("DELETE FROM wehago WHERE code NOT IN (SELECT code FROM office)", []).map_err(db_error)?;
+        tx.commit().map_err(db_error)
+    }
+
+    /// 장부의 업체 코드 → 위하고 업체코드. 이름이 같은 업체를 가린다. [PAY-D33]
+    pub fn linked(&self) -> Result<BTreeMap<String, String>> {
+        self.0
+            .prepare("SELECT code,company FROM wehago")
+            .map_err(db_error)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(db_error)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db_error)
+    }
+
+    /// 이미 다른 상대와 연결된 장부나 위하고 업체는 바꾸지 않는다.
+    pub fn link(&mut self, code: &str, company: &str) -> Result<()> {
+        if company.is_empty() || !company.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("위하고 업체코드를 확인하지 못했습니다.".into());
+        }
+        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        tx.execute("INSERT OR IGNORE INTO wehago SELECT code,?2 FROM office WHERE code=?1", params![code, company])
+            .map_err(db_error)?;
+        let same: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM wehago WHERE code=?1 AND company=?2)",
+                params![code, company],
+                |r| r.get(0),
+            )
+            .map_err(db_error)?;
+        if !same {
+            return Err("장부나 위하고 업체가 이미 다른 업체와 연결돼 있습니다.".into());
+        }
         tx.commit().map_err(db_error)
     }
 

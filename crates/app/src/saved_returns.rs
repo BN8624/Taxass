@@ -29,15 +29,16 @@ impl Lookup {
         }
     }
 
-    /// run은 확인한 위하고 업체(상호, 연도, 탭)가 맞는지 보고 조회를 시킨다. 끝났을 때만 Some이다.
+    /// run은 확인한 위하고 업체(상호, 업체코드, 연도, 탭)가 맞는지 보고 조회를 시킨다. 끝났을 때만 Some이다.
     pub fn poll(
         &mut self,
         link: &Link,
-        mut run: impl FnMut(&str, i32, i64) -> Result<(), String>,
+        mut run: impl FnMut(&str, &str, i32, i64) -> Result<(), String>,
     ) -> Option<Result<Returns, String>> {
         for event in self.wait.as_mut()?.poll(link, &mut self.status, &mut self.log) {
             let end = match event {
-                Event::Site { company, year, tab_id } => match run(&company, year, tab_id) {
+                Event::Site { company, company_code, year, tab_id } => match run(&company, &company_code, year, tab_id)
+                {
                     Ok(()) => {
                         self.wait = Some(Wait::page());
                         self.status = "신고서 조회 중".into();

@@ -277,11 +277,26 @@ impl PayrollTab {
 
     pub(super) fn tax_event(&mut self, e: Event) -> Result<(), String> {
         match e {
-            Event::Site { company, year, tab_id } => {
+            Event::Site { company, company_code, year, tab_id } => {
                 let b = self.selected()?;
-                let (name, calendar) = (b.office().name.clone(), b.ledger().year);
-                if !receive::same_name(&name, &company) {
-                    return Err(format!("위하고 회계 화면의 업체는 ‘{company}’, 장부는 ‘{name}’입니다."));
+                let (office, calendar) = (b.office().clone(), b.ledger().year);
+                let named = receive::same_name(&office.name, &company);
+                let links = self.db.as_ref().ok_or("장부를 여세요.")?.linked()?;
+                match receive::tie(&links, &office.code, &company_code, named) {
+                    receive::Tie::Same => {}
+                    receive::Tie::Unasked => {
+                        self.fetch.wait = None;
+                        self.fetch.tax.running = false;
+                        self.ask_tie(office, company, company_code, ask::After::Ledger);
+                        return Ok(());
+                    }
+                    receive::Tie::Different => {
+                        return Err(format!(
+                            "위하고 회계 화면의 업체는 ‘{company}’, 장부는 ‘{}’입니다.{}",
+                            office.name,
+                            receive::other_code(named)
+                        ));
+                    }
                 }
                 self.wehago().link.run_tax(&company, year, tab_id, calendar)?;
                 self.fetch.wait = Some(Wait::ledger());

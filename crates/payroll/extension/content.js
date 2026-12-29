@@ -610,6 +610,7 @@
   const STALE_PERIOD = "회계 탭을 연 뒤에 기수를 바꾸신 것 같습니다. 회계 메인화면 탭을 닫고 새로 연 다음, 다시 받아 주세요.";
   // 선택 업체 쿠키는 다른 탭의 업체로 바뀔 수 있다.
   // 회계 화면 ym_insa는 인사 쪽 마지막 연도라 기수와 다를 수 있다.
+  const shownCode = () => new URLSearchParams(location.hash.split("?")[1] || "").get("cNum") || "";
   function companyKeys(year) {
     const hash = new URLSearchParams(location.hash.split("?")[1] || "");
     const [cno, tax, opened] = ["cNum", "taxNum", "taxAccounts"].map((k) => hash.get(k) || "");
@@ -2403,7 +2404,7 @@
       }
       const nonce = crypto.randomUUID();
       confirmed = { nonce, href: location.href, title: document.title };
-      reply({ nonce, year: Number(m[1]), company: m[2].trim() });
+      reply({ nonce, year: Number(m[1]), company: m[2].trim(), companyCode: shownCode() });
     } else if (msg.type === "probeLedger") {
       probeLedger(msg).then(reply, (e) => reply({ error: e.message }));
       return true;
@@ -2431,7 +2432,7 @@
       } catch (e) {
         return reply({ error: e.message });
       }
-      reply({ nonce: confirmed.nonce, year: Number(range.year), company: m[2].trim() });
+      reply({ nonce: confirmed.nonce, year: Number(range.year), company: m[2].trim(), companyCode: shownCode() });
     } else if (msg.type === "runTax") {
       const token = confirmed;
       confirmed = null;
@@ -2461,7 +2462,7 @@
       }
       const nonce = crypto.randomUUID();
       confirmed = { nonce, href: location.href, title: document.title };
-      reply({ nonce, year: Number(range.year), company: m[2].trim() });
+      reply({ nonce, year: Number(range.year), company: m[2].trim(), companyCode: shownCode() });
     } else if (msg.type === "runVat" || msg.type === "runVatReturns") {
       const token = confirmed;
       confirmed = null;

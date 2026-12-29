@@ -52,7 +52,9 @@
 |---|---|---|---|---|---|
 | 급여-C1-01 | 결과가 오기 전 장부·업체 변경 | 늦은 결과 버림 | 같음 | 로그 | `late_result_is_ignored_after_book_change`, `new_site_does_not_inherit_last_company_state` |
 | 급여-C1-02 | 다른 업체·연도·종류의 원천 | 막힘, 장부 유지 | 같음 | 창 | `download_checks_annual_type_employer_and_year_before_replacing` |
-| 급여-C1-03 | 같은 상호 두 업체 | 사용자 확인(업체코드 선택) | 같음 | 창 | `duplicate_company_name_requires_choosing_the_code` |
+| 급여-C1-03 | 같은 상호 두 업체 | 위하고 업체코드로 가림. 처음 한 번 장부를 고르게 하고, 다른 위하고 업체와 연결된 장부는 고를 수 없음 | 같음 | 창 | `duplicate_company_name_requires_choosing_the_code`, `a_book_and_a_wehago_company_are_linked_one_to_one_until_the_book_is_gone` |
+| 급여-C1-08 | 위하고 업체와 연결한 적 없는 기존 장부로 받기·신고서 대조·원장 받기 | 이름이 같으면 한 번 묻고, 취소하면 받지 않음. 이름만 보고 잇지 않음 | 같음 | 창 | `an_unlinked_book_is_asked_about_once_and_never_joined_by_its_name_alone`, `checks_against_wehago_ask_before_using_an_unlinked_book` |
+| 급여-C1-09 | 연결한 뒤 위하고에서 상호가 바뀜 / 받는 중 이름이 같은 다른 업체로 바뀜 | 같은 장부에 받음 / 멈춤 | 같음 | 창·로그 | `files_of_a_renamed_company_go_into_its_linked_book`, ext `이름이 같은 다른 업체로 바뀌면` |
 | 급여-C1-04 | 확장 확인 뒤 탭·업체·기수 변경 | 막힘 | 같음 | 로그 | ext `확인만으로는 창 이동이나 다운로드가 없고` |
 | 급여-C1-05 | 이름에 업체가 없는 일용직·사업·기타 파일을 손으로 넣음 | 사용자 확인(원천 연결 확인 창 경고) | 같음 | 창 | 시험 없음 |
 | 급여-C1-06 | 위하고에 열린 연도와 받을 연도가 다름 | 고른 연도(장부가 열려 있으면 그 연도)로 받음. 서버가 막히면 화면을 움직이지 않고 연도를 바꿔 달라고 알림 | 같음 | 창·로그 | `the_chosen_year_is_received_whatever_year_wehago_shows`, ext `위하고 화면이 2026년이어도`, ext `받을 연도를 따로 정하면` |

@@ -9,6 +9,35 @@ pub(super) fn same_name(saved: &str, seen: &str) -> bool {
     saved == seen || saved.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_") == seen
 }
 
+/// 장부와 위하고에 열린 업체의 관계 [PAY-D33]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Tie {
+    Same,
+    /// 이름은 같지만 아직 연결하지 않아 사용자에게 물어야 함
+    Unasked,
+    Different,
+}
+
+pub(super) fn tie(links: &BTreeMap<String, String>, office: &str, company_code: &str, named: bool) -> Tie {
+    match links.get(office) {
+        Some(c) if c == company_code => Tie::Same,
+        None if named && !company_code.is_empty() && !links.values().any(|c| c == company_code) => Tie::Unasked,
+        _ => Tie::Different,
+    }
+}
+
+/// 업체가 다르다는 안내 뒤에 붙인다. 이름이 같으면 왜 다른지 알 수 없기 때문이다.
+pub(super) fn other_code(named: bool) -> &'static str {
+    if named { " 이름은 같지만 위하고 업체코드가 다릅니다." } else { "" }
+}
+
+enum Match {
+    Known(Office),
+    /// 새 장부. true면 이름이 같은 장부가 모두 다른 위하고 업체의 것
+    New(Office, bool),
+    Choose(Vec<(Office, Option<String>)>),
+}
+
 pub(super) fn kind_names(kinds: &[&str]) -> String {
     kinds.iter().filter_map(|key| KEYS.iter().position(|k| k == key).map(|i| TYPES[i])).collect::<Vec<_>>().join(" · ")
 }
@@ -400,26 +429,44 @@ impl PayrollTab {
         self.error = text;
     }
 
+    /// 위하고 업체코드로 장부를 찾는다. 연결하지 않은 장부는 이름이 같아도 저절로 잇지 않는다. [PAY-D33]
+    fn match_site(&self, site: &ask::Site) -> Result<Match, String> {
+        let links = self.db.as_ref().ok_or("장부를 여세요.")?.linked()?;
+        if let Some((code, _)) = links.iter().find(|(_, c)| **c == site.company_code) {
+            let office = self.offices.iter().find(|o| o.code == *code).cloned();
+            return office
+                .map(Match::Known)
+                .ok_or_else(|| "연결된 장부를 찾지 못했습니다. Taxass를 다시 켜세요.".into());
+        }
+        let fresh = Office { code: self.next_code(), name: site.company.clone() };
+        let same: Vec<_> = self
+            .offices
+            .iter()
+            .filter(|o| same_name(&o.name, &site.company))
+            .map(|o| (o.clone(), links.get(&o.code).cloned()))
+            .collect();
+        if site.separate || same.iter().all(|(_, linked)| linked.is_some()) {
+            return Ok(Match::New(fresh, !site.separate && !same.is_empty()));
+        }
+        Ok(Match::Choose(same))
+    }
+
     // fresh=true: 장부가 아직 없다. 만들지는 site()가 사용자 확인 후 정한다.
-    pub(super) fn prepare_site(&mut self, company: String, year: i32) -> Result<(Office, bool), String> {
+    pub(super) fn prepare_site(&mut self, office: Office, year: i32) -> Result<(Office, bool), String> {
         if self.fetch.target.is_some() {
             return Err("위하고 연결 확인이 중복되었습니다.".into());
         }
         let previous = self
             .book
             .as_ref()
-            .filter(|b| same_name(&b.office().name, &company) && b.ledger().year == year)
-            .map(|b| (b.office().clone(), b.version(), self.period));
-        let office = match &previous {
-            Some((o, _, _)) => o.clone(),
-            None => match self.find_office(&company, year)? {
-                (o, true) => return Ok((o, true)),
-                (o, false) => o,
-            },
-        };
+            .filter(|b| b.office().code == office.code && b.ledger().year == year)
+            .map(|b| (b.version(), self.period));
+        if previous.is_none() && !self.db.as_ref().ok_or("장부를 여세요.")?.registered(&office, year)? {
+            return Ok((office, true));
+        }
         let alias = self.employer.clone();
         self.open_book(office.clone(), year)?;
-        if let Some((_, v, p)) = previous {
+        if let Some((v, p)) = previous {
             if self.selected()?.version() != v {
                 return Err("다른 창에서 장부가 바뀌어 갱신했습니다. 범위를 확인한 뒤 다시 받으세요.".into());
             }
@@ -444,18 +491,41 @@ impl PayrollTab {
         Ok(saved.filter(|s| Basis::from(s) != self.basis()))
     }
 
-    fn site(&mut self, company: String, shown: i32, tab_id: i64) -> Result<(), String> {
-        let year = self.fetch.year.unwrap_or(shown);
-        if self.fetch.target.is_none() && self.book.is_none() {
-            let (office, _) = self.find_office(&company, year)?;
-            if let Some(saved) = self.other_basis(&office, year)? {
+    /// linked: 방금 `연결하고 받기`를 눌러 받을지 다시 묻지 않는다.
+    pub(super) fn site(&mut self, site: ask::Site, linked: bool) -> Result<(), String> {
+        if site.company_code.is_empty() || !site.company_code.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("위하고 업체코드를 읽지 못했습니다. 위하고에서 업체를 다시 연 뒤 받으세요.".into());
+        }
+        let office = match self.match_site(&site)? {
+            Match::Known(office) | Match::New(office, _) => office,
+            Match::Choose(same) => {
                 self.fetch.wait = None;
-                let site = ask::Site { company, year, shown, tab_id };
-                self.ask = Some(ask::Ask::differs(office, site, saved, self.basis()));
+                let db = self.db.as_ref().ok_or("장부를 여세요.")?;
+                let mut list = vec![];
+                for (office, other) in same {
+                    list.push((db.years(&office.code)?, office, other));
+                }
+                self.ask = Some(ask::Ask::link(list, site));
                 return Ok(());
             }
+        };
+        if self.fetch.target.is_none()
+            && let Some(saved) = self.other_basis(&office, site.year)?
+        {
+            self.fetch.wait = None;
+            self.ask = Some(ask::Ask::differs(office, site, saved, self.basis()));
+            return Ok(());
         }
-        self.site_opened(ask::Site { company, year, shown, tab_id }, false)
+        self.site_opened(site, linked)
+    }
+
+    pub(super) fn link_site(&mut self, office: &Office, site: ask::Site) -> Result<(), String> {
+        self.link(office, &site.company_code)?;
+        self.site(site, true)
+    }
+
+    pub(super) fn link(&mut self, office: &Office, company_code: &str) -> Result<(), String> {
+        self.db.as_mut().ok_or("장부를 여세요.")?.link(&office.code, company_code)
     }
 
     /// 저장된 장부는 다 받은 뒤 `finish`에서 바꾼다. 그 전에는 `book`에만 새 장부를 둔다.
@@ -482,11 +552,19 @@ impl PayrollTab {
     }
 
     pub(super) fn site_opened(&mut self, site: ask::Site, sure: bool) -> Result<(), String> {
-        let (company, year) = (site.company.clone(), site.year);
-        let (office, fresh) = self.prepare_site(company.clone(), year)?;
+        let (office, taken) = match self.match_site(&site)? {
+            Match::Known(office) => (office, false),
+            Match::New(office, taken) => (office, taken),
+            Match::Choose(_) => return Err("위하고 업체와 연결할 장부를 다시 고르세요.".into()),
+        };
+        let (office, fresh) = self.prepare_site(office, site.year)?;
         if fresh {
             self.fetch.wait = None;
-            self.ask = Some(ask::Ask::create(office, site, self.basis(), &self.fetch.kinds));
+            let mut ask = ask::Ask::create(office, site, self.basis(), &self.fetch.kinds);
+            if taken {
+                ask.lead = "이름이 같은 저장된 장부는 다른 위하고 업체와 연결돼 있습니다.".into();
+            }
+            self.ask = Some(ask);
             return Ok(());
         }
         let plan = self.plan(site)?;
@@ -499,7 +577,8 @@ impl PayrollTab {
     }
 
     pub(super) fn site_new(&mut self, office: Office, site: ask::Site) -> Result<(), String> {
-        self.open_book(office, site.year)?;
+        self.open_book(office.clone(), site.year)?;
+        self.link(&office, &site.company_code)?;
         self.show_setup = false;
         let plan = self.plan(site)?;
         self.run_plan(plan)
@@ -537,6 +616,7 @@ impl PayrollTab {
 
     pub(super) fn run_plan(&mut self, plan: ask::Plan) -> Result<(), String> {
         let ask::Plan { site, version, kinds, months, prior } = plan;
+        self.fetch.company = site.company.clone();
         self.fetch.kinds = kinds.clone();
         self.fetch.months = months.clone();
         self.fetch.prior_daily = prior.daily;
@@ -562,6 +642,10 @@ impl PayrollTab {
         let requested = self.fetch.kinds.clone();
         let want = self.fetch.months.clone();
         let mut list = read(paths, None)?.sheets;
+        // 업체코드로 확인하고 받았으므로 위하고에서 상호가 바뀌었어도 장부의 이름으로 넣는다. [PAY-D33]
+        for s in list.iter_mut().filter(|s| !s.employer.is_empty() && same_name(&self.fetch.company, &s.employer)) {
+            s.employer = b.office().name.clone();
+        }
         // 전년도 12월 일용직은 올해 일용직과 따로 판단한다. 한쪽을 못 받아도 다른 쪽은 반영한다. [PAY-D19]
         let want_daily = self.fetch.prior_daily;
         let mut prior_daily: Vec<Sheet> = list
@@ -758,7 +842,10 @@ impl PayrollTab {
                 continue;
             }
             let r = match e {
-                Event::Site { company, year, tab_id } => self.site(company, year, tab_id),
+                Event::Site { company, company_code, year: shown, tab_id } => {
+                    let year = self.fetch.year.unwrap_or(shown);
+                    self.site(ask::Site { company, company_code, year, shown, tab_id, separate: false }, false)
+                }
                 Event::Failed(e) => Err(e),
                 Event::Progress { kind, month, state } => {
                     self.fetch.mark(&kind, month, &state);

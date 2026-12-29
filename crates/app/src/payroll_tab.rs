@@ -59,6 +59,8 @@ struct Fetch {
     log: Vec<(String, bool)>,
     kinds: Vec<&'static str>,
     target: Option<(Version, Period)>,
+    /// 받기를 시킨 위하고 화면의 상호. 장부의 이름과 다를 수 있다. [PAY-D33]
+    company: String,
     months: Vec<u32>,
     only: Option<Vec<u32>>,
     /// 누른 단추에 적힌 받을 연도. 없으면 확인한 위하고 화면의 연도 [PAY-D31]
@@ -629,6 +631,12 @@ impl PayrollTab {
             self.return_check.show(ui.ctx(), b, &self.employer, self.period, &drop, &wehago);
         } else {
             self.return_check.close(&wehago.link);
+        }
+        if let Some((company, company_code)) = self.return_check.take_unlinked()
+            && let Some(b) = &self.book
+        {
+            let office = b.office().clone();
+            self.ask_tie(office, company, company_code, ask::After::Returns);
         }
         if let Some(periods) = self.return_check.take_asked()
             && confirm(
