@@ -405,6 +405,13 @@ enum View {
     Result,
 }
 
+/// 위하고에서 받은 파일과 그때의 업체. 내용이 받은 그대로일 때만 받은 원장으로 다시 처리한다. [VAT-D07]
+struct DirectSource {
+    file: PathBuf,
+    company: String,
+    digest: Option<[u8; 32]>,
+}
+
 pub struct VatTab {
     view: View,
     store: SettingsStore,
@@ -412,7 +419,9 @@ pub struct VatTab {
     companies: BTreeMap<String, CompanySettings>,
     company: String,
     file: Option<PathBuf>,
-    direct_source: Option<(PathBuf, String)>,
+    direct_source: Option<DirectSource>,
+    /// 사용자가 고른 과세기간. 같은 파일을 다시 처리해도 지키고, 새 파일이면 비운다. [VAT-D07]
+    picked_period: Option<vat::Period>,
     /// 위하고 월계와 같다고 확인되지 않은 채 받은 파일. ‘처리 시작’으로 다시 처리해도 알린다.
     unmatched_file: Option<PathBuf>,
     processed: Option<Processed>,
@@ -435,6 +444,7 @@ impl Default for VatTab {
             company: String::new(),
             file: None,
             direct_source: None,
+            picked_period: None,
             unmatched_file: None,
             processed: None,
             status: "업체와 엑셀 파일을 선택하세요.".into(),
@@ -564,6 +574,7 @@ impl VatTab {
         }
         self.notice = None;
         self.processed = None;
+        self.picked_period = None;
         self.file = Some(path);
     }
 
@@ -577,11 +588,21 @@ impl VatTab {
             return;
         };
         let settings = self.settings_for_file(&file);
-        self.process_file(file, settings, InputKind::Manual);
+        let input_kind = self.input_kind(&file);
+        self.process_file(file, settings, input_kind);
+    }
+
+    fn input_kind(&self, file: &Path) -> InputKind {
+        let received = self.direct_source.as_ref().is_some_and(|d| {
+            (d.file == file || crate::paths::same_file(&d.file, file))
+                && d.digest.is_some()
+                && file_digest(file).ok() == d.digest
+        });
+        if received { InputKind::Direct } else { InputKind::Manual }
     }
 
     fn settings_for_file(&self, file: &Path) -> Result<CompanySettings, String> {
-        if let Some((source, company)) = &self.direct_source
+        if let Some(DirectSource { file: source, company, .. }) = &self.direct_source
             && company != &self.company
             && (file == source || crate::paths::same_file(file, source))
         {
@@ -595,8 +616,15 @@ impl VatTab {
     fn process_file(&mut self, file: PathBuf, settings: Result<CompanySettings, String>, input_kind: InputKind) {
         self.processed = None;
         self.notice = None;
+        let picked = self.picked_period;
         let loaded = settings.and_then(|s| {
             Processed::load(file.clone(), s, input_kind)
+                .and_then(|mut p| {
+                    if let Some(period) = picked.filter(|x| p.result.periods.contains(x)) {
+                        p.select_period(period)?;
+                    }
+                    Ok(p)
+                })
                 .map_err(|e| format!("{e}\n위하고에서 다시 받거나 다른 엑셀을 골라 주세요."))
         });
         match loaded {
@@ -625,6 +653,7 @@ impl VatTab {
         let Some(period) = p.result.periods.iter().find(|x| x.label() == label).copied() else { return };
         match p.select_period(period) {
             Ok(()) => {
+                self.picked_period = Some(period);
                 self.notice = None;
                 self.update_status();
                 self.warn_review();

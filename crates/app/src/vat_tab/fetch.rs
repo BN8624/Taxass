@@ -113,7 +113,12 @@ impl VatTab {
         };
         self.fetch.log.push((format!("받은 파일: {}", super::file_name(file)), false));
         self.file = Some(file.clone());
-        self.direct_source = Some((file.clone(), settings.name.clone()));
+        self.picked_period = None;
+        self.direct_source = Some(super::DirectSource {
+            file: file.clone(),
+            company: settings.name.clone(),
+            digest: super::file_digest(file).ok(),
+        });
         let matched = matches!(totals, Trial::Match(_));
         self.unmatched_file = (!matched).then(|| file.clone());
         self.process_file(file.clone(), Ok(settings), super::InputKind::Direct);
@@ -260,6 +265,7 @@ mod tests {
             company: settings.name.clone(),
             file: None,
             direct_source: None,
+            picked_period: None,
             unmatched_file: None,
             processed: None,
             status: String::new(),
@@ -300,6 +306,37 @@ mod tests {
         tab.company = "가상 B".into();
         assert!(tab.settings_for_file(tab.file.as_ref().unwrap()).is_err());
         assert_eq!(tab.settings_for_file(&dir.path().join("다른 수동 파일.xlsx")).unwrap().name, "가상 B");
+    }
+
+    /// [VAT-D07] 설정을 고쳐 다시 처리해도 고른 기간과 받은 원장이라는 사실을 지킨다.
+    #[test]
+    fn reprocessing_keeps_the_picked_period_and_the_received_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let source =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct/가상상사-매입매출장-2026.xlsx");
+        let input = dir.path().join("받은 원장.xlsx");
+        std::fs::copy(&source, &input).unwrap();
+        let mut tab = tab(dir.path());
+        tab.finish(vec![input.clone()], vec![], Trial::Match(2)).unwrap();
+        let first = tab.processed.as_ref().unwrap().result.period.unwrap();
+        let periods = tab.processed.as_ref().unwrap().result.periods.clone();
+        let other = periods.into_iter().find(|p| *p != first).expect("시험 원장에 다른 기간이 있어야 한다");
+        tab.change_period(&other.label());
+        tab.process();
+        let p = tab.processed.as_ref().unwrap();
+        assert_eq!(p.result.period, Some(other));
+        assert!(p.input_kind == super::super::InputKind::Direct && p.pending_checks().is_empty());
+
+        let mut book = std::fs::read(&input).unwrap();
+        book.push(0);
+        std::fs::write(&input, book).unwrap();
+        assert!(tab.input_kind(&input) == super::super::InputKind::Manual, "받은 뒤 고친 파일은 손으로 넣은 원장이다");
+
+        tab.finish(vec![source.clone()], vec![], Trial::Match(2)).unwrap();
+        assert_eq!(tab.processed.as_ref().unwrap().result.period, Some(first), "새로 받으면 기본 기간으로 시작한다");
+        tab.change_period(&other.label());
+        tab.choose_file(source);
+        assert!(tab.picked_period.is_none());
     }
 
     /// [EXT-D10] 월계와 같다는 상태값이 왔을 때만 초록 줄로 알린다.
