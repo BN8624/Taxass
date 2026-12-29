@@ -144,6 +144,10 @@ pub struct CardTab {
     received: Option<Received>,
     /// 합칠 엑셀들(자료 종류마다 따로).
     parts: [Vec<Part>; 2],
+    /// 읽지 못한 엑셀과 까닭. 사용자가 빼거나 다시 골라 읽힐 때까지 합치기를 막는다. [CARD-D01]
+    unread: [Vec<(PathBuf, String)>; 2],
+    /// 읽지 못해 사용자가 뺀 파일 이름. 합칠 때 기록에 남긴다.
+    excluded: [Vec<String>; 2],
     /// 지금 도는 작업이 사이트 수집인지. 사이트 수집 화면에서도 저장 자료를 내보낼 수 있어 online과 다를 수 있다.
     collecting: bool,
     log: Vec<String>,
@@ -172,6 +176,8 @@ impl Default for CardTab {
             last: None,
             received: None,
             parts: Default::default(),
+            unread: Default::default(),
+            excluded: Default::default(),
             collecting: false,
             log: Vec::new(),
             opened: None,
@@ -195,6 +201,15 @@ impl CardTab {
 
     fn parts_mut(&mut self) -> &mut Vec<Part> {
         &mut self.parts[self.kind as usize]
+    }
+
+    /// 읽지 못한 파일을 뺀다.
+    fn exclude(&mut self, i: usize) {
+        let kind = self.kind as usize;
+        let name = file_name(&self.unread[kind].remove(i).0);
+        self.log.push(excluded_line(std::slice::from_ref(&name)));
+        self.excluded[kind].push(name);
+        self.last = None;
     }
 
     fn online(&self) -> bool {
@@ -346,19 +361,19 @@ impl CardTab {
             match ev {
                 Event::Log(s) => self.log.push(s),
                 Event::Read(parts) => {
-                    let mut failed = vec![];
+                    let kind = self.kind as usize;
                     for (path, part) in parts {
                         // 다시 고른 파일은 새로 읽은 것만 남긴다. 읽지 못했으면 예전 내용도 합치지 않는다.
-                        let before = self.parts().len();
                         self.parts_mut().retain(|p| p.path != path);
-                        let dropped = if self.parts().len() < before { " 목록에서 뺐습니다." } else { "" };
+                        self.unread[kind].retain(|(p, _)| *p != path);
+                        self.excluded[kind].retain(|name| *name != file_name(&path));
                         match part {
                             Ok(part) => self.parts_mut().push(part),
-                            Err(e) => failed.push(format!("{e:#}{dropped}")),
+                            Err(e) => self.unread[kind].push((path, format!("{e:#}"))),
                         }
                     }
                     self.parts_mut().sort_by_key(|p| (p.first, p.last));
-                    self.last = (!failed.is_empty()).then(|| Err(failed.join("\n")));
+                    self.last = None;
                     self.rx = None;
                 }
                 Event::Fetched(r) => {
@@ -410,12 +425,16 @@ impl CardTab {
     }
 
     fn merge(&mut self, ctx: &egui::Context) {
-        if self.rx.is_some() {
+        if self.rx.is_some() || !self.unread[self.kind as usize].is_empty() {
             return;
         }
         settings::save(&self.ready().settings);
         self.last = None;
         self.log.clear();
+        let excluded = &self.excluded[self.kind as usize];
+        if !excluded.is_empty() {
+            self.log.push(excluded_line(excluded));
+        }
         self.collecting = false;
         let (kind, parts, out) = (self.kind, self.parts().to_vec(), self.out_dir());
         self.rx = Some(spawn_job(ctx.clone(), move |log| async move {
@@ -462,9 +481,33 @@ impl CardTab {
                     }
                 });
             }
+            let mut excluded = None;
+            for (i, (path, why)) in self.unread[self.kind as usize].iter().enumerate() {
+                egui::Frame::new()
+                    .fill(style::ERROR_SOFT)
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(file_name(path)).strong().color(style::ERROR))
+                                .on_hover_text(path.display().to_string());
+                            ui.label(RichText::new(format!("읽지 못함 · {why}")).color(style::ERROR));
+                            if ui.small_button("빼기").clicked() {
+                                excluded = Some(i);
+                            }
+                        });
+                    });
+            }
             if let Some(i) = removed {
                 self.parts_mut().remove(i);
                 self.last = None;
+            }
+            if let Some(i) = excluded {
+                self.exclude(i);
+            }
+            if self.parts().is_empty() && self.unread[self.kind as usize].is_empty() {
+                self.excluded[self.kind as usize].clear();
             }
         });
         let ctx = ui.ctx().clone();
@@ -820,8 +863,15 @@ impl CardTab {
         if self.source == Source::Merge {
             let rows: usize = self.parts().iter().map(Part::count).sum();
             ui.label(format!("파일 {}개 · {}건", self.parts().len(), crate::widgets::won(rows as i64)));
+            let unread = self.unread[self.kind as usize].len();
+            if unread > 0 {
+                let text = format!(
+                    "읽지 못한 파일 {unread}개가 있어 합칠 수 없습니다. 파일을 다시 고르거나, 필요 없는 파일이면 빼기를 누르세요."
+                );
+                ui.label(RichText::new(text).color(style::ERROR));
+            }
             let button = crate::widgets::main_button("하나로 합치기");
-            if ui.add_enabled(!self.parts().is_empty(), button).clicked() {
+            if ui.add_enabled(unread == 0 && !self.parts().is_empty(), button).clicked() {
                 let ctx = ui.ctx().clone();
                 self.merge(&ctx);
             }
@@ -839,7 +889,9 @@ impl CardTab {
                 let what = if o.rows > 0 { format!("{}건", o.rows) } else { "매입 없음".to_string() };
                 let name = o.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 let line = if o.attention.is_some() {
-                    RichText::new(format!("{}_확인필요 · {what}", o.account.label())).color(style::ERROR)
+                    let label = o.account.label();
+                    let mark = if label.ends_with("_확인필요") { "" } else { "_확인필요" };
+                    RichText::new(format!("{label}{mark} · {what}")).color(style::ERROR)
                 } else {
                     RichText::new(format!("✔ {} · {what}", o.account.label())).color(style::OK)
                 };
@@ -934,6 +986,14 @@ fn month_picker(ui: &mut egui::Ui, id: &str, m: &mut Month, years: &[i32]) {
 /// 저장 폴더를 고르기 전 기본값: 실행 파일이 있는 폴더(원본과 같음).
 fn default_out_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+fn excluded_line(names: &[String]) -> String {
+    format!("읽지 못해 뺀 파일: {}", names.join(", "))
 }
 
 fn open_path(p: &Path) {
@@ -1072,8 +1132,20 @@ mod tests {
         assert_eq!(again(&mut tab), 1);
         std::fs::write(&good, "엑셀이 아님").unwrap();
         assert_eq!(again(&mut tab), 0);
-        assert!(texts(&mut tab).contains("목록에서 뺐습니다"));
-        tab.last = None;
+        let unread = |tab: &CardTab| tab.unread[0].iter().map(|(p, _)| file_name(p)).collect::<Vec<_>>();
+        assert_eq!(unread(&tab), ["다른파일.xls", "가상1월.xls"], "다른 파일을 넣어도 실패한 줄은 남는다");
+        std::fs::write(&good, include_bytes!("../../cardsales/tests/fixtures/synthetic-dates.xls")).unwrap();
+        assert_eq!(again(&mut tab), 1);
+        assert_eq!(unread(&tab), ["다른파일.xls"], "고쳐서 다시 고르면 풀린다");
+        assert!(texts(&mut tab).contains("읽지 못한 파일 1개가 있어 합칠 수 없습니다"));
+        tab.merge(&ctx);
+        assert!(!tab.is_busy(), "빼기 전에는 합치지 않는다");
+        tab.exclude(0);
+        assert!(!texts(&mut tab).contains("합칠 수 없습니다"));
+        assert_eq!(
+            (tab.log.last().unwrap().as_str(), &tab.excluded[0]),
+            ("읽지 못해 뺀 파일: 다른파일.xls", &vec!["다른파일.xls".to_string()])
+        );
         // 입금내역은 넣은 파일을 따로 두고, 앱에 쌓지 않으므로 저장 자료와 이어받기가 없다.
         tab.kind = Kind::Deposit;
         let shown = texts(&mut tab);

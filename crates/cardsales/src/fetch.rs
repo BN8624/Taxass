@@ -74,19 +74,22 @@ pub fn export_saved(job: &FetchJob, database: &Path, id: &str, log: &dyn Fn(Stri
     if saved.records.is_empty() && !saved.missing.is_empty() {
         bail!("선택 기간에 내보낼 저장 자료가 없습니다.");
     }
+    let mut note = None;
     let suffix = if saved.manual || !saved.missing.is_empty() || !saved.unresolved.is_empty() {
-        log(format!(
+        let text = format!(
             "확인 필요 · 미확인 날짜 {}일 · 변경 미확인 {}일 · 직접 올린 엑셀은 조회 범위를 확인하세요.",
             saved.missing.len(),
             saved.unresolved.len()
-        ));
+        );
+        log(text.clone());
+        note = Some(text);
         "저장분_확인필요"
     } else {
         "저장분"
     };
     let account = Account { group: format!("{label}_{suffix}"), group_code: String::new(), id: None, company: None };
     let mut out = export(job, account, &saved.records, &ranges, &[], log)?;
-    out.attention = lost_note(&lost_days(&saved));
+    out.attention = lost_note(&lost_days(&saved)).or(note);
     Ok(out)
 }
 
@@ -581,6 +584,7 @@ mod tests {
         let out = export_saved(&job, &db, "manual:A", &|_| {}).unwrap();
         assert_eq!(out.rows, 1);
         assert!(out.path.to_string_lossy().contains("저장분_확인필요"));
+        assert!(out.attention.as_ref().unwrap().contains("미확인 날짜"), "이름과 화면이 같이 알린다");
         let first = std::fs::read(&out.path).unwrap();
         assert!(first.starts_with(b"PK"));
         archive.register("manual:B", "A").unwrap();

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
+use sha2::{Digest, Sha256};
 
 use crate::archive::unique;
 use crate::deposit::{self, Deposit};
@@ -38,6 +39,7 @@ pub struct Part {
     pub first: NaiveDate,
     pub last: NaiveDate,
     rows: Rows,
+    digest: [u8; 32],
 }
 
 impl Part {
@@ -59,7 +61,14 @@ impl Part {
         let (Some(&first), Some(&last)) = (days.iter().min(), days.iter().max()) else {
             anyhow::bail!("{name} · {}이 비어 있습니다.", kind.label());
         };
-        Ok(Self { path: path.to_owned(), first, last, rows })
+        Ok(Self { path: path.to_owned(), first, last, rows, digest: Sha256::digest(&bytes).into() })
+    }
+
+    /// 넣은 뒤 원본이 그대로인지. 합치기는 읽어 둔 내용을 쓰므로 바뀌었으면 다시 골라야 한다.
+    fn check(&self) -> Result<()> {
+        let same = std::fs::read(&self.path).is_ok_and(|b| <[u8; 32]>::from(Sha256::digest(&b)) == self.digest);
+        ensure!(same, "{} 파일이 넣은 뒤 바뀌었거나 읽을 수 없습니다. 파일을 다시 고르세요.", self.name());
+        Ok(())
     }
 
     pub fn name(&self) -> String {
@@ -124,6 +133,11 @@ fn content(rows: &[&Record]) -> Vec<String> {
 
 /// 합친 파일의 경로와 건수. 같은 이름이 있으면 덮어쓰지 않는다.
 pub fn write(kind: Kind, parts: &[Part], out: &Path) -> Result<(PathBuf, usize)> {
+    parts.iter().try_for_each(Part::check)?;
+    join(kind, parts, out)
+}
+
+fn join(kind: Kind, parts: &[Part], out: &Path) -> Result<(PathBuf, usize)> {
     let first = parts.iter().map(|p| p.first).min().context("합칠 엑셀을 넣어 주세요.")?;
     let last = parts.iter().map(|p| p.last).max().unwrap_or(first);
     let [first, last] = [first, last].map(|d| d.format("%Y-%m").to_string());
@@ -171,6 +185,7 @@ mod tests {
             first: days().min().unwrap(),
             last: days().max().unwrap(),
             rows: Rows::Purchase(rows),
+            digest: [0; 32],
         }
     }
 
@@ -195,14 +210,14 @@ mod tests {
             (row("2026-07-31", "0001", 100.0), row("2026-07-31", "0002", 200.0), row("2026-08-01", "3", 300.0));
         let parts = [part("8월.xls", vec![c, b.clone(), a.clone()]), part("7월.xls", vec![a, b])];
         let dir = tempfile::tempdir().unwrap();
-        let (path, count) = write(Kind::Purchase, &parts, dir.path()).unwrap();
+        let (path, count) = join(Kind::Purchase, &parts, dir.path()).unwrap();
         assert_eq!((count, file_name(&path).as_str()), (3, "카드매입내역_합침_2026-07_2026-08.xlsx"));
         let mut wb: Xlsx<_> = open_workbook(&path).unwrap();
         let range = wb.worksheet_range_at(0).unwrap().unwrap();
         assert_eq!(range.height(), 4);
         assert_eq!(range[(3, 0)], Data::String("2026-08-01".into()));
         assert!((1..=2).any(|i| range[(i, 1)] == Data::String("0001".into())));
-        let (again, _) = write(Kind::Purchase, &parts, dir.path()).unwrap();
+        let (again, _) = join(Kind::Purchase, &parts, dir.path()).unwrap();
         assert_ne!(again, path);
     }
 
@@ -215,7 +230,7 @@ mod tests {
             [(row("2026-07-31", "0001", 150.0), "2026-07-31 자료가 7월.xls과(와) 다른.xls에서"), (moved, "중복")]
         {
             let parts = [part("7월.xls", vec![row("2026-07-31", "0001", 100.0)]), part("다른.xls", vec![other])];
-            assert!(write(Kind::Purchase, &parts, dir.path()).unwrap_err().to_string().contains(reason));
+            assert!(join(Kind::Purchase, &parts, dir.path()).unwrap_err().to_string().contains(reason));
         }
         assert!(write(Kind::Purchase, &[], dir.path()).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
@@ -229,7 +244,14 @@ mod tests {
         let part = Part::read(&source, Kind::Purchase).unwrap();
         assert_eq!((part.count(), part.name().as_str()), (2, "사이트.xls"));
         assert_eq!((part.first.to_string(), part.last.to_string()), ("2026-01-10".into(), "2026-01-19".into()));
-        let (result, _) = write(Kind::Purchase, &[part], dir.path()).unwrap();
+        let (result, _) = write(Kind::Purchase, std::slice::from_ref(&part), dir.path()).unwrap();
+        let count = || std::fs::read_dir(dir.path()).unwrap().count();
+        let before = count();
+        std::fs::write(&source, "바뀐 내용").unwrap();
+        let changed = write(Kind::Purchase, std::slice::from_ref(&part), dir.path()).unwrap_err().to_string();
+        assert!(changed.contains("사이트.xls") && changed.contains("다시 고르세요") && count() == before);
+        std::fs::remove_file(&source).unwrap();
+        assert!(write(Kind::Purchase, &[part], dir.path()).is_err());
         assert!(Part::read(&result, Kind::Purchase).unwrap_err().to_string().contains("받은 엑셀인지"));
     }
 
