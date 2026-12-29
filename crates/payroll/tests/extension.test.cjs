@@ -2175,7 +2175,7 @@ const TAX_BOOKS = {
 };
 function taxServer(b, open, books = TAX_BOOKS, change = () => {}) {
   const row = (cd_acctit, date, nm_remark, debit, credit, mn_balance = 0) => ({
-    cd_acctit, nm_acctit: cd_acctit, da_date_all: date, da_date: date, nm_remark, cd_trade: "",
+    cd_acctit, nm_acctit: books[45]?.names?.[cd_acctit] ?? cd_acctit, da_date_all: date, da_date: date, nm_remark, cd_trade: "",
     mn_bungae_cha: debit, mn_bungae_dae: credit, mn_balance,
   });
   const s = vatServer(b, ({ u, form }) => {
@@ -2231,7 +2231,7 @@ for (const [name, open, asked, terms] of [
     });
     const prints = s.calls.filter((c) => c.u.pathname === ACCOUNT_PRINT);
     assert.deepEqual(prints.map((c) => ["gisu", "start_slip_date", "end_slip_date"].map((k) => c.form.get(k))), terms);
-    assert.ok(prints.every((c) => c.form.get("cd_acctits") === "25400,13700,12000" && c.form.get("oldview") === "0"));
+    assert.ok(prints.every((c) => c.form.get("cd_acctits") === "25400,13400,13700,12000" && c.form.get("oldview") === "0"));
     const trials = s.calls.filter((c) => c.u.pathname === TRIAL);
     assert.deepEqual(trials.map((c) => ["gisu", "ac_start_date", "search_date"].map((k) => c.u.searchParams.get(k))), terms);
     assert.equal(s.calls.length, prints.length + trials.length);
@@ -2244,6 +2244,18 @@ test("급여 원장: 위하고가 과거데이터로 옮긴 기수도 받고, �
   assert.deepEqual([book.opening, book.verified, book.lines.length], [500, true, 3]);
   assert.deepEqual(book.lines[0], ["12000", "20250131", "중도퇴사자갑근세환급액", 300, 0]);
   assert.deepEqual(s.calls.map((c) => (c.form ?? c.u.searchParams).get("oldview")), ["0", "1", "1", "0", "0"]);
+});
+
+test("급여 원장: 가지급금은 134와 137 가운데 계정과목명이 가지급금인 것만 넣는다", async () => {
+  const refund = (code) => [code, "20260228", "연말정산 갑근세환급액", 700, 0];
+  const lines = [refund("13400"), refund("13700")];
+  for (const [names, kept] of [
+    [{ 13400: "가지급금", 13700: "주임종단기채권" }, ["13400"]],
+    [{ 13400: "선급금", 13700: "가지급금" }, ["13700"]],
+  ]) {
+    const { book } = await taxBook(YEAR_2026, { 45: { carry: 0, lines, names } });
+    assert.deepEqual(book.lines, kept.map(refund));
+  }
 });
 
 test("급여 원장: 자료가 어디에도 없는 앞 기수는 건너뛰고 자료가 있는 첫 기수의 이월을 쓴다", async () => {

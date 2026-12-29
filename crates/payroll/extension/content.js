@@ -2111,7 +2111,9 @@
   // 급여 표와 맞춰 볼 예수금·가지급금·미수금 원장. 전년도 1월 1일이 든 기수의 첫날부터 기수마다 따로 받는다. [PAY-D22]
   // 전표는 날짜로 와서 여러 기수가 한 번에 오지만, 전기이월은 요청한 gisu의 것이 온다. 위하고가 과거데이터로 옮긴 기수는
   // oldview=0이면 오류 없이 빈 표가 오고 oldview=1과 그 gisu로 물어야 온다(그때는 그 기수만 온다). 2026-12-28 확인.
-  const TAX_ACCOUNTS = ["25400", "13700", "12000"];
+  // 가지급금은 업체에 따라 134나 137이고, 남은 번호는 다른 계정일 수 있어 이름도 본다(사용자 2026-12-29).
+  const TAX_ACCOUNTS = ["25400", "13400", "13700", "12000"];
+  const taxAccount = (r) => !["13400", "13700"].includes(accountCode(r)) || flat(words(r.nm_acctit)).includes("가지급금");
   function taxPeriod(range, calendar) {
     const start = range.from.slice(4);
     return { from: `${calendar - (start === "0101" ? 1 : 2)}${start}`, to: `${calendar}1231` };
@@ -2129,7 +2131,7 @@
       throw new ApiError("원장 자료의 업체명이 위하고 메인화면과 다릅니다.");
     }
     if (all.some((r) => !TAX_ACCOUNTS.includes(accountCode(r)))) throw new ApiError("요청하지 않은 계정이 원장에 있습니다.");
-    return { book, all };
+    return { book, all: all.filter(taxAccount) };
   }
   async function runTax(ui) {
     running = true;

@@ -14,8 +14,8 @@ use std::sync::LazyLock;
 
 /// 예수금
 pub const WITHHELD: &str = "25400";
-/// 환급이 쌓이는 계정: 가지급금, 미수금(사용자 2026-12-24)
-pub const REFUNDS: [&str; 2] = ["13700", "12000"];
+/// 환급이 쌓이는 계정: 가지급금(업체에 따라 134 또는 137, 사용자 2026-12-29), 미수금(사용자 2026-12-24)
+pub const REFUNDS: [&str; 3] = ["13400", "13700", "12000"];
 pub const TAX_NAMES: [&str; 2] = ["소득세", "지방세"];
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -729,7 +729,7 @@ pub fn check_with(l: &Ledger, prior: Option<&Ledger>, books: &Books) -> Report {
     let mut out = Report::default();
     let account = |code: &str| match code {
         WITHHELD => "예수금",
-        "13700" => "가지급금",
+        "13400" | "13700" => "가지급금",
         _ => "미수금",
     };
     let prior = prior.filter(|p| p.year == l.year - 1);
