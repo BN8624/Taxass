@@ -1637,6 +1637,19 @@ test("부가세: 과거데이터로 옮긴 기수의 거래와 분개장도 받�
   assert.ok(xml.indexOf("가상과거") > 0 && xml.indexOf("가상과거") < xml.indexOf("가상상회"));
 });
 
+test("부가세: 과거데이터 기수의 합계 줄은 날짜가 기간 밖이거나 비어도 거래로 보지 않는다", async () => {
+  const rows = pastRows("2024").map((r) => ({ ...r, da_date: r.da_date.replace("202411", "202501") }));
+  const total = { ty_mth: 2, nm_trade: "[ 분기계 ]", nm_good: "1건", mn_mnam: 30000, mn_vat: 3000, mn_sum: 33000, ty_col: 3 };
+  const plain = await pastFetch({ 44: rows });
+  for (const da_date of ["20251270", "50", ""]) {
+    const { done, s, sheet } = await pastFetch({ 44: [...rows, { ...total, da_date }] });
+    assert.deepEqual([done.type, s.saved.length], ["done", 1], da_date);
+    assert.equal(sheetXml(Buffer.from(await sheet.arrayBuffer())), sheetXml(Buffer.from(await plain.sheet.arrayBuffer())));
+  }
+  const stray = await pastFetch({ 44: [...rows, { ...rows[0], da_date: "20251205" }] });
+  assert.equal(stray.s.saved.length, 0, "거래 줄은 그대로 막는다");
+});
+
 test("부가세: 지금 열린 기수까지 과거데이터여도 받고, 다른 기간의 거래가 오면 멈춘다", async () => {
   const { done, sheet } = await pastFetch({ 45: pastRows("2025") }, []);
   assert.equal(done.type, "done");
@@ -2347,6 +2360,16 @@ test("급여 신고서: 매월신고는 귀속 연도로 고르고, 본표 총�
   assert.equal(wrong.done.type, "failed");
   assert.match(wrong.done.message, /총합계가 목록과 다릅니다/);
   assert.equal(wrong.returns, undefined);
+});
+
+test("급여 신고서: 현재 목록에 다른 해 신고서만 있으면 과거 목록에서 찾는다", async () => {
+  const december = { ...listed("202512", "202512"), ym_payfrom: "202601", ym_payto: "202601" };
+  const asked = ({ s }) => s.calls.filter((c) => c.u.pathname.endsWith("/sglist/")).map((c) => c.form.get("ym_insa") + "/" + c.form.get("oldview"));
+  const old = await payReturns({ "2025/0": [listed("202501", "202501")], "2026/0": [listed("202601", "202601")], "2026/1": [december] });
+  assert.deepEqual(old.returns.map((r) => r.earned), ["202501", "202512"]);
+  assert.deepEqual(asked(old), ["2025/0", "2026/0", "2026/1"]);
+  const now = await payReturns({ "2025/0": [listed("202501", "202501")], "2026/0": [december] });
+  assert.deepEqual(asked(now), ["2025/0", "2026/0"], "찾았으면 과거 목록을 묻지 않는다");
 });
 
 test("급여 신고서: 총합계 금액이 없거나 같은 코드가 두 번이면 넘기지 않고, 0원과 상세 빈칸은 받는다", async () => {

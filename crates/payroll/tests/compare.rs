@@ -171,6 +171,7 @@ fn unknown_values_are_never_shown_as_equal() {
     assert_eq!(differing(&c), [("A04", None, None), ("A10", None, None), ("A99", None, None)]);
     assert!(c.notes.iter().any(|n| n.contains("전년도 연말정산현황이 없습니다")), "{:?}", c.notes);
     assert!(c.notes.iter().any(|n| n.contains("들어오지 않은 자료") && n.contains("월별 급여대장")));
+    assert!(c.missing.contains(&"월별 급여대장"));
     f.rows[0].values[1] = Err("읽지 못함".into());
     assert_eq!(differing(&compare(&b, &f, None).unwrap())[0].0, "A01");
 }

@@ -79,6 +79,8 @@ pub struct Comparison {
     pub basis: &'static str,
     pub lines: Vec<Line>,
     pub notes: Vec<String>,
+    /// 장부에 다 들어오지 않은 자료. 있으면 금액이 같아도(0원끼리도) 같다고 하지 않는다. [PAY-D20]
+    pub missing: Vec<&'static str>,
 }
 
 impl Comparison {
@@ -276,7 +278,7 @@ pub fn compare(book: &Book, filed: &Filed, prior: Option<&[(String, i64)]>) -> R
         notes.push("신고서에 연말정산 분납금액(A05)이 있어 근로소득 계와 총합계의 소득세가 그만큼 다릅니다.".into());
     }
     let prior = |k: usize| (k == 0 && l.deferred) || (k == 1 && l.daily_follows_pay());
-    let missing: Vec<&str> = (0..TYPES.len())
+    let missing: Vec<&'static str> = (0..TYPES.len())
         .filter(|&k| of(k).any(|m| (m != 0 || prior(k)) && book.status()[k][m] == Status::Missing))
         .map(|k| TYPES[k])
         .collect();
@@ -297,5 +299,5 @@ pub fn compare(book: &Book, filed: &Filed, prior: Option<&[(String, i64)]>) -> R
     if l.payouts.iter().any(|x| x.kind == PayoutKind::Unknown) {
         notes.push("이자인지 배당인지 알 수 없는 지급이 있어 대조에서 빠졌습니다.".into());
     }
-    Ok(Comparison { period: p, basis, lines, notes })
+    Ok(Comparison { period: p, basis, lines, notes, missing })
 }

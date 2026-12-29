@@ -149,6 +149,8 @@ enum Mark {
     /// 정기·기한후 신고서가 모두 장부와 같음. 알릴 것이 있으면 true
     Same(bool),
     Differs(usize),
+    /// 금액은 같지만 장부에 다 들어오지 않은 자료가 있음. 미입력 0원과 0원 신고서도 여기다.
+    Incomplete,
     /// 업체·연도가 달라 대조하지 못함
     Refused,
     /// 수정신고서만 있음
@@ -167,6 +169,7 @@ fn mark(list: &[Saved], p: Period, b: &Book, employer: &str, prior: Withheld) ->
     }
     let Ok(all) = first.into_iter().collect::<Result<Vec<_>, _>>() else { return Mark::Refused };
     match all.iter().map(Comparison::differing).max() {
+        Some(0) if all.iter().any(|c| !c.missing.is_empty()) => Mark::Incomplete,
         Some(0) => Mark::Same(all.iter().any(|c| !c.notes.is_empty())),
         n => Mark::Differs(n.unwrap_or(0)),
     }
@@ -459,12 +462,15 @@ impl Dialog {
                                 Mark::Differs(n) => {
                                     (format!("{}{n}개 다름", if amended { "정기 " } else { "" }), style::ERROR)
                                 }
+                                Mark::Incomplete => ("장부 자료 빠짐".into(), style::ERROR),
                                 Mark::Refused => ("대조 못 함".into(), style::ERROR),
                                 Mark::OnlyAmended => ("정기신고서 없음".into(), style::MUTED),
                                 Mark::Missing => ("신고서 없음".into(), style::MUTED),
                             };
                             let (text, color) = match (book.locked(p), m) {
-                                (true, Mark::Differs(_) | Mark::Refused) => (format!("마감 · {text}"), color),
+                                (true, Mark::Differs(_) | Mark::Incomplete | Mark::Refused) => {
+                                    (format!("마감 · {text}"), color)
+                                }
                                 (true, _) => ("마감됨".into(), style::MUTED),
                                 _ => (text, color),
                             };
@@ -593,6 +599,12 @@ fn verdict(
 
 fn show(ui: &mut egui::Ui, c: &Comparison) {
     match c.differing() {
+        0 if !c.missing.is_empty() => widgets::strip(
+            ui,
+            Some(false),
+            &format!("장부에 다 들어오지 않은 자료가 있어 신고서와 같다고 볼 수 없습니다: {}", c.missing.join(", ")),
+            None,
+        ),
         0 => widgets::strip(ui, Some(true), "신고서의 총지급액과 소득세가 장부와 모두 같습니다.", None),
         n => widgets::strip(
             ui,
@@ -625,7 +637,11 @@ fn show(ui: &mut egui::Ui, c: &Comparison) {
                 let name = format!("{} {}", line.code, line.label);
                 if line.matches() {
                     ui.label(name);
-                    ui.colored_label(style::OK, "같음");
+                    if c.missing.is_empty() {
+                        ui.colored_label(style::OK, "같음");
+                    } else {
+                        ui.colored_label(style::MUTED, "금액만 같음");
+                    }
                     for (i, v) in line.filed.iter().enumerate() {
                         right(ui, RichText::new(won(v)).color(if i == 0 { style::MUTED } else { style::INK }));
                     }

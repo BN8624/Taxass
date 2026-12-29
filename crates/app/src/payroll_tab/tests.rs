@@ -20,6 +20,13 @@ fn tab() -> PayrollTab {
     tab
 }
 
+/// 급여대장 말고는 위하고에 자료가 없다고 확인한 장부.
+fn nothing_else(t: &mut PayrollTab) {
+    let kinds = ["daily", "business", "other", "exits", "retirement", "interest"];
+    receive(t, &kinds, vec![], &[], &[], &kinds);
+    assert!(t.error.is_empty(), "{}", t.error);
+}
+
 fn poll(t: &mut PayrollTab, events: Vec<Event>) {
     t.wehago =
         Some(Wehago { link: Arc::new(Link::with_events(events)), extension: Ok(PathBuf::new()), register_error: None });
@@ -1228,6 +1235,7 @@ fn the_return_window_compares_without_touching_the_book_or_the_checkbox() {
     let mut t = tab();
     t.import((1..=12).map(sal).collect(), None);
     assert!(t.error.is_empty(), "{}", t.error);
+    nothing_else(&mut t);
     t.view = View::Summary;
     assert!(texts_at(&mut t, 860.).iter().any(|s| s == "신고서 대조"));
     let v = t.selected().unwrap().ledger().v;
@@ -1267,6 +1275,7 @@ fn saved_returns_come_from_wehago_and_the_latest_is_shown_first() {
     use payroll_link::{PayReturn, Returns};
     let mut t = tab();
     t.import((1..=12).map(sal).collect(), None);
+    nothing_else(&mut t);
     let v = t.selected().unwrap().ledger().v;
     let sum = |c: usize| (7..=12).map(|m| v[m][c].unwrap_or(0)).sum::<i64>();
     let (pay, tax) = ([sum(3) - sum(12), sum(8)], [sum(5), sum(9)]);
@@ -1308,7 +1317,7 @@ fn saved_returns_come_from_wehago_and_the_latest_is_shown_first() {
     assert!(run.contains("runPayReturns") && run.contains("\"calendar\":2024"), "{run}");
     let at = |s: &str| seen.iter().position(|x| x == s).unwrap_or_else(|| panic!("{s} {seen:?}"));
     assert!(at("하반기 정기") < at("하반기 수정 1차") && !seen.iter().any(|s| s == "상반기 정기"));
-    assert!(seen.iter().any(|s| s == "정기 같음 · 안내 있음"), "수정신고가 있어도 처음 낸 신고서로 가린다: {seen:?}");
+    assert!(seen.iter().any(|s| s == "정기 같음"), "수정신고가 있어도 처음 낸 신고서로 가린다: {seen:?}");
     assert!(seen.iter().any(|s| s == "-7"), "가장 나중 신고서를 먼저 보인다: {seen:?}");
     assert!(seen.iter().any(|s| s == "PDF로 대조") && seen.iter().any(|s| s == "다시 가져오기"));
     assert_eq!(t.selected().unwrap().version(), version);
@@ -1782,9 +1791,7 @@ fn monthly_book() -> PayrollTab {
     t.semiannual = false;
     t.open_book(employee("002"), 2024).unwrap();
     receive(&mut t, &["monthly"], (1..=12).map(sal).collect(), &[], &[], &[]);
-    let kinds = ["daily", "business", "other", "exits", "retirement", "interest"];
-    receive(&mut t, &kinds, vec![], &[], &[], &kinds);
-    assert!(t.error.is_empty(), "{}", t.error);
+    nothing_else(&mut t);
     t
 }
 fn monthly_return(t: &PayrollTab, m: u32, report: u8, extra: i64) -> payroll_link::PayReturn {
@@ -1859,6 +1866,20 @@ fn months_that_match_their_return_close_together() {
     (t.view, t.db_rows) = (View::Db, None);
     let seen = texts(&mut t);
     assert!(seen.iter().any(|s| s == "3~4·6월"), "{seen:?}");
+}
+
+// [PAY-D20] 0원인 신고서도 자료가 빠진 장부와는 같다고 하지 않는다.
+#[test]
+fn equal_amounts_with_missing_sources_are_not_called_equal() {
+    let mut t = tab();
+    t.semiannual = false;
+    t.open_book(employee("002"), 2024).unwrap();
+    t.return_check = return_check::Dialog::found(vec![monthly_return(&t, 3, 0, 0)]);
+    texts(&mut t);
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s == "장부 자료 빠짐") && !seen.iter().any(|s| s == "같음"), "{seen:?}");
+    assert!(seen.iter().any(|s| s.contains("같다고 볼 수 없습니다")), "{seen:?}");
+    assert!(!seen.iter().any(|s| s.contains("모두 같습니다")), "{seen:?}");
 }
 
 // [PAY-D28]

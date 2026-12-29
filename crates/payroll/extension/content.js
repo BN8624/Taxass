@@ -1811,7 +1811,7 @@
       const own = { ...keys, gisu: term.gisu, oldview: "1" };
       const found = await search(own, term.from, term.to);
       if (!found.length) continue;
-      if (!found.every((r) => within(words(r.da_date), term))) throw new ApiError("조회기간 밖의 거래가 있습니다.");
+      if (!found.every((r) => r.ty_col != null || within(words(r.da_date), term))) throw new ApiError("조회기간 밖의 거래가 있습니다.");
       inside(found, term.from, term.to);
       past.push({ ...term, keys: own, rows: found });
     }
@@ -2203,6 +2203,7 @@
       for (const oldview of ["0", "1"]) {
         const keys = { ...base, ym_insa: String(year), oldview };
         const rows = list(await wehago(keys, "/smarta/swta0101/sglist/", { ty_gijun: "1" }), "신고서 목록");
+        let hit = false;
         for (const r of rows) {
           const [from, to, payFrom, payTo] = ["ym_rvrsfrom", "ym_rvrsto", "ym_payfrom", "ym_payto"].map((k) => words(r[k]));
           const [report, count] = [words(r.fg_report), Number(r.cnt_chasu || 1)];
@@ -2213,10 +2214,12 @@
           const nth = (ym) => Number(ym.slice(0, 4)) * 12 + Number(ym.slice(4));
           const half = from !== to || nth(payTo) - nth(payFrom) > 1;
           if (Number((half ? payTo : from).slice(0, 4)) !== scope.calendar) continue;
+          hit = true;
           const key = [from, payFrom, payTo, report, count].join();
           if (!found.has(key)) found.set(key, { r, keys, from, to, payFrom, payTo, report, count, half });
         }
-        if (rows.length) break;
+        // 현재 목록에 다른 해 신고서만 있어도 찾는 해의 신고서는 과거 목록에 있을 수 있다. 같은 해가 두 목록에 나뉜 경우는 본 적이 없다. [PAY-D25]
+        if (hit) break;
       }
     }
     const returns = [];
