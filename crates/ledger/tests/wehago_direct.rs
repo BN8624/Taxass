@@ -145,7 +145,7 @@ fn partial_vendor_openings_leave_the_gap_as_one_line_without_a_vendor() -> anyho
     assert_eq!(gap.name, "거래처 없음");
     assert_eq!((gap.transaction.debit, gap.transaction.credit), (0, 1000));
     assert_eq!(gap.transaction.date, report.period.start);
-    assert!(report.coverage.iter().any(|c| c.contains("미지급금(1000원)")), "{:?}", report.coverage);
+    assert!(report.coverage.iter().any(|c| c.contains("미지급금(1,000원)")), "{:?}", report.coverage);
     assert_eq!(report.balances.values().copied().collect::<Vec<_>>(), [5500, 3400]);
     let credit = report.rows.iter().find(|r| !r.vendor.account.debit_normal()).unwrap();
     assert_eq!((credit.vendor.opening, credit.balance), (2000, 2400));

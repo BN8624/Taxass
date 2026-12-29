@@ -707,7 +707,7 @@ fn read_ledger(
                 name: "거래처 없음".into(),
                 balance: carry,
             });
-            opening_gaps.push(format!("{}({}원)", account.name(), gap));
+            opening_gaps.push(format!("{}({}원)", account.name(), crate::output::comma(gap)));
         }
         let mut vendors = BTreeMap::new();
         if let Some(opening) = opening {
