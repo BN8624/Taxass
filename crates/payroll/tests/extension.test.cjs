@@ -1629,6 +1629,7 @@ test("부가세: 과거데이터로 옮긴 기수의 거래와 분개장도 받�
   const { s, done, sheet } = await pastFetch({ 44: pastRows("2024").map((r) => ({ ...r, da_date: r.da_date.replace("202411", "202501") })) });
   assert.equal(done.type, "done");
   assert.deepEqual({ ...done.trial }, { state: "match", accounts: 3 });
+  assert.deepEqual({ ...done.range }, { from: "20250101", to: "20260930" }, "실제로 물은 기간");
   const asked = s.calls.filter((c) => c.u.pathname.endsWith("tab_search/")).map((c) => ["oldview", "gisu", "dm_fndbegin", "dm_fndend"].map((k) => c.form.get(k)));
   assert.deepEqual(asked, [["0", "45", "20250101", "20260930"], ["1", "44", "20250101", "20250930"]]);
   const journal = s.calls.filter((c) => c.u.pathname === "/smarta/sabk0113/");
@@ -1648,6 +1649,30 @@ test("부가세: 과거데이터 기수의 합계 줄은 날짜가 기간 밖이
   }
   const stray = await pastFetch({ 44: [...rows, { ...rows[0], da_date: "20251205" }] });
   assert.equal(stray.s.saved.length, 0, "거래 줄은 그대로 막는다");
+});
+
+test("부가세: 0건짜리 합계 줄만 있는 기수는 과거데이터를 묻고, 받은 달의 그 줄만 뺀다", async () => {
+  const past = pastRows("2024").map((r) => ({ ...r, da_date: r.da_date.replace("202411", "202501") }));
+  const zero = (nm_trade, change = {}) => ({ ty_mth: 2, da_date: "20250150", nm_trade, nm_good: "0건", mn_mnam: 0, mn_vat: 0, mn_sum: 0, ty_col: 1, ...change });
+  const run = async (sub, old = { 44: past }) => {
+    const { s, done } = await pastFetch(old, [sub, ...LEDGER_ROWS]);
+    return { asked: s.calls.some((c) => c.form.get("oldview") === "1"), state: done.trial?.state, saved: s.saved.length };
+  };
+  for (const name of ["[ 월 계 ]", "[ 누 계 ]", "[ 분기계 ]"]) {
+    assert.deepEqual(await run(zero(name)), { asked: true, state: "match", saved: 1 }, name);
+    assert.deepEqual(await run(zero(name), {}), { asked: true, state: "match", saved: 1 }, name + " 무거래");
+  }
+  for (const change of [{ mn_vat: null }, { nm_good: "" }, { mn_sum: 100 }, { nm_good: "1건" }]) {
+    assert.equal((await run(zero("[ 월 계 ]", change))).state, "unchecked", "0이라고 적힌 줄만 뺀다");
+  }
+  assert.equal((await run(zero("[ 월 계 ]", { nm_good: "1건", mn_sum: 100 }), {})).state, "differs", "과거에도 없으면 다른 것이 남는다");
+  const b = await vatBrowser();
+  const s = vatServer(b, ({ u, form }) => u.pathname.includes("/environ/") ? LEDGER_ENV : u.pathname.endsWith("/tab_search/") && form.get("oldview") === "0" ? { result: [zero("[ 월 계 ]"), ...LEDGER_ROWS] } : 404);
+  b.env.location.hash = b.env.location.hash.replace("2026010120261231", "2025100120260930");
+  await b.send({ type: "probeVat", id: 1 });
+  await b.send({ ...VAT_RUN, year: 2025 });
+  const failed = await settled(b);
+  assert.deepEqual([failed.files.length, Array.from(failed.todo), s.saved.length], [0, ["전체"], 0], "과거 조회 실패는 무거래가 아니다");
 });
 
 test("부가세: 지금 열린 기수까지 과거데이터여도 받고, 다른 기간의 거래가 오면 멈춘다", async () => {
@@ -2420,7 +2445,7 @@ test("월별 익월지급은 전년도 12월 급여 없이 중도퇴사자만 �
   }
 });
 
-async function vatReturns(filed, change = {}) {
+async function vatReturns(filed, change = {}, again) {
   const b = await vatBrowser();
   const s = vatServer(b, ({ u, form }) => {
     const type = form.get("ty_rpt");
@@ -2429,7 +2454,7 @@ async function vatReturns(filed, change = {}) {
     if (!u.pathname.endsWith("/vatrpt/")) return 404;
     const row = { ty_rpt: type, no_count: Number(form.get("no_count")), da_fndbegin: "20260100", da_fndend: "20260300", ...change };
     return {
-      div_1: [{ ...row, no_cell: 3004, str_save: hit }, { ...row, no_cell: 3006, str_save: "" }],
+      div_1: [{ ...row, no_cell: 3004, str_save: hit }, { ...row, no_cell: 3006, str_save: "" }, ...(again ? [{ ...row, no_cell: 3004, str_save: again }] : [])],
       div_100_101_102_103: [{ no_div: 106, no_cell: 1001, str_save: "4" }, { no_div: 100, no_cell: 1001, str_save: hit === "700" ? "4" : "1" }],
     };
   });
@@ -2456,6 +2481,18 @@ test("부가세 신고서: 과거데이터로 옮긴 기수는 그쪽에서 찾�
   const past = await vatReturns({ "45/1/0": "500" });
   assert.deepEqual(past.returns.map((r) => r.count), [0]);
   assert.deepEqual((await vatReturns({})).returns, []);
-  const wrong = await vatReturns({ "45/0/0": "500" }, { da_fndend: "20260600" });
-  assert.deepEqual([wrong.done.type, wrong.returns], ["failed", undefined]);
+  for (const change of [{ da_fndend: "20260600" }, { da_fndbegin: "20260108" }, { da_fndend: "20260325" }, { da_fndbegin: "" }]) {
+    const wrong = await vatReturns({ "45/0/0": "500" }, change);
+    assert.deepEqual([wrong.done.type, wrong.returns], ["failed", undefined]);
+  }
+  const exact = await vatReturns({ "45/0/0": "500" }, { da_fndbegin: "20260101", da_fndend: "20260331" });
+  assert.equal(exact.returns.length, 1);
+});
+
+test("부가세 신고서: 같은 칸에 다른 값이 오면 넘기지 않고, 같은 값이면 그대로 쓴다", async () => {
+  const same = await vatReturns({ "45/0/0": "500" }, {}, "500");
+  assert.deepEqual(same.returns[0].cells, { 3004: "500", 3006: "" });
+  const other = await vatReturns({ "45/0/0": "500" }, {}, "900");
+  assert.deepEqual([other.done.type, other.returns], ["failed", undefined]);
+  assert.match(other.done.message, /같은 칸\(3004\)/);
 });

@@ -1011,6 +1011,9 @@
     return [[...LEDGER_HEAD, "복수거래 계정"], ...body.map((cells, i) => [...cells, splits.get(details[i]) ?? ""])];
   }
 
+  const emptyTotal = (r) => r.ty_col != null && /^0+건$/.test(flat(words(r.nm_good))) &&
+    ["mn_mnam", "mn_vat", "mn_sum"].every((f) => /^-?0+$/.test(words(r[f]).trim()));
+
   // 매입매출장 답의 월계 줄(ty_col 1, nm_trade "[ 월 계 ]", nm_good "N건", da_date 앞 6자리=월)을 받은 거래의 구분·월별
   // 건수·금액과 맞춰 본다. 누계 줄은 월계와 겹치므로 보지 않는다. 모양을 모르면 맞다고 하지 않는다. [VAT-D02]
   function ledgerTotals(rows) {
@@ -1806,7 +1809,8 @@
     inside(rows, ctx.from, ctx.to);
     const past = [];
     for (const term of fiscalTerms(ctx.open, Number(keys.gisu), ctx.from, ctx.to)) {
-      if (rows.some((r) => within(words(r.da_date), term))) continue;
+      // 과거데이터로 옮긴 기수도 합계 줄은 올 수 있다. 거래 줄이 있을 때만 받은 것으로 본다. [VAT-D02]
+      if (rows.some((r) => r.ty_col == null && within(words(r.da_date), term))) continue;
       ctx.status(`${term.gisu}기 과거 자료 확인`);
       const own = { ...keys, gisu: term.gisu, oldview: "1" };
       const found = await search(own, term.from, term.to);
@@ -1814,6 +1818,9 @@
       if (!found.every((r) => r.ty_col != null || within(words(r.da_date), term))) throw new ApiError("조회기간 밖의 거래가 있습니다.");
       inside(found, term.from, term.to);
       past.push({ ...term, keys: own, rows: found });
+      // 과거데이터로 받은 구분·달에 남은 0건짜리 합계 줄만 뺀다. 빈칸이나 못 읽은 값은 0이 아니다.
+      const got = new Set(found.map((r) => words(r.ty_mth) + words(r.da_date).slice(0, 6)));
+      rows = rows.filter((r) => !(emptyTotal(r) && within(words(r.da_date), term) && got.has(words(r.ty_mth) + words(r.da_date).slice(0, 6))));
     }
     if (past.length) {
       rows = [...past.flatMap((p) => p.rows), ...rows].map((r, i) => [r, i])
@@ -1866,7 +1873,7 @@
       ui.log(`거래 ${count}건을 받았습니다.`);
       ui.log(totals.text, !totals.ok);
       if (split) ui.log(split.text, !split.ok);
-      return { todo: [], trial: { state: totals.state, accounts: totals.months } };
+      return { todo: [], trial: { state: totals.state, accounts: totals.months }, range: { from: range.from, to: range.to } };
     } finally {
       running = false;
       ui.status("끝");
@@ -2249,6 +2256,11 @@
     }
     return returns;
   }
+  // 위하고는 신고기간의 일자를 00으로 보내기도 한다. 그때는 달만, 일자가 적혔으면 그날까지 같아야 한다. [VAT-D06]
+  const filedOn = (raw, day) => {
+    const date = words(raw).replace(/\D/g, "");
+    return date === day || date === day.slice(0, 6) || date === day.slice(0, 6) + "00";
+  };
   async function vatReturns(ui) {
     const { from, to } = scope;
     const base = companyKeys(null);
@@ -2273,11 +2285,17 @@
           const sheet = await wehago(keys, "/smarta/savf0101/vatrpt/", ask);
           const rows = list(sheet?.div_1, "신고서");
           if (!rows.length || !rows.every((r) => words(r.ty_rpt) === type && Number(r.no_count) === count &&
-              words(r.da_fndbegin).startsWith(ask.da_fndbegin) && words(r.da_fndend).startsWith(ask.da_fndend))) {
+              filedOn(r.da_fndbegin, from) && filedOn(r.da_fndend, to))) {
             throw new ApiError("받은 신고서의 기간이나 차수가 요청과 다릅니다.");
           }
+          const cells = {};
+          for (const r of rows) {
+            const [cell, value] = [words(r.no_cell), words(r.str_save).trim()];
+            if (Object.hasOwn(cells, cell) && cells[cell] !== value) throw new ApiError(`받은 신고서의 같은 칸(${cell})에 서로 다른 값이 있습니다.`);
+            cells[cell] = value;
+          }
           const late = list(sheet.div_100_101_102_103, "신고서").some((r) => Number(r.no_div) === 100 && Number(r.no_cell) === 1001 && words(r.str_save) === "4");
-          returns.set(count, { count, late, cells: Object.fromEntries(rows.map((r) => [words(r.no_cell), words(r.str_save).trim()])) });
+          returns.set(count, { count, late, cells });
         }
       }
       if (returns.size) break;

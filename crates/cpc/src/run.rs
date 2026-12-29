@@ -384,6 +384,14 @@ fn process(
     if groups.len() < dates {
         logs.push(format!("⚠️ 원본 금액이 0이거나 없는 날짜 {}일 제외", dates - groups.len()));
     }
+    if let Some((from, to)) = table.period
+        && let Some(g) = groups.iter().find(|g| g.date < from || g.date > to)
+    {
+        return Err(format!(
+            "{} 거래가 엑셀에 적힌 조회기간({from} ~ {to}) 밖에 있어 계산하지 않습니다. 원본의 조회기간과 거래일을 확인하세요.",
+            g.date
+        ));
+    }
     let mode_year = parse::mode_year(groups.iter().map(|g| g.date));
     let before = groups.len();
     groups.retain(|g| Some(g.date.year()) == mode_year);

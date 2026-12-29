@@ -1,6 +1,6 @@
 //! [CPC-D01] 건별산출의 '위하고에서 받기'. 부가세와 같은 매입매출장 받기(`run_vat`)로 연도 전체를 받아 두고,
 //! 고른 기간의 매출 카과(면세면 카면)만 담은 엑셀을 앱 폴더에 만들어 손으로 넣은 원본과 똑같이 처리한다.
-//! 확장은 기수 시작 연도의 1월 1일부터 기말까지 받으므로, 연도가 같으면 1년이 모두 들어 있다.
+//! 확장은 기수 시작 연도의 1월 1일부터 기말까지 받는다. 첫 기수가 짧으면 그 해 끝까지 들어 있지 않다. [CPC-D02]
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -50,6 +50,8 @@ struct Got {
     year: i32,
     /// 받은 날. 아직 오지 않은 달은 조회한 것으로 보지 않는다.
     day: NaiveDate,
+    /// 위하고에 실제로 물은 첫날과 끝날
+    range: Option<(NaiveDate, NaiveDate)>,
     trial: Trial,
     sales: Vec<Sale>,
 }
@@ -107,13 +109,16 @@ impl Receive {
         self.got.as_ref().is_some_and(|got| got.trial == Trial::Differs)
     }
 
-    /// 고른 기간. 받은 달까지만이고, 거래가 없는 달도 조회한 것이다. [CPC-D02]
+    /// 고른 기간 가운데 실제로 물은 날. 받은 달까지만이고, 거래가 없는 달도 조회한 것이다. [CPC-D02]
     pub(super) fn covered(&self) -> Option<(NaiveDate, NaiveDate)> {
         let got = self.got.as_ref().filter(|got| got.year == self.year)?;
         let (_, from, to) = SPANS[self.span];
         let end = |y, m| NaiveDate::from_ymd_opt(y, m, 1)?.checked_add_months(Months::new(1))?.pred_opt();
-        let last = end(self.year, to)?.min(end(got.day.year(), got.day.month())?);
-        Some((NaiveDate::from_ymd_opt(self.year, from, 1)?, last))
+        let (first, last) = got.range?;
+        Some((
+            NaiveDate::from_ymd_opt(self.year, from, 1)?.max(first),
+            end(self.year, to)?.min(end(got.day.year(), got.day.month())?).min(last),
+        ))
     }
 
     fn label(&self) -> String {
@@ -121,9 +126,10 @@ impl Receive {
     }
 
     /// 받아 둔 자료에서 고른 기간과 유형만 엑셀로 만든다.
-    fn build(&mut self, kind: &str) -> Result<(), String> {
+    /// 임시 파일 정리 목록에 적지 못했으면 false를 돌려준다.
+    fn build(&mut self, kind: &str) -> Result<bool, String> {
         self.file = None;
-        let Some(got) = self.got.as_ref().filter(|got| got.year == self.year) else { return Ok(()) };
+        let Some(got) = self.got.as_ref().filter(|got| got.year == self.year) else { return Ok(true) };
         let (_, from, to) = SPANS[self.span];
         let sales: Vec<&Sale> = got
             .sales
@@ -149,8 +155,9 @@ impl Receive {
         let path = format!("Taxass 부가세자료/건별산출/{company}-{kind}-{}.xlsx", self.label());
         use base64::Engine;
         let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-        self.file = Some((crate::received::store(&self.root, &path, &data)?, sales.len(), days));
-        Ok(())
+        let (file, listed) = crate::received::store(&self.root, &path, &data)?;
+        self.file = Some((file, sales.len(), days));
+        Ok(listed)
     }
 }
 
@@ -226,7 +233,8 @@ impl CpcTab {
             }
         }
         let day = chrono::Local::now().date_naive();
-        self.receive.got = Some(Got { company: company.clone(), year, day, trial: Trial::Unknown, sales: vec![] });
+        self.receive.got =
+            Some(Got { company: company.clone(), year, day, range: None, trial: Trial::Unknown, sales: vec![] });
         let link = self.receive.wehago.as_ref().ok_or("위하고 연결이 없습니다.")?.link.clone();
         link.run_vat(company, year, tab_id)?;
         self.receive.wait = Some(Wait::page());
@@ -234,12 +242,21 @@ impl CpcTab {
         Ok(())
     }
 
-    fn receive_done(&mut self, files: &[PathBuf], todo: &[String], trial: Trial) -> Result<(), String> {
+    fn receive_done(
+        &mut self,
+        files: &[PathBuf],
+        todo: &[String],
+        trial: Trial,
+        range: Option<(NaiveDate, NaiveDate)>,
+    ) -> Result<(), String> {
         let mut got = self.receive.got.take().ok_or("받기 시작 때 확인한 업체가 없습니다. 다시 받으세요.")?;
         let ([file], []) = (files, todo) else {
             return Err("매입매출장을 완전히 받지 못했습니다. 위하고 탭의 기록을 확인해 주세요.".into());
         };
-        got.trial = trial;
+        if range.is_none() {
+            return Err("위하고에 물은 조회기간을 확인하지 못했습니다. 다시 받으세요.".into());
+        }
+        (got.trial, got.range) = (trial, range);
         for t in vat::parse::parse_workbook(file)? {
             if t.division == "매출" && ["카과", "카면"].contains(&t.original_type.as_str()) {
                 let amount = t.total_amount.to_f64().ok_or("카드 매출 금액을 읽지 못했습니다.")?;
@@ -247,7 +264,14 @@ impl CpcTab {
             }
         }
         self.receive.got = Some(got);
-        self.receive.build(self.card_kind())
+        self.build_received()
+    }
+
+    fn build_received(&mut self) -> Result<(), String> {
+        if !self.receive.build(self.card_kind())? {
+            self.log(format!("⚠️ {}", crate::received::UNLISTED));
+        }
+        Ok(())
     }
 
     /// 기간이나 과세·면세를 바꾸면 받아 둔 한 해 자료에서 다시 고른다.
@@ -255,7 +279,7 @@ impl CpcTab {
         if self.receive.got.is_none() {
             return;
         }
-        self.notice = self.receive.build(self.card_kind()).err().and_then(Notice::bad);
+        self.notice = self.build_received().err().and_then(Notice::bad);
     }
 
     /// 다른 업체를 고르면 앞 업체에서 받은 자료를 쓰지 않는다.
@@ -292,9 +316,9 @@ impl CpcTab {
                     self.receive.got = None;
                     Err(e)
                 }
-                Event::Done { files, todo, trial, .. } => {
+                Event::Done { files, todo, trial, range, .. } => {
                     self.receive.wait = None;
-                    self.receive_done(&files, &todo, trial)
+                    self.receive_done(&files, &todo, trial, range)
                 }
                 _ => continue,
             };
@@ -478,7 +502,8 @@ mod tests {
         }
         assert!(rx.try_recv().unwrap().contains("runVat"));
         tab.receive.wait = None;
-        tab.receive_done(std::slice::from_ref(&input), &[], Trial::Match(2)).unwrap();
+        let year = Some((day(2026, 1, 1), day(2026, 12, 31)));
+        tab.receive_done(std::slice::from_ref(&input), &[], Trial::Match(2), year).unwrap();
         assert_eq!(tab.receive.file.as_ref().map(|f| (f.1, f.2)), Some((3, 2)));
         use cpc::parse::Cell;
         let row = |d: &str, n: f64| (Cell::Text(d.into()), Cell::Number(n));
@@ -526,10 +551,13 @@ mod tests {
                 company: "가상상사".into(),
                 year: 2026,
                 day: day(2026, 12, 30),
+                range: None,
                 trial: Trial::Unknown,
                 sales: vec![],
             });
-            assert!(tab.receive_done(files, &todo, Trial::Match(1)).is_err());
+            assert!(
+                tab.receive_done(files, &todo, Trial::Match(1), Some((day(2026, 1, 1), day(2026, 12, 31)))).is_err()
+            );
             assert!(tab.receive.got.is_none() && tab.source_file().is_none());
         }
     }
@@ -542,10 +570,14 @@ mod tests {
         ledger(&input);
         let ctx = egui::Context::default();
         (tab.term2.mode, tab.term2.whole) = (super::super::TermMode::Whole, "300000".into());
+        let blank = |on| {
+            let (company, trial) = ("가상상사".into(), Trial::Unknown);
+            Some(Got { company, year: 2026, day: on, range: None, trial, sales: vec![] })
+        };
         let receive = |tab: &mut CpcTab, trial| {
-            tab.receive.got =
-                Some(Got { company: "가상상사".into(), year: 2026, day: day(2026, 10, 5), trial, sales: vec![] });
-            tab.receive_done(std::slice::from_ref(&input), &[], trial).unwrap();
+            tab.receive.got = blank(day(2026, 10, 5));
+            let year = Some((day(2026, 1, 1), day(2026, 12, 31)));
+            tab.receive_done(std::slice::from_ref(&input), &[], trial, year).unwrap();
         };
         receive(&mut tab, Trial::Differs);
         tab.start_with(&ctx, |_, _| panic!("다르면 묻지 않고 막는다"));
@@ -566,6 +598,17 @@ mod tests {
         tab.start_with(&ctx, |_, _| panic!("월계가 같으면 묻지 않는다"));
         let done = tab.job.take().unwrap().rx.recv().unwrap();
         assert!(matches!(done.outcome, Err(cpc::Failure::Error(e)) if e.contains("조회 범위")));
+        // 9월에 끝나는 짧은 첫 기수는 12월에 받아도 9월까지만 물은 것이다.
+        tab.receive.span = SECOND_HALF;
+        tab.receive.got = blank(day(2026, 12, 30));
+        let asked = Some((day(2026, 1, 1), day(2026, 9, 30)));
+        tab.receive_done(std::slice::from_ref(&input), &[], Trial::Match(2), asked).unwrap();
+        assert_eq!(covered(&tab), Some((day(2026, 7, 1), day(2026, 9, 30))));
+        tab.start_with(&ctx, |_, _| panic!("월계가 같으면 묻지 않는다"));
+        let done = tab.job.take().unwrap().rx.recv().unwrap();
+        assert!(matches!(done.outcome, Err(cpc::Failure::Error(e)) if e.contains("조회 범위")));
+        tab.receive.got = blank(day(2026, 12, 30));
+        assert!(tab.receive_done(std::slice::from_ref(&input), &[], Trial::Match(2), None).is_err());
         tab.choose_file(input.clone());
         assert_eq!(covered(&tab), None);
     }

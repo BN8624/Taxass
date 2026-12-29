@@ -771,6 +771,7 @@ mod tests {
             results: Default::default(),
             notes: vec![],
             trial: Default::default(),
+            range: None,
         };
         let fetch = |view: &mut Dialog, list: Vec<VatReturn>| {
             view.start(Ok(source()));

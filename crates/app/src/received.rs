@@ -10,8 +10,12 @@ const FOLDERS: [&str; 3] = ["Taxass 급여자료", "Taxass 부가세자료", "Ta
 /// 앱이 이 폴더에 넣은 파일의 상대 경로를 한 줄씩 적는다.
 const LIST: &str = "received.txt";
 
+pub const UNLISTED: &str =
+    "자료는 받았지만 임시 파일 정리 목록에 적지 못했습니다. 다음에 켤 때 받은 엑셀이 앱 폴더에 남을 수 있습니다.";
+
 /// 확장이 넘긴 내용(base64)을 쓴다. path는 확장이 정한 폴더로 시작하는 상대 경로다.
-pub fn store(root: &Path, path: &str, data: &str) -> Result<PathBuf, String> {
+/// 정리 목록에 적지 못했으면 false를 함께 돌려준다. 받은 자료는 그대로 쓴다.
+pub fn store(root: &Path, path: &str, data: &str) -> Result<(PathBuf, bool), String> {
     use base64::Engine;
     let (_, inner) =
         split(Path::new(path)).filter(|(base, _)| base.as_os_str().is_empty()).ok_or("받은 파일 이름을 확인하세요.")?;
@@ -22,13 +26,14 @@ pub fn store(root: &Path, path: &str, data: &str) -> Result<PathBuf, String> {
     let target = root.join(&inner);
     std::fs::create_dir_all(target.parent().unwrap_or(root)).map_err(|e| e.to_string())?;
     std::fs::write(&target, bytes).map_err(|e| e.to_string())?;
-    note(root, &inner);
-    Ok(target)
+    let listed = note(root, &inner);
+    Ok((target, listed))
 }
 
-/// 옮긴 파일은 경로를 새 위치로 바꾼다. 확장이 정한 폴더 밖의 파일은 건드리지 않는다. 옮기지 못한 개수를 돌려준다.
-pub fn adopt(files: &mut [PathBuf], root: &Path) -> usize {
-    let mut left = 0;
+/// 옮긴 파일은 경로를 새 위치로 바꾼다. 확장이 정한 폴더 밖의 파일은 건드리지 않는다. 옮기지 못한 개수와
+/// 옮겼지만 정리 목록에 적지 못한 개수를 돌려준다.
+pub fn adopt(files: &mut [PathBuf], root: &Path) -> (usize, usize) {
+    let (mut left, mut unlisted) = (0, 0);
     for file in files {
         let Some((base, inner)) = split(file) else { continue };
         if !file.is_file() || file.starts_with(root) {
@@ -40,11 +45,11 @@ pub fn adopt(files: &mut [PathBuf], root: &Path) -> usize {
             left += 1;
             continue;
         }
-        note(root, &inner);
+        unlisted += usize::from(!note(root, &inner));
         remove_empty(&base, &inner);
         *file = target;
     }
-    left
+    (left, unlisted)
 }
 
 pub fn clear(root: &Path) {
@@ -64,11 +69,10 @@ pub fn clear(root: &Path) {
     let _ = std::fs::remove_dir(root);
 }
 
-fn note(root: &Path, inner: &Path) {
+fn note(root: &Path, inner: &Path) -> bool {
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(root.join(LIST)) {
-        let _ = writeln!(f, "{}", inner.display());
-    }
+    let list = std::fs::OpenOptions::new().create(true).append(true).open(root.join(LIST));
+    list.and_then(|mut f| writeln!(f, "{}", inner.display())).is_ok()
 }
 
 /// inner가 있던 폴더를 안쪽부터 비어 있을 때만 지운다.
@@ -127,7 +131,7 @@ mod tests {
         let inner = Path::new("Taxass 거래처원장").join("가상 1-2").join("n1").join("가상.xlsx");
         put(&root.join(&inner), "예전");
         let mut files = vec![put(&downloads.join(&inner), "새것")];
-        assert_eq!(adopt(&mut files, &root), 0);
+        assert_eq!(adopt(&mut files, &root), (0, 0));
         assert_eq!(files, [root.join(&inner)]);
         assert_eq!(std::fs::read_to_string(&files[0]).unwrap(), "새것");
         assert_eq!(std::fs::read_dir(&downloads).unwrap().count(), 0);
@@ -140,8 +144,8 @@ mod tests {
     fn a_result_saved_among_the_received_files_survives_the_next_start() {
         let dir = temp("result");
         let root = dir.join("received");
-        let first = store(&root, "Taxass 거래처원장/가상 1-2/n1/가상-계정별원장.xlsx", "UEs=").unwrap();
-        let second = store(&root, "Taxass 거래처원장/가상 1-2/n2/가상-계정별원장.xlsx", "UEs=").unwrap();
+        let first = store(&root, "Taxass 거래처원장/가상 1-2/n1/가상-계정별원장.xlsx", "UEs=").unwrap().0;
+        let second = store(&root, "Taxass 거래처원장/가상 1-2/n2/가상-계정별원장.xlsx", "UEs=").unwrap().0;
         let result = put(&first.with_file_name("전체_거래처원장.xlsx"), "결과");
         let outside = put(&dir.join("가상.xlsx"), "밖");
         let list = root.join(LIST);
@@ -166,7 +170,7 @@ mod tests {
         let gone = downloads.join("Taxass 부가세자료").join("없음.xlsx");
         let up = downloads.join("Taxass 부가세자료").join("..").join("매입매출장.xlsx");
         let mut files = vec![got.clone(), other.clone(), gone.clone(), up.clone()];
-        assert_eq!(adopt(&mut files, &root), 0);
+        assert_eq!(adopt(&mut files, &root), (0, 0));
         assert!(files[0].starts_with(&root) && !got.exists());
         assert_eq!(files[1..], [other.clone(), gone, up]);
         assert!(own.exists() && other.exists());
@@ -176,10 +180,10 @@ mod tests {
     #[test]
     fn handed_over_content_is_written_only_under_the_known_folders() {
         let dir = temp("store");
-        let saved = store(&dir, "Taxass 급여자료/가상 2026/가상-202601.xlsx", "UEsDBA==").unwrap();
+        let saved = store(&dir, "Taxass 급여자료/가상 2026/가상-202601.xlsx", "UEsDBA==").unwrap().0;
         assert_eq!(std::fs::read(&saved).unwrap(), b"PK\x03\x04");
         let mut files = vec![saved.clone()];
-        assert_eq!(adopt(&mut files, &dir), 0);
+        assert_eq!(adopt(&mut files, &dir), (0, 0));
         assert!(files[0] == saved && saved.is_file(), "이미 앱 폴더에 있으면 그대로 둔다");
         for path in [
             "",
@@ -200,12 +204,25 @@ mod tests {
     }
 
     #[test]
+    fn a_file_missing_from_the_cleanup_list_is_still_used_and_reported() {
+        let dir = temp("unlisted");
+        let root = dir.join("received");
+        std::fs::create_dir_all(root.join(LIST)).unwrap();
+        let (saved, listed) = store(&root, "Taxass 급여자료/가상.xlsx", "UEs=").unwrap();
+        assert!(saved.is_file() && !listed);
+        let mut files = vec![put(&dir.join("Taxass 급여자료").join("둘.xlsx"), "x")];
+        assert_eq!(adopt(&mut files, &root), (0, 1));
+        assert!(files[0].starts_with(&root) && files[0].is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_file_that_cannot_move_keeps_its_path() {
         let dir = temp("blocked");
         let root = put(&dir.join("received"), "폴더 자리를 파일이 차지함");
         let file = put(&dir.join("Taxass 급여자료").join("가상.xlsx"), "x");
         let mut files = vec![file.clone()];
-        assert_eq!(adopt(&mut files, &root), 1);
+        assert_eq!(adopt(&mut files, &root), (1, 0));
         assert_eq!(files[0], file);
         assert!(file.exists());
         std::fs::remove_dir_all(&dir).unwrap();

@@ -85,6 +85,7 @@ fn done(files: Vec<PathBuf>, empty: &[u32], results: &[(&str, &str)]) -> Event {
         results: results.iter().map(|(k, s)| (k.to_string(), s.to_string())).collect(),
         notes: vec![],
         trial: Default::default(),
+        range: None,
     }
 }
 

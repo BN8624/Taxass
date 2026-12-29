@@ -205,6 +205,7 @@ fn direct_receipt_chooses_nonzero_accounts_and_runs_the_existing_review() -> Res
         results: Default::default(),
         notes: vec!["가짜 시산표 경고".into()],
         trial: Trial::Noted,
+        range: None,
     });
     let finish = |tab: &mut LedgerTab| {
         frame(tab, &ctx, vec![]);
@@ -246,6 +247,7 @@ fn direct_receipt_chooses_nonzero_accounts_and_runs_the_existing_review() -> Res
             results: Default::default(),
             notes: vec![note.into()],
             trial,
+            range: None,
         });
         finish(&mut tab);
         let shown = frame(&mut tab, &ctx, vec![]);

@@ -262,6 +262,8 @@ pub enum Event {
         /// 거래처원장 받기에서 위하고 합계잔액시산표와 맞춰 본 결과 문장. 결과 화면 안내에 붙인다.
         notes: Vec<String>,
         trial: Trial,
+        /// 매입매출장을 실제로 물은 첫날과 끝날. 다른 받기에는 없다. [CPC-D02]
+        range: Option<(NaiveDate, NaiveDate)>,
     },
     /// 받는 중에 멈췄다(탭이 닫힘 등).
     Failed(String),
@@ -348,6 +350,10 @@ fn parse(v: &Value) -> Option<Result<Event, Hello>> {
                 (Some("differs"), _) => Trial::Differs,
                 (Some("unchecked"), _) => Trial::Noted,
                 _ => Trial::Unknown,
+            },
+            range: {
+                let day = |k: &str| NaiveDate::parse_from_str(v["range"][k].as_str()?, "%Y%m%d").ok();
+                day("from").zip(day("to")).filter(|(from, to)| from <= to)
             },
             empty: v["empty"]
                 .as_array()
@@ -1026,21 +1032,29 @@ impl Link {
                                 msg["path"].as_str().unwrap_or_default(),
                                 msg["data"].as_str().unwrap_or_default(),
                             );
-                            let _ = c.tx.send(json!({"type":"fileSaved", "token":msg["token"], "file":saved.ok()}).to_string());
+                            let file = saved.as_ref().ok().map(|(path, _)| path);
+                            let _ = c.tx.send(json!({"type":"fileSaved", "token":msg["token"], "file":file}).to_string());
+                            if matches!(saved, Ok((_, false))) {
+                                s.events.push(Event::Log { text: crate::received::UNLISTED.into(), bad: true });
+                            }
                         }
                         continue;
                     }
                     let mut parsed = parse(&msg);
                     // 늦은 답이라 반영하지 않더라도 다운로드 폴더에는 남기지 않는다.
-                    if let Some(Ok(Event::Done { files, .. })) = &mut parsed
-                        && crate::received::adopt(files, &self.received) > 0
-                        && s.waiting.is_some()
-                        && msg["id"].as_u64() == Some(s.next_id)
-                    {
-                        s.events.push(Event::Log {
-                            text: "받은 엑셀을 옮기지 못해 다운로드 폴더에 남았습니다.".into(),
-                            bad: false,
-                        });
+                    if let Some(Ok(Event::Done { files, .. })) = &mut parsed {
+                        let (left, unlisted) = crate::received::adopt(files, &self.received);
+                        if s.waiting.is_some() && msg["id"].as_u64() == Some(s.next_id) {
+                            if left > 0 {
+                                s.events.push(Event::Log {
+                                    text: "받은 엑셀을 옮기지 못해 다운로드 폴더에 남았습니다.".into(),
+                                    bad: false,
+                                });
+                            }
+                            if unlisted > 0 {
+                                s.events.push(Event::Log { text: crate::received::UNLISTED.into(), bad: true });
+                            }
+                        }
                     }
                     match parsed {
                         Some(Ok(mut e)) if s.active == Some(id) && s.waiting.is_some() && msg["id"].as_u64() == Some(s.next_id) => {
@@ -1151,7 +1165,7 @@ mod tests {
         );
         assert_eq!(
             parse(
-                r#"{"type":"done","files":["C:\\d\\가짜-202401.xlsx"],"todo":["퇴직소득"],"empty":[0,3,13,4],"results":{"retirement":"check","daily":7},"notes":["맞음"],"trial":{"state":"match","accounts":4}}"#
+                r#"{"type":"done","files":["C:\\d\\가짜-202401.xlsx"],"todo":["퇴직소득"],"empty":[0,3,13,4],"results":{"retirement":"check","daily":7},"notes":["맞음"],"trial":{"state":"match","accounts":4},"range":{"from":"20240101","to":"20240930"}}"#
             ),
             Some(Ok(Event::Done {
                 files: vec![PathBuf::from(r"C:\d\가짜-202401.xlsx")],
@@ -1160,6 +1174,10 @@ mod tests {
                 empty: vec![0, 3, 4],
                 notes: vec!["맞음".into()],
                 trial: Trial::Match(4),
+                range: Some((
+                    NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
+                    NaiveDate::from_ymd_opt(2024, 9, 30).unwrap(),
+                )),
             }))
         );
         assert!(matches!(
@@ -1651,6 +1669,7 @@ mod tests {
                     results: [("exits".into(), "none".into())].into(),
                     notes: vec![],
                     trial: Trial::Unknown,
+                    range: None,
                 },
             ]
         );

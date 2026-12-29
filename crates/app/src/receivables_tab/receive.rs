@@ -191,6 +191,7 @@ mod tests {
             empty: vec![],
             results: Default::default(),
             trial: Trial::Unknown,
+            range: None,
             notes: vec![],
         });
         let got = r.poll(&w).unwrap().unwrap();
@@ -209,6 +210,7 @@ mod tests {
             empty: vec![],
             results: Default::default(),
             trial: Trial::Match(1),
+            range: None,
             notes: vec![],
         }]);
         let w = Wehago { link: Arc::new(link), extension: Ok(PathBuf::new()), register_error: None };

@@ -409,7 +409,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (job.returns && (msg.todo?.length || !job.booked)) return failJob(job.error || "신고서를 가져오지 못했습니다.");
     const { id, files } = job;
     job = null;
-    send({ id, type: "done", files, todo: msg.todo || [], empty: msg.empty || [], results: msg.results || {}, notes: msg.notes || [], trial: msg.trial });
+    send({ id, type: "done", files, todo: msg.todo || [], empty: msg.empty || [], results: msg.results || {}, notes: msg.notes || [], trial: msg.trial, range: msg.range });
   } else if (msg.type === "leaving") {
     failJob("위하고 화면이 닫히거나 새로고침되었습니다. 다시 받아 주세요.");
   } else if (msg.type === "siteChanged") {

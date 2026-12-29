@@ -117,38 +117,26 @@ pub(crate) fn source_sheet(bytes: &[u8]) -> Result<Table, String> {
         open_workbook_auto_from_rs(Cursor::new(bytes)).map_err(|e| format!("엑셀 파일을 열 수 없습니다: {e}"))?;
     let names = book.sheet_names();
     let single = names.len() == 1;
-    let mut found = None;
+    // 머리글이 첫 줄이든 조회기간 같은 머리말 아래든 시트마다 따로 찾는다.
+    let mut sheets = vec![];
     for name in &names {
         let range = book.worksheet_range(name).map_err(|e| format!("시트를 읽을 수 없습니다: {e}"))?;
-        let mut rows = range.rows().map(|r| r.iter().map(to_cell).collect());
-        let mut table = Table::from_grid(rows.next().into_iter().collect());
-        if !single && table.source_columns().is_err() {
-            continue;
+        let mut grid: Vec<Vec<Cell>> = range.rows().map(|r| r.iter().map(to_cell).collect()).collect();
+        let head = (0..grid.len().min(PREFACE + 1))
+            .find(|&i| Table::from_grid(vec![grid[i].clone()]).source_columns().is_ok());
+        if head.is_some() || single {
+            let rows = grid.split_off(head.unwrap_or(0));
+            sheets.push((name, Table { period: preface_period(&grid), ..Table::from_grid(rows) }));
         }
-        if let Some((prev, _)) = found {
-            return Err(format!("자료 시트가 둘 이상입니다({prev}, {name}). 한 시트만 담은 원본을 선택하세요."));
-        }
-        table.rows = rows.filter(|r: &Vec<Cell>| r.iter().any(|c| !c.is_empty())).collect();
-        found = Some((name, table));
     }
-    // 첫 줄이 머리글인 시트가 없을 때만 조회기간 같은 머리말 아래의 머리글을 찾는다.
-    if found.as_ref().is_none_or(|(_, table)| table.source_columns().is_err()) {
-        let mut below = vec![];
-        for name in &names {
-            let range = book.worksheet_range(name).map_err(|e| format!("시트를 읽을 수 없습니다: {e}"))?;
-            let grid: Vec<Vec<Cell>> = range.rows().map(|r| r.iter().map(to_cell).collect()).collect();
-            let head = (1..grid.len().min(PREFACE + 1))
-                .find(|&i| Table::from_grid(vec![grid[i].clone()]).source_columns().is_ok());
-            if let Some(i) = head {
-                let period = preface_period(&grid[..i]);
-                below.push((name, Table { period, ..Table::from_grid(grid[i..].to_vec()) }));
-            }
-        }
-        if let [(a, _), (b, _), ..] = below.as_slice() {
+    // 머리글만 있는 시트는 세지 않는다. 읽지 못한 값이라도 줄이 있으면 자료 시트다.
+    if sheets.iter().any(|(_, table)| !table.rows.is_empty()) {
+        sheets.retain(|(_, table)| !table.rows.is_empty());
+        if let [(a, _), (b, _), ..] = sheets.as_slice() {
             return Err(format!("자료 시트가 둘 이상입니다({a}, {b}). 한 시트만 담은 원본을 선택하세요."));
         }
-        found = below.pop().or(found);
     }
+    let mut found = sheets.into_iter().next();
     if let Some((_, table)) = &mut found
         && let Ok((date, _)) = table.source_columns()
         && uses_1904(bytes)
@@ -364,6 +352,73 @@ mod tests {
         ] {
             assert_eq!(read(unsure).period, None, "{unsure:?}");
         }
+    }
+
+    #[test]
+    fn every_sheet_is_checked_wherever_its_headers_are() {
+        let read = |sheets: &[&[&[&str]]]| {
+            let mut wb = Workbook::new();
+            for rows in sheets {
+                let ws = wb.add_worksheet();
+                for (r, row) in rows.iter().enumerate() {
+                    ws.write_row(r as u32, 0, row.iter().copied()).unwrap();
+                }
+            }
+            source_sheet(&wb.save_to_buffer().unwrap())
+        };
+        const HEAD: &[&str] = &["전표일자", "합계"];
+        const TERM: &[&str] = &["조회기간 2026-07-01 ~ 2026-12-31"];
+        let plain: &[&[&str]] = &[HEAD, &["2026-07-05", "1000"]];
+        let titled: &[&[&str]] = &[TERM, HEAD, &["2026-08-05", "2000"]];
+        for both in [[plain, titled], [titled, plain], [plain, plain], [titled, titled]] {
+            assert!(read(&both).unwrap_err().contains("자료 시트가 둘 이상"));
+        }
+        // 머리글만 있거나 자료 표가 아닌 시트는 막지 않는다.
+        for other in [&[HEAD][..], &[TERM, HEAD], &[&["안내"], &["메모"]], &[]] {
+            for sheets in [[titled, other], [other, titled]] {
+                let table = read(&sheets).unwrap();
+                assert!(table.rows.len() == 1 && table.period.is_some());
+            }
+        }
+        for unread in [["날짜 모름", "1000"], ["2026-08-05", "금액 모름"]] {
+            assert!(read(&[plain, &[TERM, HEAD, &unread]]).is_err(), "읽지 못한 거래 줄도 거래 줄이다");
+        }
+        assert!(read(&[&[HEAD], &[TERM, HEAD]]).unwrap().rows.is_empty());
+    }
+
+    #[test]
+    fn a_transaction_outside_the_written_period_is_not_distributed() {
+        let run = |title: &str, date: &str| {
+            let mut wb = Workbook::new();
+            let ws = wb.add_worksheet();
+            ws.write_row(0, 0, [title]).unwrap();
+            ws.write_row(1, 0, ["전표일자", "합계"]).unwrap();
+            ws.write_row(2, 0, ["2026-03-05", "200000"]).unwrap();
+            ws.write_row(3, 0, [date, "200000"]).unwrap();
+            let table = source_sheet(&wb.save_to_buffer().unwrap()).unwrap();
+            let req = crate::run::Request {
+                file_name: "a.xlsx".into(),
+                taxable: true,
+                periods: vec![crate::run::Period { start_month: 1, end_month: 6, amount: 100_000 }],
+                covered: None,
+                unit_250: false,
+                unit: 1000,
+                min_amount: 0,
+                max_amount: 0,
+                item: String::new(),
+                tax_code: "17".into(),
+                base_account: String::new(),
+                other_account: String::new(),
+            };
+            crate::run::run(&req, &table, &|| false).outcome
+        };
+        let title = "조회기간 2026-01-01 ~ 2026-06-30";
+        assert!(run(title, "2026-06-30").is_ok());
+        for date in ["2025-03-05", "2026-07-01"] {
+            assert!(run(title, date).unwrap_err().message().contains(date));
+        }
+        let unknown = run("매입매출장", "2025-03-05").unwrap();
+        assert!(unknown.notes.iter().any(|n| n.contains("조회 범위 미확인")));
     }
 
     #[test]
