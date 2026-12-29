@@ -1180,6 +1180,8 @@ impl PayrollTab {
         }
         Some(if self.offices.is_empty() {
             "원장만 받으려면 급여 자료를 먼저 받아 장부를 만드세요."
+        } else if self.show_setup && self.offices.iter().any(|o| o.code == self.code.trim()) {
+            "원장만 받으려면 연도를 확인하고 위의 ‘장부 열기’를 누르세요."
         } else {
             "원장만 받으려면 위의 ‘저장한 업체 열기’에서 장부를 먼저 여세요."
         })

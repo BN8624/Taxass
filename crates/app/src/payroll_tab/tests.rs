@@ -1388,6 +1388,12 @@ fn ledger_only_without_a_book_says_why_receive_is_off() {
     let why = "원장만 받으려면 위의 ‘저장한 업체 열기’에서 장부를 먼저 여세요.";
     let seen = texts(&mut t);
     assert!(seen.iter().any(|s| s == why), "{seen:?}");
+    t.pick_office(employee("001"));
+    t.show_setup = true;
+    let seen = texts(&mut t);
+    let next = "원장만 받으려면 연도를 확인하고 위의 ‘장부 열기’를 누르세요.";
+    assert!(seen.iter().any(|s| s == next) && seen.iter().any(|s| s == "장부 열기"), "{seen:?}");
+    assert!(!seen.iter().any(|s| s == why), "{seen:?}");
     t.chosen[0] = true;
     assert!(t.tax_needs_book().is_none());
 }
