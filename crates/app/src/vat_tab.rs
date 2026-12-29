@@ -665,12 +665,11 @@ impl VatTab {
     fn update_status(&mut self) {
         let Some(p) = &self.processed else { return };
         let r = &p.result;
-        let in_period = r.rows.iter().filter(|x| x.in_period).count();
         self.status = format!(
             "{} · 업종 {} · 기간 안 {}건 · 불공 후보 {}건",
             r.period.map(|x| x.label()).unwrap_or_else(|| "과세기간 없음".into()),
             r.profile.name,
-            money(Decimal::from(in_period)),
+            money(Decimal::from(r.in_period_count())),
             money(Decimal::from(r.candidates.len()))
         );
     }

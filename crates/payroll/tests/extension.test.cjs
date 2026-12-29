@@ -1808,6 +1808,7 @@ test("거래처원장: 누락·다른 업체·잘못된 금액·서버 실패면
   for (const change of [
     d => d[ACCOUNT_PRINT].tables.DataTable.splice(-2),
     d => d[OPENING_PRINT].tables.aaa = [],
+    d => delete d[OPENING_PRINT].tables.aaa,
     d => d[OPENING_PRINT].parameter["@@NM_COMP"] = "다른가상상사",
     d => d[ACCOUNT_PRINT].parameter["@@CO_NM"] = "회사명:다른가상상사",
     d => d[OPENING_PRINT].parameter["@@YYYY"] = "년도 : 1999년",
@@ -1861,12 +1862,12 @@ test("거래처원장: Taxass에서 정한 업체와 기수가 다르면 목록�
   assert.equal(s.calls.length, 2);
 });
 
-test("거래처원장: 기중에 생긴 계정만 고르면 거래처별 이월이 비어도 된다", async () => {
+for (const [shape, empty] of [["비어도", t => t.aaa = []], ["표째 없어도", t => delete t.aaa]]) test(`거래처원장: 기중에 생긴 계정만 고르면 거래처별 이월이 ${shape} 된다`, async () => {
   const b = await vatBrowser();
   const s = ledgerServer(b, "20261001", "20270930", d => {
     d[ACCOUNT_LIST] = [];
     d[ACCOUNT_PRINT].tables.DataTable = [{...d[ACCOUNT_PRINT].tables.DataTable[1], ...ACCOUNTS[2], mn_balance: 700, nm_remark: "[월계]"}];
-    d[OPENING_PRINT].tables.aaa = [];
+    empty(d[OPENING_PRINT].tables);
   });
   const found = await ledgerProbe(b);
   assert.equal(found.accounts.every(a => a.amount === 0), true);

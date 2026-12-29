@@ -298,6 +298,11 @@ pub struct ProcessingResult {
 }
 
 impl ProcessingResult {
+    /// 복수거래를 나눈 줄이 아니라 원장의 거래로 센다. [VAT-D04]
+    pub fn in_period_count(&self) -> i64 {
+        self.rows.iter().filter(|r| r.in_period).map(|r| r.count).sum()
+    }
+
     pub fn layout_of(&self, block: &str) -> Option<&Vec<Column>> {
         self.layout.iter().find(|(b, _)| *b == block).map(|(_, c)| c)
     }
@@ -920,7 +925,7 @@ fn process(
         information_row("기간 안 상세 거래 건수", sheets(&mut in_rows()), ""),
         information_row(
             "기간 밖 제외 건수",
-            int(excluded.len()),
+            sheets(&mut excluded.iter().map(|&i| &rows[i])),
             &excluded_months.into_iter().collect::<Vec<_>>().join(", "),
         ),
         information_row("틀에 없어 기타로 넣은 계정 예외", int(override_notes.len()), &override_notes.join(", ")),

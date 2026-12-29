@@ -2010,7 +2010,9 @@
     const yyyy = /(\d{4})\s*년?\s*$/.exec(words(opening.parameter["@@YYYY"]))?.[1];
     if (yyyy !== year && yyyy !== to.slice(0, 4)) throw new ApiError("초기이월 연도가 기수와 다릅니다.");
     const rows = list(ledger?.tables?.DataTable, "계정별 원장");
-    const balances = list(opening?.tables?.aaa, "거래처별 초기이월");
+    // 고른 계정에 거래처별 이월이 하나도 없으면 위하고가 aaa 표를 보내지 않는다. 이월 합계가 있는 계정이 섞이면 누락이다.
+    const noCarry = opening?.tables?.aaa == null && codes.every(c => accounts.get(c).amount === 0);
+    const balances = noCarry ? [] : list(opening?.tables?.aaa, "거래처별 초기이월");
     const account = (r) => {
       const code = accountCode(r);
       if (!codes.includes(code) || !words(r.nm_acctit).trim()) throw new ApiError("선택하지 않았거나 이름이 없는 계정입니다.");

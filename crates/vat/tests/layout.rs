@@ -128,6 +128,24 @@ fn compound_purchase_counts_once_on_the_largest_account_and_divides_amounts() {
 }
 
 #[test]
+fn compound_purchases_count_once_inside_and_outside_the_period() {
+    let split = |code: &str, amount: i64| Split { code: code.into(), name: "계정".into(), supply: amount.into() };
+    let mut inside = t(1, "과세", 1000, 100, "");
+    inside.splits = vec![split("153", 800), split("830", 200)];
+    let mut outside = inside.clone();
+    outside.row_id = "S:2".into();
+    outside.date = NaiveDate::from_ymd_opt(2026, 5, 5).unwrap();
+    outside.month = "2026-05".into();
+    let all = [inside, outside, t(3, "과세", 10, 1, "830")];
+    let first = vat::core::available_periods(&["2026-02".to_string()])[0];
+    let r = process_transactions(&all, &basic("기본"), Some(first)).unwrap();
+    assert_eq!((r.rows.len(), r.in_period_count()), (5, 2));
+    let shown = |name: &str| format!("{:?}", r.validation.iter().find(|c| c.check == name).unwrap().actual);
+    assert_eq!(shown("기간 안 상세 거래 건수"), "Int(2)");
+    assert_eq!(shown("기간 밖 제외 건수"), "Int(1)");
+}
+
+#[test]
 fn saved_summary_follows_the_agreed_order_headings_and_positions() {
     let rows = [t(1, "과세", 100, 10, ""), t(2, "카과", 100, 10, "830"), t(3, "카면", 40, 0, "153")];
     let bytes = vat::workbook_bytes(&process_transactions(&rows, &basic("기본"), None).unwrap()).unwrap();
