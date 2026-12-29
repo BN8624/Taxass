@@ -297,7 +297,7 @@ fn payout_review_obeys_cutoff_preserves_partner_order_and_flags_partial_data() -
     assert_eq!(cards.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["삼성카드", "국민카드", "농협카드"]);
     assert_eq!(cards[1].scheduled, Some(Daily::from([(day(30), 120)])));
     assert_eq!(cards[1].status, Status::Matched);
-    assert_eq!(cards[2].status, Status::Difference);
+    assert_eq!((cards[2].balance, &cards[2].status), (None, &Status::NoLedger));
     assert_eq!(compare_payouts(&partners, day(1), rows, [], Some("미확인"))?[1].status, Status::Check);
     let late = LateCancel { trade: day(27), bought: after, amount: -430 };
     let cards = compare_payouts(&partners, day(1), rows, [("KB카드", late.clone())], None)?;

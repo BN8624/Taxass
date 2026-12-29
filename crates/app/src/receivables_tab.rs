@@ -545,6 +545,7 @@ fn show_unassigned(ui: &mut Ui, rows: &[Unassigned]) {
 fn reason(status: &Status) -> (&'static str, Color32, Color32) {
     match status {
         Status::Difference => ("금액 차이", style::ERROR, style::ERROR_SOFT),
+        Status::NoLedger => ("원장 없음", style::ERROR, style::ERROR_SOFT),
         Status::NeedDetails => ("자료 필요", style::ACCENT, style::ACCENT_SOFT),
         Status::MissingPurchases => ("매입내역 부족", style::ACCENT, style::ACCENT_SOFT),
         Status::Check => ("입금 확인", Color32::from_rgb(128, 78, 0), Color32::from_rgb(255, 244, 200)),
@@ -757,6 +758,7 @@ mod tests {
         let line = summary(&[&card], true);
         assert!(line.contains("미지정 제외") && line.contains("100원") && line.contains("90원"));
         assert_eq!(reason(&card.status).0, "금액 차이");
+        assert_eq!(reason(&Status::NoLedger).0, "원장 없음");
         card.late_cancels = vec![receivables::LateCancel {
             trade: "2026-11-22".parse().unwrap(),
             bought: "2026-12-18".parse().unwrap(),

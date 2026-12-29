@@ -461,7 +461,7 @@ pub fn compare_payouts<'a>(
             let status = match balance {
                 None => {
                     issues.push("원장에 없는 카드사입니다.".into());
-                    super::Status::Difference
+                    super::Status::NoLedger
                 }
                 Some(n) if n != sum => {
                     issues.push(format!("지급예정액과 원장 잔액 차이 {}원", sum - n));

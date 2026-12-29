@@ -133,7 +133,7 @@ fn compare(
     };
     let mut cards = receivables::compare_payouts(balances, month, rows, late, warning)?;
     if !data.missing.is_empty() && !manual_confirmed {
-        for card in cards.iter_mut().filter(|c| c.status == Status::Difference && c.balance.is_some()) {
+        for card in cards.iter_mut().filter(|c| c.status == Status::Difference) {
             card.status = Status::MissingPurchases;
         }
     }

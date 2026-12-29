@@ -100,10 +100,6 @@ impl Taxass {
     }
 
     fn update_ui(&mut self, ui: &mut egui::Ui) {
-        // 파일을 바꾸는 도중에 창이 닫히면 실행 파일이 없는 채로 남을 수 있다.
-        if self.update.installing() && ui.ctx().input(|i| i.viewport().close_requested()) {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        }
         let working = self.is_working();
         if self.update.ui(ui, working) {
             // 새 버전은 이 프로세스가 끝나기를 기다리고 있다.
@@ -111,12 +107,25 @@ impl Taxass {
         }
     }
 
+    /// 최소화한 창을 닫을 때는 `ui`가 돌지 않으므로 `logic`에서 막는다. 묻는 창이 보이도록 창을 되돌린다. [EXT-D14]
+    fn guard_close(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        let ask = !self.close_anyway && (self.confirm_close || self.zeropay.is_working());
+        self.confirm_close |= ask;
+        // 파일을 바꾸는 도중에 창이 닫히면 실행 파일이 없는 채로 남을 수 있다.
+        if ask || self.update.installing() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if ctx.input(|i| i.viewport().minimized == Some(true)) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        }
+    }
+
     /// 제로페이 작업 중에 창을 닫으면 제로페이 창과 받기가 멈추므로 한 번 묻는다. 받은 구간은 저장돼 있어 이어서 받을 수 있다.
     fn confirm_close_ui(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.close_anyway && self.zeropay.is_working() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirm_close = true;
-        }
         if !self.confirm_close {
             return;
         }
@@ -187,6 +196,7 @@ impl eframe::App for Taxass {
         self.vat.tick(ctx);
         self.ledger.tick(ctx);
         self.receivables.tick();
+        self.guard_close(ctx);
         if self.payroll.is_busy() || self.vat.is_busy() || self.ledger.is_busy() || self.receivables.is_busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }

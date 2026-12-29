@@ -16,6 +16,8 @@ pub enum Status {
     /// 매입내역에 빠진 날이 있어 차액을 원장 차이로 볼 수 없음
     MissingPurchases,
     Difference,
+    /// 매입내역에는 있으나 원장에 없는 카드사
+    NoLedger,
 }
 
 pub struct Review {
@@ -155,7 +157,9 @@ impl Book {
             issues.push(reason);
         }
         let scheduled = external.then_some(self.scheduled);
-        let status = if let Some(detail) = &scheduled {
+        let status = if self.totals.is_none() {
+            Status::NoLedger
+        } else if let Some(detail) = &scheduled {
             let diff = detail.values().sum::<i64>() - balance;
             if !consistent {
                 Status::Difference
