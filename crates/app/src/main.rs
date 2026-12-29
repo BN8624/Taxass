@@ -54,6 +54,7 @@ impl Taxass {
     fn new(cc: &eframe::CreationContext<'_>, files: Vec<std::path::PathBuf>) -> Self {
         startup::mark_started();
         style::install(&cc.egui_ctx);
+        payroll_link::update_extension();
         let mut app = Self {
             screen: Screen::Home,
             payroll: payroll_tab::PayrollTab::default(),

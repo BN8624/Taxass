@@ -618,7 +618,7 @@ pub fn started() -> Instant {
     *STARTED.get_or_init(Instant::now)
 }
 
-/// 급여 화면을 처음 열 때 한 번 파이프를 연다.
+/// 앱이 켜질 때(`update_extension`)나 위하고 화면을 처음 열 때 한 번 파이프를 연다.
 pub fn start() -> Arc<Link> {
     LINK.get_or_init(|| {
         started();
@@ -639,6 +639,18 @@ pub fn start() -> Arc<Link> {
         link
     })
     .clone()
+}
+
+/// 도우미를 이미 쓰는 PC면 앱이 켜질 때 새 확장 파일을 풀고 연결을 열어, 업데이트 뒤 위하고 화면에 들어가지 않아도
+/// 브라우저의 도우미가 새 버전으로 바뀌게 한다. 쓴 적 없는 PC에는 파일도 등록도 만들지 않는다. [EXT-D16]
+pub fn update_extension() {
+    if in_use(&crate::paths::extension_dir()) {
+        std::thread::spawn(shared);
+    }
+}
+
+fn in_use(extension: &std::path::Path) -> bool {
+    extension.join("manifest.json").is_file()
 }
 
 /// 급여·부가세 화면이 같이 쓰는 확장 연결. 처음 부른 화면이 확장 파일을 풀고 파이프를 연다.
@@ -1103,6 +1115,15 @@ mod tests {
         assert!(LINK.get().is_none());
         assert_eq!(w.link.browser(), None);
         assert!(Arc::ptr_eq(&w.link, &shared().link));
+    }
+
+    #[test]
+    fn only_a_pc_that_has_the_extension_updates_it_at_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let extension = dir.path().join("payroll_extension");
+        assert!(!in_use(&extension));
+        payroll::extension::write_extension(&extension).unwrap();
+        assert!(in_use(&extension));
     }
 
     #[test]
