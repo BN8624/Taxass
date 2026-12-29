@@ -43,7 +43,7 @@ pub(super) fn collect(db: &Path, id: Option<&str>, date: NaiveDate, full: bool) 
         out: PathBuf::new(),
         site_url: cardsales::BASE_URL.into(),
         browser: settings::load().browser,
-        companies: credentials::load(&credentials::default_path())?.companies,
+        companies: credentials::load(&credentials::DOC)?.companies,
     };
     if job.browser == cardsales::browser::BrowserKind::Extension {
         let bridge = cardsales::bridge::start();
@@ -162,7 +162,7 @@ fn compare(
     Ok((cards, serde_json::to_string(&details)?))
 }
 
-use crate::{paths::cardsales_database, style, widgets};
+use crate::{paths::database, style, widgets};
 use eframe::egui::{self, Ui};
 use std::thread::JoinHandle;
 
@@ -206,7 +206,7 @@ struct Kept {
 
 impl Panel {
     pub fn new(balances: Option<Balances>, month: NaiveDate, company: Option<(String, String)>) -> Self {
-        Self::with_database(cardsales_database(), balances, month, company)
+        Self::with_database(database(), balances, month, company)
     }
 
     fn with_database(

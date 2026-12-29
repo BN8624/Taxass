@@ -439,7 +439,7 @@ impl Default for VatTab {
     fn default() -> Self {
         let mut tab = Self {
             view: View::default(),
-            store: SettingsStore::new(crate::paths::companies_file()),
+            store: SettingsStore::new(crate::paths::companies()),
             companies: BTreeMap::new(),
             company: String::new(),
             file: None,

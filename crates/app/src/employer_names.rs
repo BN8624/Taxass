@@ -1,27 +1,25 @@
 //! 급여·소득 집계의 업체명. 급여대장 파일명의 사업장명마다 결과 엑셀 A1에 쓸
 //! 정식 업체명을 기억한다.
 //!
-//! 파일 형식(`payroll_employers.json`): `{ "파일명의 사업장명": "결과 엑셀에 쓸 업체명" }`
+//! 파일 형식(`payroll_employers`): `{ "파일명의 사업장명": "결과 엑셀에 쓸 업체명" }`
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
-use crate::paths;
+use storage::Doc;
 
 pub struct EmployerNames {
-    path: PathBuf,
+    doc: Doc,
 }
 
 impl EmployerNames {
-    pub fn new(path: PathBuf) -> Self {
-        Self { path }
+    pub fn new(doc: impl Into<Doc>) -> Self {
+        Self { doc: doc.into() }
     }
 
     /// 기억한 업체명들. 파일이 없으면 비어 있고, 읽을 수 없거나 형식이 틀리면 오류다.
     fn load(&self) -> Result<BTreeMap<String, String>, String> {
-        let Some(text) = paths::read_settings(&self.path)? else { return Ok(BTreeMap::new()) };
-        serde_json::from_str(&text)
-            .map_err(|e| format!("업체명 파일 형식이 올바르지 않습니다({}): {e}", self.path.display()))
+        let Some(text) = self.doc.read_text()? else { return Ok(BTreeMap::new()) };
+        serde_json::from_str(&text).map_err(|e| format!("업체명 형식이 올바르지 않습니다({}): {e}", self.doc))
     }
 
     /// 기억한 업체명. 없거나 파일을 읽을 수 없으면 파일명의 사업장명 그대로.
@@ -43,7 +41,7 @@ impl EmployerNames {
             all.insert(file_name.to_string(), employer.to_string());
         }
         let text = serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?;
-        paths::write_settings(&self.path, &text)
+        self.doc.write(text.as_bytes())
     }
 }
 

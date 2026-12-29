@@ -64,7 +64,7 @@ fn write_report(text: &str) -> Option<PathBuf> {
     dirs.into_iter().map(|d| d.join("Taxass-오류.txt")).find(|p| std::fs::write(p, &body).is_ok())
 }
 
-fn show_error(text: &str) {
+pub fn show_error(text: &str) {
     let report = write_report(text);
     let heading = if STARTED.load(Ordering::SeqCst) {
         "Taxass에 오류가 생겨 종료합니다. 저장하지 않은 결과는 다시 만들어야 합니다."

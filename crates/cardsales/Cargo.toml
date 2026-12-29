@@ -8,6 +8,7 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+storage = { path = "../storage" }
 taxass-money = { path = "../money" }
 rusqlite = { version = "0.37", features = ["bundled"] }
 anyhow = "1"

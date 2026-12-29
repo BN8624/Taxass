@@ -497,7 +497,11 @@ impl Updater {
         if self.frames < SHOWN_FRAMES {
             self.frames += 1;
             if self.frames == SHOWN_FRAMES {
-                shown();
+                // 확인 표시를 못 쓰면 다음에 켤 때 예전 자료로 다시 옮겨 새 작업이 사라진다. 될 때까지 다시 쓴다. [APP-D06]
+                match storage::confirm() {
+                    Ok(()) => shown(),
+                    Err(_) => self.frames -= 1,
+                }
             }
             ctx.request_repaint();
         }

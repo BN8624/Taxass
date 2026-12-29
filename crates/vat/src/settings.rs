@@ -2,9 +2,11 @@
 //! 원본과 같은 `data/companies.json` 형식으로 읽고 쓴다.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Map, Value, json};
+
+use storage::Doc;
 
 use crate::profiles::INDUSTRIES;
 
@@ -140,21 +142,19 @@ impl CompanySettings {
     }
 }
 
-/// 업체 설정 파일(`data/companies.json`)
+/// 업체 설정(`data/companies.json` 형식의 문서)
 pub struct SettingsStore {
-    pub path: PathBuf,
+    pub doc: Doc,
 }
 
 impl SettingsStore {
-    pub fn new(path: impl AsRef<Path>) -> Self {
-        Self { path: path.as_ref().to_path_buf() }
+    pub fn new(doc: impl Into<Doc>) -> Self {
+        Self { doc: doc.into() }
     }
 
     pub fn load_all(&self) -> Result<BTreeMap<String, CompanySettings>, String> {
-        if !self.path.exists() {
-            return Ok(BTreeMap::new());
-        }
-        let text = std::fs::read_to_string(&self.path).map_err(|e| format!("업체 설정을 읽을 수 없습니다: {e}"))?;
+        let text = self.doc.read_text().map_err(|e| format!("업체 설정을 읽을 수 없습니다: {e}"))?;
+        let Some(text) = text else { return Ok(BTreeMap::new()) };
         // 최상위가 업체명 → 설정 객체가 아니면 오류다(빈 목록으로 보면 다음 저장 때 덮어쓴다).
         let raw: Map<String, Value> =
             serde_json::from_str(&text).map_err(|e| format!("업체 설정 파일이 올바르지 않습니다: {e}"))?;
@@ -187,7 +187,7 @@ impl SettingsStore {
     /// 다른 설정 파일(예: 원본 Tally의 data/companies.json)의 업체를 합친다.
     /// 이미 있는 업체명은 건드리지 않는다. (추가한 업체, 건너뛴 업체)를 돌려준다.
     pub fn import(&self, other: impl AsRef<Path>) -> Result<(Vec<String>, Vec<String>), String> {
-        let incoming = SettingsStore::new(other).load_all()?;
+        let incoming = SettingsStore::new(other.as_ref()).load_all()?;
         let mut companies = self.load_all()?;
         let (mut added, mut skipped) = (Vec::new(), Vec::new());
         for (name, c) in incoming {
@@ -205,21 +205,12 @@ impl SettingsStore {
     }
 
     fn write_all(&self, companies: &BTreeMap<String, CompanySettings>) -> Result<(), String> {
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("업체 설정 폴더를 만들 수 없습니다: {e}"))?;
-        }
         let mut payload = Map::new();
         for (name, c) in companies {
             payload.insert(name.clone(), c.to_json());
         }
         let text = serde_json::to_string_pretty(&Value::Object(payload)).expect("JSON");
-        // 임시 파일에 다 쓴 뒤 바꿔 넣는다. 쓰는 도중에 멈춰도 원래 설정 파일이 남는다.
-        let tmp = self.path.with_extension(format!("json.{}.tmp", std::process::id()));
-        let result = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &self.path));
-        if result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        result.map_err(|e| format!("업체 설정을 저장할 수 없습니다: {e}"))
+        self.doc.write(text.as_bytes()).map_err(|e| format!("업체 설정을 저장할 수 없습니다: {e}"))
     }
 
     pub fn get(&self, name: &str) -> Result<CompanySettings, String> {
@@ -247,7 +238,7 @@ mod tests {
         )
         .unwrap();
         store.save(&s).unwrap();
-        let text = std::fs::read_to_string(&store.path).unwrap();
+        let text = store.doc.read_text().unwrap().unwrap();
         assert!(text.contains("\"account_overrides\": {\n      \"899\": \"도급\",\n      \"777\": \"기타\""), "{text}");
         assert_eq!(store.get("가상").unwrap(), s);
         std::fs::remove_dir_all(&dir).ok();
@@ -283,7 +274,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("companies.json");
         std::fs::write(&path, "[]").unwrap();
-        let store = SettingsStore::new(&path);
+        let store = SettingsStore::new(path.as_path());
         assert!(store.load_all().is_err());
         assert!(store.save(&CompanySettings::basic("가", "기본").unwrap()).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "[]");

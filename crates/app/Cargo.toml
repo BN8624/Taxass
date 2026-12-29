@@ -12,6 +12,7 @@ name = "Taxass"
 path = "src/main.rs"
 
 [dependencies]
+storage = { path = "../storage" }
 cpc = { path = "../cpc" }
 payroll = { path = "../payroll" }
 vat = { path = "../vat" }

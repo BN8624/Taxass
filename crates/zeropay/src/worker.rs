@@ -57,14 +57,15 @@ fn emit(update: &Update) {
     }
 }
 
-/// 제로페이 자료 폴더: `%LOCALAPPDATA%\ZeroPayDesktop`(원본 앱과 같은 곳이라 등록한 업체·로그인이 이어진다).
-/// `TAXASS_ZEROPAY_DIR`을 주면 그 폴더를 쓴다(시험용).
-fn data_dir() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("TAXASS_ZEROPAY_DIR") {
-        return Ok(PathBuf::from(dir));
+/// 받은 파일과 업체별 브라우저 자료를 두는 폴더: `%LOCALAPPDATA%\ZeroPayDesktop`(원본 앱과 같은 곳이라 로그인이 이어진다).
+/// `TAXASS_ZEROPAY_DIR`을 주면 업체·작업 상태까지 그 폴더에 둔다(시험용).
+fn open_store() -> Result<Store> {
+    if let Some(dir) = std::env::var_os("TAXASS_ZEROPAY_DIR").map(PathBuf::from) {
+        let doc = dir.join("state.json").into();
+        return Store::open(dir, doc);
     }
     let root = std::env::var_os("LOCALAPPDATA").context("Windows 앱 저장 위치를 찾지 못했습니다.")?;
-    Ok(PathBuf::from(root).join("ZeroPayDesktop"))
+    Store::open(PathBuf::from(root).join("ZeroPayDesktop"), crate::DOC)
 }
 
 /// 작업 프로세스 진입점. 시작하지 못하면 그 이유를 화면에 보내고 끝난다.
@@ -75,7 +76,7 @@ pub fn run() {
 }
 
 fn start() -> Result<()> {
-    let store = Store::open(data_dir()?)?;
+    let store = open_store()?;
     let state = store.load()?;
     let folder = state.job.as_ref().map(|job| job.folder.clone()).unwrap_or_else(|| {
         std::env::var_os("USERPROFILE")

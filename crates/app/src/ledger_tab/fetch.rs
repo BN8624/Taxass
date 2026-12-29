@@ -54,7 +54,7 @@ fn cutoff_ui(ui: &mut egui::Ui, site: &LedgerSite, cutoff: &mut Option<NaiveDate
 impl LedgerTab {
     pub fn connect(&mut self) {
         self.wehago.get_or_insert_with(payroll_link::shared);
-        self.companies = vat::SettingsStore::new(crate::paths::companies_file())
+        self.companies = vat::SettingsStore::new(crate::paths::companies())
             .load_all()
             .map(|all| all.into_keys().collect())
             .unwrap_or_default();

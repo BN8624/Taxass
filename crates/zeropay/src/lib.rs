@@ -18,6 +18,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// 업체와 작업 상태를 두는 문서
+pub const DOC: storage::Doc = storage::Doc::Shared("zeropay");
+
 /// 작업 프로세스를 띄울 때 주는 인자
 pub const WORKER_ARG: &str = "--zeropay-worker";
 

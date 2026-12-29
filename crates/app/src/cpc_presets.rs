@@ -1,13 +1,12 @@
 //! 건별산출 업체별 기본값. 업체마다 과세·면세를 나눠 마지막으로 성공한 실행의 옵션을 기억한다.
 //!
-//! 파일 형식(`cpc_presets.json`): `{ "업체명": { "과세": { "item": "건축자재", ... }, "면세": {...} } }`
+//! 파일 형식(`cpc_presets`): `{ "업체명": { "과세": { "item": "건축자재", ... }, "면세": {...} } }`
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
 
-use crate::paths;
+use storage::Doc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preset {
@@ -52,19 +51,19 @@ impl Preset {
 }
 
 pub struct PresetStore {
-    path: PathBuf,
+    doc: Doc,
 }
 
 impl PresetStore {
-    pub fn new(path: PathBuf) -> Self {
-        Self { path }
+    pub fn new(doc: impl Into<Doc>) -> Self {
+        Self { doc: doc.into() }
     }
 
     /// 기억한 기본값들. 파일이 없으면 비어 있고, 읽을 수 없거나 형식이 틀리면 오류다.
     fn load(&self) -> Result<BTreeMap<String, Value>, String> {
-        let Some(text) = paths::read_settings(&self.path)? else { return Ok(BTreeMap::new()) };
+        let Some(text) = self.doc.read_text()? else { return Ok(BTreeMap::new()) };
         let all: Map<String, Value> = serde_json::from_str(&text)
-            .map_err(|e| format!("건별산출 기본값 파일 형식이 올바르지 않습니다({}): {e}", self.path.display()))?;
+            .map_err(|e| format!("건별산출 기본값 형식이 올바르지 않습니다({}): {e}", self.doc))?;
         Ok(all.into_iter().collect())
     }
 
@@ -81,7 +80,7 @@ impl PresetStore {
         }
         entry.as_object_mut().expect("object").insert(mode(taxable).into(), preset.to_json());
         let text = serde_json::to_string_pretty(&Value::Object(all.into_iter().collect())).expect("JSON");
-        paths::write_settings(&self.path, &text)
+        self.doc.write(text.as_bytes())
     }
 }
 

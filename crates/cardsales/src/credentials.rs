@@ -1,13 +1,13 @@
-// 예전에 등록해 둔 상호별 cardsales.or.kr 아이디 목록(Windows DPAPI로 암호화된 파일)을 읽어, 아이디로 상호 이름을 찾게 하는 모듈
-use std::path::{Path, PathBuf};
-
+// 예전에 등록해 둔 상호별 cardsales.or.kr 아이디 목록(Windows DPAPI로 암호화된 문서)을 읽어, 아이디로 상호 이름을 찾게 하는 모듈
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use storage::Doc;
 
 /// 이 앱 전용 추가 엔트로피: 같은 Windows 계정의 다른 프로그램이 엔트로피 없이 복호화하지 못하게 한다.
 #[cfg(windows)]
 const ENTROPY: &[u8] = b"card_sales/cardsales.or.kr/login/v1";
-const FILE_NAME: &str = "companies.dat";
+/// 기본 저장 위치(예전 %LOCALAPPDATA%\card_sales\companies.dat)
+pub const DOC: Doc = Doc::Shared("card_companies");
 
 /// 상호 하나의 로그인 정보. 로그인은 사이트 화면에서 사용자가 직접 하므로 아이디만 쓴다.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -74,29 +74,15 @@ impl Store {
     }
 }
 
-/// 기본 저장 위치: %LOCALAPPDATA%\card_sales\companies.dat
-pub fn default_path() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("card_sales").join(FILE_NAME)
-}
-
 #[cfg(test)]
-pub fn save(path: &Path, store: &Store) -> Result<()> {
-    let plain = serde_json::to_vec(store)?;
-    let sealed = dpapi::protect(&plain)?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(path, sealed).with_context(|| format!("{} 저장 실패", path.display()))
+pub fn save(doc: &Doc, store: &Store) -> Result<()> {
+    let sealed = dpapi::protect(&serde_json::to_vec(store)?)?;
+    doc.write(&sealed).map_err(anyhow::Error::msg)
 }
 
-/// 저장된 상호 목록. 파일이 없으면 빈 목록.
-pub fn load(path: &Path) -> Result<Store> {
-    let sealed = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Store::default()),
-        Err(e) => return Err(e).with_context(|| format!("{} 읽기 실패", path.display())),
-    };
+/// 저장된 상호 목록. 없으면 빈 목록.
+pub fn load(doc: &Doc) -> Result<Store> {
+    let Some(sealed) = doc.read().map_err(anyhow::Error::msg)? else { return Ok(Store::default()) };
     let plain = dpapi::unprotect(&sealed)
         .context("저장된 로그인 정보를 풀 수 없습니다 (다른 Windows 계정에서 저장했을 수 있습니다)")?;
     serde_json::from_slice(&plain).context("저장된 로그인 정보 형식이 잘못됐습니다")
@@ -182,24 +168,25 @@ mod tests {
     use super::*;
 
     #[cfg(windows)]
-    fn temp_path(tag: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("card_sales_cred_{tag}_{}", std::process::id())).join(FILE_NAME)
+    fn temp_path(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("card_sales_cred_{tag}_{}", std::process::id())).join("companies.dat")
     }
 
     #[cfg(windows)]
     #[test]
     fn round_trips_and_is_not_plaintext() {
         let path = temp_path("rt");
-        assert_eq!(load(&path).unwrap(), Store::default());
+        let doc = Doc::from(path.as_path());
+        assert_eq!(load(&doc).unwrap(), Store::default());
         let mut store = Store::default();
         let mut first = Company::new("테스트치과", "test_user").unwrap();
         first.password = "pä$$-wörd 123".into();
         store.upsert(first);
         store.upsert(Company::new("둘째의원", "second").unwrap());
-        save(&path, &store).unwrap();
+        save(&doc, &store).unwrap();
         let raw = std::fs::read(&path).unwrap();
         assert!(!raw.windows(9).any(|w| w == b"test_user"));
-        assert_eq!(load(&path).unwrap(), store);
+        assert_eq!(load(&doc).unwrap(), store);
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 

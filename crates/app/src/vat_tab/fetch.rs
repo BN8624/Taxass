@@ -608,7 +608,7 @@ mod tests {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct/가상상사-매입매출장-2026.xlsx");
         tab.finish(vec![input], vec![], Trial::Match(2)).unwrap();
         assert!(tab.check_current("저장하").is_ok());
-        std::fs::write(&tab.store.path, b"[").unwrap();
+        tab.store.doc.write(b"[").unwrap();
         assert!(tab.check_current("저장하").is_err());
     }
 }

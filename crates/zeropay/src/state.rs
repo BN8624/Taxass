@@ -1,7 +1,6 @@
 // 제로페이 업체·작업 상태(조회 구간과 처리 결과)를 저장하고, 업체 로그인 정보를 Windows DPAPI로 잠가 두는 모듈
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -9,6 +8,7 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{Months, NaiveDate};
 use serde::{Deserialize, Serialize};
+use storage::Doc;
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -196,13 +196,15 @@ impl Status {
     }
 }
 
+/// 업체·작업 상태는 `doc`에, 받은 파일과 업체별 브라우저 자료는 `root` 폴더에 둔다.
 pub struct Store {
     pub root: PathBuf,
+    doc: Doc,
     _lock: fs::File,
 }
 
 impl Store {
-    pub fn open(root: PathBuf) -> Result<Self> {
+    pub fn open(root: PathBuf, doc: Doc) -> Result<Self> {
         fs::create_dir_all(&root)?;
         let mut options = fs::OpenOptions::new();
         options.create(true).truncate(false).read(true).write(true);
@@ -212,37 +214,26 @@ impl Store {
         let lock = options.open(root.join("app.lock")).context(
             "제로페이 자료 폴더를 열 수 없습니다. 예전 제로페이 앱이 켜져 있으면 알림 영역에서 종료한 뒤 다시 시도하세요.",
         )?;
-        Ok(Self { root, _lock: lock })
+        Ok(Self { root, doc, _lock: lock })
     }
 
     pub fn load(&self) -> Result<State> {
-        match fs::read(self.root.join("state.json")) {
-            Ok(bytes) => {
-                let mut state: State =
-                    serde_json::from_slice(&bytes).context("저장된 업체와 작업을 읽지 못했습니다.")?;
-                if let Some(job) = &mut state.job
-                    && job.output.is_none()
-                {
-                    for segment in &mut job.segments {
-                        if matches!(segment.status, Status::File(_)) && segment.source_digest.is_none() {
-                            segment.status = Status::Queued;
-                        }
-                    }
+        let Some(bytes) = self.doc.read().map_err(anyhow::Error::msg)? else { return Ok(State::default()) };
+        let mut state: State = serde_json::from_slice(&bytes).context("저장된 업체와 작업을 읽지 못했습니다.")?;
+        if let Some(job) = &mut state.job
+            && job.output.is_none()
+        {
+            for segment in &mut job.segments {
+                if matches!(segment.status, Status::File(_)) && segment.source_digest.is_none() {
+                    segment.status = Status::Queued;
                 }
-                Ok(state)
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
-            Err(error) => Err(error.into()),
         }
+        Ok(state)
     }
 
     pub fn save(&self, state: &State) -> Result<()> {
-        let mut file = tempfile::NamedTempFile::new_in(&self.root)?;
-        serde_json::to_writer(&mut file, state)?;
-        file.flush()?;
-        file.as_file().sync_all()?;
-        file.persist(self.root.join("state.json"))?;
-        Ok(())
+        self.doc.write(&serde_json::to_vec(state)?).map_err(anyhow::Error::msg)
     }
 
     pub fn download_dir(&self, job: Uuid) -> Result<PathBuf> {
@@ -331,7 +322,7 @@ mod tests {
     #[test]
     fn saved_job_resumes_only_unfinished_periods() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = Store::open(dir.path().to_owned())?;
+        let store = Store::open(dir.path().to_owned(), dir.path().join("state.json").into())?;
         let shop = Shop { id: Uuid::new_v4(), name: "테스트 매장".into(), secret: None, portal_key: None };
         let mut job = Job::new(
             Period { from: date("2026-01-01"), to: date("2026-06-30") },
@@ -349,7 +340,7 @@ mod tests {
     #[test]
     fn legacy_resume_requeues_only_files_without_receipts() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = Store::open(dir.path().to_owned())?;
+        let store = Store::open(dir.path().to_owned(), dir.path().join("state.json").into())?;
         let shop = Shop { id: Uuid::nil(), name: String::new(), secret: None, portal_key: None };
         let period = Period::from_months("2026-01", "2026-09")?;
         let mut job = Job::new(period, dir.path().into(), std::slice::from_ref(&shop))?;
@@ -369,7 +360,7 @@ mod tests {
     #[test]
     fn old_registration_needs_confirmation_and_keeps_the_portal_pair_after_reload() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = Store::open(dir.path().into())?;
+        let store = Store::open(dir.path().into(), dir.path().join("state.json").into())?;
         let mut shop: Shop = serde_json::from_value(serde_json::json!({"id": Uuid::nil(), "name":"", "secret":null}))?;
         for reply in ["selected", "pending", "cancel", r#"bound:{"business":"","store":"a"}"#] {
             assert!(shop.verified_portal_key(reply).is_err());

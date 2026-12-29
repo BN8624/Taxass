@@ -3,22 +3,65 @@
 //! - Windows: `%APPDATA%\Taxass`
 //! - 그 밖: `$XDG_CONFIG_HOME/taxass` 또는 `~/.config/taxass`
 //!
-//! 예전처럼 실행 파일 옆 `data/companies.json`이 있고 새 위치에 아직 설정이 없으면 처음 한 번 가져온다.
-//! 앱 이름이 TaxLoom이던 때의 설정 폴더(`%APPDATA%\TaxLoom` 등)도 새 위치에 파일이 없으면 처음 한 번 가져온다.
+//! 저장 자료는 이 폴더의 `taxass.sqlite3` 하나에 둔다([APP-D06], `storage`). 예전 파일은 처음 켤 때 한 번 옮긴다.
 
 use std::path::{Path, PathBuf};
 
-pub fn cardsales_database() -> PathBuf {
-    app_data_dir().join("cardsales-v1.sqlite3")
+use storage::{Doc, Sources};
+
+/// 저장 자료를 모두 두는 파일
+pub fn database_file() -> PathBuf {
+    app_data_dir().join("taxass.sqlite3")
+}
+
+/// 옮겨 올 예전 파일들. 앱 이름이 TaxLoom이던 때의 폴더와 실행 파일 옆 `data`도 본다.
+pub fn old_sources() -> Sources {
+    let local = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
+    let (new, old) = (app_data_dir(), data_dir("TaxLoom", "taxloom"));
+    let either = |name: &str| vec![new.join(name), old.join(name)];
+    let mut companies = either("companies.json");
+    // 첫 자리가 비었을 때만 쓰던 순서 그대로: TaxLoom 폴더, 그다음 실행 파일 옆.
+    companies.extend(std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("data").join("companies.json"))));
+    let payroll = if cfg!(windows) { local.join("Taxass") } else { new.clone() };
+    Sources {
+        databases: vec![payroll.join("payroll-v1.sqlite3"), new.join("cardsales-v1.sqlite3")],
+        docs: vec![
+            ("companies", companies),
+            ("cpc_presets", either("cpc_presets.json")),
+            ("payroll_employers", either("payroll_employers.json")),
+            ("card_settings", vec![local.join("card_sales").join("settings.json")]),
+            ("card_companies", vec![local.join("card_sales").join("companies.dat")]),
+            ("zeropay", vec![local.join("ZeroPayDesktop").join("state.json")]),
+        ],
+    }
+}
+
+/// `storage::init`이 끝난 뒤에만 쓴다.
+pub fn database() -> PathBuf {
+    #[cfg(test)]
+    prepare_for_tests();
+    storage::path().expect("storage::init")
+}
+
+fn shared(name: &'static str) -> Doc {
+    #[cfg(test)]
+    prepare_for_tests();
+    Doc::Shared(name)
+}
+
+/// 시험이 사용자의 저장 자료를 열지 않게 한다.
+#[cfg(test)]
+fn prepare_for_tests() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let path = std::env::temp_dir().join(format!("taxass-tests-{}.sqlite3", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        storage::init(&path, &Sources::default()).unwrap();
+    });
 }
 
 pub fn app_data_dir() -> PathBuf {
     data_dir("Taxass", "taxass")
-}
-
-/// 앱 이름이 바뀌기 전 설정 폴더
-fn old_data_dir() -> PathBuf {
-    data_dir("TaxLoom", "taxloom")
 }
 
 fn data_dir(windows: &str, unix: &str) -> PathBuf {
@@ -36,30 +79,17 @@ fn data_dir(windows: &str, unix: &str) -> PathBuf {
     PathBuf::from("data")
 }
 
-/// 설정 파일 경로. 새 위치에 없고 예전 이름의 폴더에 있으면 처음 한 번 복사해 온다.
-fn settings_file(name: &str) -> PathBuf {
-    let path = app_data_dir().join(name);
-    copy_if_missing(&old_data_dir().join(name), &path);
-    path
+pub fn companies() -> Doc {
+    shared("companies")
 }
 
-pub fn companies_file() -> PathBuf {
-    let path = settings_file("companies.json");
-    if let Some(old) =
-        std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("data").join("companies.json")))
-    {
-        copy_if_missing(&old, &path);
-    }
-    path
+pub fn cpc_presets() -> Doc {
+    shared("cpc_presets")
 }
 
-pub fn cpc_presets_file() -> PathBuf {
-    settings_file("cpc_presets.json")
-}
-
-/// 급여·소득 집계 업체명(파일명의 사업장명 → 결과 엑셀 업체명) 파일
-pub fn payroll_employers_file() -> PathBuf {
-    settings_file("payroll_employers.json")
+/// 급여·소득 집계 업체명(파일명의 사업장명 → 결과 엑셀 업체명)
+pub fn payroll_employers() -> Doc {
+    shared("payroll_employers")
 }
 
 /// 'Taxass 도우미' 확장 프로그램(급여·카드매출)을 풀어 둘 폴더(크롬에 이 폴더를 설치한다).
@@ -97,29 +127,6 @@ pub fn payroll_host_dir() -> PathBuf {
     }
 }
 
-/// 설정 파일을 읽는다. 파일이 없으면 None. 읽을 수 없으면 오류로 돌려 저장할 때 덮어쓰지 않게 한다.
-pub fn read_settings(path: &Path) -> Result<Option<String>, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("설정 파일을 읽을 수 없습니다({}): {e}", path.display())),
-    }
-}
-
-/// 설정 파일을 쓴다. 임시 파일에 다 쓴 뒤 바꿔 넣으므로 쓰는 도중에 멈춰도 원래 파일이 남는다.
-pub fn write_settings(path: &Path, text: &str) -> Result<(), String> {
-    let fail = |e: std::io::Error| format!("설정 파일을 저장할 수 없습니다({}): {e}", path.display());
-    let dir = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir).map_err(fail)?;
-    let tmp =
-        dir.join(format!(".{}.{}.tmp", path.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
-    let result = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result.map_err(fail)
-}
-
 /// 경로가 달라도 하드 링크 등으로 같은 파일을 가리키면 원본 저장을 막는다.
 pub fn same_file(target: &Path, source: &Path) -> bool {
     same_file::is_same_file(target, source).unwrap_or(false)
@@ -128,17 +135,6 @@ pub fn same_file(target: &Path, source: &Path) -> bool {
 /// 저장 창에 미리 넣을 파일 이름의 한 부분(업체명 등). Windows 파일 이름에 쓸 수 없는 글자는 `_`로 바꾼다.
 pub fn file_name_part(text: &str) -> String {
     text.chars().map(|c| if c.is_control() || r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect()
-}
-
-fn copy_if_missing(old: &Path, target: &Path) {
-    if !target.exists()
-        && old != target
-        && old.exists()
-        && let Some(dir) = target.parent()
-        && std::fs::create_dir_all(dir).is_ok()
-    {
-        let _ = std::fs::copy(old, target);
-    }
 }
 
 #[cfg(test)]
@@ -158,24 +154,6 @@ mod tests {
         let linked = same_file(&alias, &source);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(linked);
-    }
-
-    #[test]
-    fn copy_if_missing_brings_the_old_file_once_and_never_overwrites() {
-        let dir = std::env::temp_dir().join(format!("copy-if-missing-{}", std::process::id()));
-        let old = dir.join("TaxLoom").join("companies.json");
-        let new = dir.join("Taxass").join("companies.json");
-        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
-        std::fs::write(&old, "예전").unwrap();
-        copy_if_missing(&old, &new);
-        assert_eq!(std::fs::read_to_string(&new).unwrap(), "예전");
-        std::fs::write(&old, "다시 바뀐 예전").unwrap();
-        std::fs::write(&new, "새로 저장").unwrap();
-        copy_if_missing(&old, &new);
-        assert_eq!(std::fs::read_to_string(&new).unwrap(), "새로 저장");
-        copy_if_missing(&dir.join("없음.json"), &dir.join("Taxass").join("다른.json"));
-        assert!(!dir.join("Taxass").join("다른.json").exists());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

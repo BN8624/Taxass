@@ -1,4 +1,4 @@
-// 화면 설정(저장 폴더, 브라우저)을 %LOCALAPPDATA%\card_sales\settings.json 에 보관하는 모듈
+// 화면 설정(저장 폴더, 브라우저)을 저장 파일의 `card_settings` 문서에 보관하는 모듈
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -13,24 +13,17 @@ pub struct Settings {
     pub browser: BrowserKind,
 }
 
-fn path() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("card_sales").join("settings.json")
-}
+const DOC: storage::Doc = storage::Doc::Shared("card_settings");
 
 /// 설정을 읽는다. 없거나 깨졌으면 기본값.
 pub fn load() -> Settings {
-    std::fs::read(path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    DOC.read().ok().flatten().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 /// 설정을 저장한다. 실패해도 앱 동작에는 영향이 없으므로 무시한다.
 pub fn save(s: &Settings) {
-    let p = path();
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     if let Ok(b) = serde_json::to_vec_pretty(s) {
-        let _ = std::fs::write(p, b);
+        let _ = DOC.write(&b);
     }
 }
 

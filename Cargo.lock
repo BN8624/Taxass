@@ -768,6 +768,7 @@ dependencies = [
  "scraper",
  "serde",
  "serde_json",
+ "storage",
  "taxass-money",
  "tempfile",
  "tokio",
@@ -5128,6 +5129,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
+name = "storage"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "tempfile",
+]
+
+[[package]]
 name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5339,6 +5348,7 @@ dependencies = [
  "same-file",
  "serde_json",
  "sha2 0.11.3",
+ "storage",
  "tempfile",
  "tokio",
  "ureq",
@@ -5822,6 +5832,7 @@ dependencies = [
  "rust_xlsxwriter",
  "serde",
  "serde_json",
+ "storage",
  "taxass-money",
  "ttf-parser",
  "zip",
@@ -7160,6 +7171,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "storage",
  "tao",
  "taxass-money",
  "tempfile",

@@ -203,7 +203,7 @@ impl Default for PayrollTab {
             semiannual: true,
             deferred: false,
             employer: String::new(),
-            employers: EmployerNames::new(paths::payroll_employers_file()),
+            employers: EmployerNames::new(paths::payroll_employers()),
             period: Period::All,
             view: View::Sources,
             status: String::new(),
@@ -343,13 +343,7 @@ impl PayrollTab {
         if self.db.is_some() {
             return Ok(());
         }
-        #[cfg(windows)]
-        let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("로컬 사용자 폴더를 확인할 수 없습니다.")?)
-            .join("Taxass");
-        #[cfg(not(windows))]
-        let dir = paths::app_data_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let db = Store::open(&dir.join("payroll-v1.sqlite3"))?;
+        let db = Store::open(&paths::database())?;
         self.offices = db.offices()?;
         self.db = Some(db);
         Ok(())

@@ -213,7 +213,7 @@ impl CardTab {
         if settings.out_dir.is_none() {
             settings.out_dir = Some(default_out_dir());
         }
-        let store = match credentials::load(&credentials::default_path()) {
+        let store = match credentials::load(&credentials::DOC) {
             Ok(s) => s,
             Err(e) => {
                 self.log.push(format!("상호 목록을 읽지 못했습니다: {e:#}"));
@@ -241,7 +241,7 @@ impl CardTab {
     }
 
     fn refresh_accounts(&mut self) {
-        match Archive::open(&crate::paths::cardsales_database()).and_then(|a| a.accounts()) {
+        match Archive::open(&crate::paths::database()).and_then(|a| a.accounts()) {
             Ok(list) => self.accounts = list,
             Err(e) => self.last = Some(Err(format!("{e:#}"))),
         }
@@ -288,7 +288,7 @@ impl CardTab {
             browser: self.ready().settings.browser,
             companies: self.ready().store.companies.clone(),
         };
-        let database = crate::paths::cardsales_database();
+        let database = crate::paths::database();
         let full = self.full;
         if online && self.kind == Kind::Deposit {
             self.rx = Some(spawn_job(ctx.clone(), move |log| async move {
@@ -878,7 +878,7 @@ impl CardTab {
         let mut enabled = self.period_problem().is_none();
         if self.online() && enabled {
             let (id, full) = if self.kind == Kind::Deposit { ("", true) } else { (self.selected.as_str(), self.full) };
-            let database = crate::paths::cardsales_database();
+            let database = crate::paths::database();
             enabled = self.preview.show(ui, &database, id, self.from, self.to, full);
         } else if !self.online() {
             enabled &= !self.selected.is_empty();

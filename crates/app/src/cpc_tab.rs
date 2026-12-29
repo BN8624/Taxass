@@ -129,7 +129,7 @@ impl CpcTab {
             logs: Vec::new(),
             job: None,
             pending_save: None,
-            presets: PresetStore::new(crate::paths::cpc_presets_file()),
+            presets: PresetStore::new(crate::paths::cpc_presets()),
             companies: Vec::new(),
             company: String::new(),
             preset_note: String::new(),
@@ -193,7 +193,7 @@ impl CpcTab {
     }
 
     pub fn refresh_companies(&mut self) {
-        let store = vat::SettingsStore::new(crate::paths::companies_file());
+        let store = vat::SettingsStore::new(crate::paths::companies());
         match store.load_all() {
             Ok(all) => {
                 self.companies = all.into_keys().collect();

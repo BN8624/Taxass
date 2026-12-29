@@ -273,6 +273,7 @@ fn main() {
     // 제로페이 화면이 띄운 작업 프로세스: 제로페이 창을 열고 받기를 진행한다.
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some(zeropay::WORKER_ARG) {
+        let _ = storage::attach(&paths::database_file());
         zeropay::worker::run();
         return;
     }
@@ -284,6 +285,12 @@ fn main() {
         update::shown();
         return;
     }
+    // 실패하면 창을 띄우지 않고 끝낸다. 업데이트 직후면 쓰던 버전으로 되돌아간다. [APP-D05] [APP-D06]
+    if let Err(e) = storage::init(&paths::database_file(), &paths::old_sources()) {
+        startup::show_error(&e);
+        return;
+    }
+    std::thread::spawn(|| storage::backup(&chrono::Local::now().format("%Y-%m-%d").to_string()));
     received::clear(&paths::received_dir());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
