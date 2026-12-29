@@ -186,31 +186,28 @@ pub fn selected<'a>(report: &'a Report, keys: &[String]) -> Result<Vec<&'a Resul
     Ok(found)
 }
 
+fn name_part(text: &str) -> String {
+    let safe = |ch: char| {
+        if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '"' | '<' | '>' | '|' | '?' | '*') { '_' } else { ch }
+    };
+    text.chars().take(42).map(safe).collect()
+}
+
 /// 고른 거래처 원장의 전달용 엑셀과 저장 파일 이름.
 pub fn ledger_xlsx(report: &Report, keys: &[String]) -> Result<(Vec<u8>, String)> {
     report.check_output()?;
     let chosen = selected(report, keys)?;
     let first = &chosen[0].vendor;
     let stem = if chosen.iter().all(|r| r.vendor.code == first.code) {
-        let vendor: String = first
-            .name
-            .chars()
-            .take(42)
-            .map(|ch| {
-                if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '"' | '<' | '>' | '|' | '?' | '*') {
-                    '_'
-                } else {
-                    ch
-                }
-            })
-            .collect();
-        format!("{}_{}_거래처원장", first.code, vendor)
+        format!("{}_{}_거래처원장", first.code, name_part(&first.name))
     } else if chosen.len() == report.rows.len() {
         "전체_거래처원장".into()
     } else {
         "선택_거래처원장".into()
     };
-    let name = format!("{stem}_{}.xlsx", report.period.end.format("%Y-%m"));
+    let company = name_part(report.company.trim());
+    let owner = if company.is_empty() { company } else { format!("{company}_") };
+    let name = format!("{owner}{stem}_{}.xlsx", report.period.end.format("%Y-%m"));
     Ok((output::excel(report, &chosen)?, name))
 }
 
@@ -285,9 +282,9 @@ mod tests {
         let report = analyzed();
         let (bytes, name) = ledger_xlsx(&report, &keys(&[RECENT])).unwrap();
         assert!(bytes.starts_with(b"PK"));
-        assert_eq!(name, "000789_검증 거래처_거래처원장_2026-11.xlsx");
+        assert_eq!(name, "출력검증_000789_검증 거래처_거래처원장_2026-11.xlsx");
         let (_, name) = ledger_xlsx(&report, &keys(&[RECENT, OPENING])).unwrap();
-        assert_eq!(name, "선택_거래처원장_2026-11.xlsx");
+        assert_eq!(name, "출력검증_선택_거래처원장_2026-11.xlsx");
 
         let html = print_page(&report, &keys(&[RECENT])).unwrap();
         assert!(html.contains("[000789] 검증 거래처"));
@@ -305,7 +302,7 @@ mod tests {
         // 전체 원장: 유형별 거래 다음 이상거래.
         let every = keys(&[RECENT, OPENING, TRUNCATED]);
         let (bytes, name) = ledger_xlsx(&report, &every).unwrap();
-        assert_eq!(name, "전체_거래처원장_2026-11.xlsx");
+        assert_eq!(name, "출력검증_전체_거래처원장_2026-11.xlsx");
         assert_eq!(sheets(bytes), ["000789 112 검증 거래처", "000123 108 이월 거래처", "000456 112 절사 거래처",]);
         let html = print_page(&report, &every).unwrap();
         for vendor in ["[000789] 검증 거래처", "[000123] 이월 거래처", "[000456] 절사 거래처"] {
@@ -322,7 +319,7 @@ mod tests {
         assert_eq!(report.rows[0].balance, fixture::LARGE_BALANCE);
         let every: Vec<_> = report.rows.iter().map(|row| row.vendor.key()).collect();
         let (bytes, name) = ledger_xlsx(&report, &every)?;
-        assert_eq!(name, fixture::LARGE_EXPORT);
+        assert!(name.ends_with(fixture::LARGE_EXPORT), "{name}");
         fixture::check_large_export(bytes)
     }
 
@@ -331,7 +328,7 @@ mod tests {
         let [ledger, openings] = fixture::books("A/B:C*?").unwrap();
         let report = review_files(vec![ledger, openings]).unwrap();
         let (_, name) = ledger_xlsx(&report, &keys(&[RECENT])).unwrap();
-        assert_eq!(name, "000789_A_B_C___거래처원장_2026-11.xlsx");
+        assert_eq!(name, "출력검증_000789_A_B_C___거래처원장_2026-11.xlsx");
     }
 
     #[test]
