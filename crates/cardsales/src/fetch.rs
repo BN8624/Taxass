@@ -1,12 +1,14 @@
 // 브라우저(에고라이트 또는 크롬·엣지)에 로그인돼 있는 계정의 매입내역을 기간별로 받아 양식 xlsx로 저장하는 받기 흐름 (진행 상황은 log 콜백으로 알림)
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, Result, bail};
 
 use crate::archive::Archive;
 use crate::browser::{Browser, BrowserKind, FetchRequest, FetchResult, REQUEST_GAP};
 use crate::credentials::Company;
+use crate::deposit::{self, Deposit};
 use crate::period::{DaySummary, MAX_ROWS_PER_REQUEST, Month, MonthRange, chunk_days, month_ranges};
 use crate::sheet;
 use crate::site::{self, MerchantGroup};
@@ -88,6 +90,24 @@ pub struct SyncOptions<'a> {
     pub database: &'a Path,
     pub expected: Option<&'a str>,
     pub full: bool,
+    /// 확인한 로그인 계정의 저장 키. 중간에 실패해도 받은 데까지 내보낼 수 있게 알린다.
+    pub seen: &'a OnceLock<String>,
+}
+
+/// from부터 빠진 날 없이 이어서 저장된 마지막 달(to까지만 본다). 첫 달부터 빠졌으면 None.
+pub fn received_through(database: &Path, id: &str, from: Month, to: Month) -> Result<Option<Month>> {
+    saved_through(&Archive::open(database)?, id, &month_ranges(from, to, yesterday()?)?)
+}
+
+fn saved_through(db: &Archive, id: &str, ranges: &[MonthRange]) -> Result<Option<Month>> {
+    let mut last = None;
+    for range in ranges {
+        if !db.summary(id, range.start, range.end)?.missing.is_empty() {
+            break;
+        }
+        last = Some(range.month);
+    }
+    Ok(last)
 }
 
 pub async fn fetch(job: &FetchJob, options: SyncOptions<'_>, log: &(dyn Fn(String) + Sync)) -> Result<FetchOutput> {
@@ -112,7 +132,7 @@ pub(crate) async fn fetch_using(
     yesterday: chrono::NaiveDate,
 ) -> Result<FetchOutput> {
     let path = job.out.join("test.sqlite3");
-    let options = SyncOptions { database: &path, expected: None, full: false };
+    let options = SyncOptions { database: &path, expected: None, full: false, seen: &OnceLock::new() };
     let (account, all, ranges) = collect(browser, job, options, log, yesterday).await?;
     export(job, account, &all, &ranges, log)
 }
@@ -126,23 +146,14 @@ async fn collect(
 ) -> Result<(Account, Vec<sheet::Record>, Vec<MonthRange>)> {
     let ranges = month_ranges(job.from, job.to, yesterday)?;
     let work = tempfile::tempdir()?;
-    // 1) 브라우저에 로그인돼 있는 계정 확인 (로그인은 사용자가 미리 해 둔다)
-    log(format!("{}에 로그인된 계정을 확인합니다...", job.browser.label()));
-    let probe = browser.run(&[], true, false).await?;
-    let group = pick_group(&probe.groups)?.clone();
-    let company = company_for(&job.companies, probe.member_id.as_deref()).map(|c| c.name.clone());
-    let account = Account { group_code: group.code.clone(), id: probe.member_id, group: group.name.clone(), company };
-    log(format!("로그인 계정: {} / 가맹점그룹: {}", account.id.as_deref().unwrap_or("?"), group.name));
-
+    let (account, group) = sign_in(&mut browser, job, options.expected, log).await?;
     let id = account.storage_key()?;
-    if options.expected.is_some_and(|wanted| wanted != id) {
-        bail!("로그인된 카드매출 계정과 선택한 업체가 다릅니다.");
-    }
     let mut db = Archive::open(options.database)?;
     db.register(&id, &account.display())?;
+    let _ = options.seen.set(id.clone());
     let plan = db.plan(&id, &ranges, options.full)?;
     if !plan.is_empty() {
-        log(format!("사이트에 부담을 주지 않게 요청 사이에 {}초씩 쉬며 받습니다.", REQUEST_GAP.as_secs()));
+        log(gap_note());
     }
     let mut held = vec![];
     for (i, range) in plan.iter().enumerate() {
@@ -167,6 +178,155 @@ async fn collect(
         ));
     }
     Ok((account, saved.records, ranges))
+}
+
+/// 브라우저에 로그인돼 있는 계정을 확인하고 고정한다 (로그인은 사용자가 미리 해 둔다).
+async fn sign_in(
+    browser: &mut Browser,
+    job: &FetchJob,
+    expected: Option<&str>,
+    log: &(dyn Fn(String) + Sync),
+) -> Result<(Account, MerchantGroup)> {
+    log(format!("{}에 로그인된 계정을 확인합니다...", job.browser.label()));
+    let probe = browser.run(&[], true, false).await?;
+    let group = pick_group(&probe.groups)?.clone();
+    let company = company_for(&job.companies, probe.member_id.as_deref()).map(|c| c.name.clone());
+    let account = Account { group_code: group.code.clone(), id: probe.member_id, group: group.name.clone(), company };
+    log(format!("로그인 계정: {} / 가맹점그룹: {}", account.id.as_deref().unwrap_or("?"), group.name));
+
+    let id = account.storage_key()?;
+    if expected.is_some_and(|wanted| wanted != id) {
+        bail!("로그인된 카드매출 계정과 선택한 업체가 다릅니다.");
+    }
+    Ok((account, group))
+}
+
+fn gap_note() -> String {
+    format!("사이트에 부담을 주지 않게 요청 사이에 {}초씩 쉬며 받습니다.", REQUEST_GAP.as_secs())
+}
+
+/// 사이트에서 받은 입금내역. 앱에 쌓지 않고, 중간에 멈추면 받은 달까지 내보내는 데만 쓴다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Deposits {
+    account: Account,
+    months: Vec<(MonthRange, Vec<Deposit>)>,
+}
+
+impl Deposits {
+    /// 받은 첫 달과 마지막 달.
+    pub fn period(&self) -> Option<(Month, Month)> {
+        Some((self.months.first()?.0.month, self.months.last()?.0.month))
+    }
+
+    pub fn export(&self, out: &Path) -> Result<FetchOutput> {
+        let ranges: Vec<_> = self.months.iter().map(|(range, _)| *range).collect();
+        let mut rows: Vec<_> = self.months.iter().flat_map(|(_, rows)| rows).cloned().collect();
+        rows.sort_by_key(|d| d.date);
+        std::fs::create_dir_all(out)?;
+        let path = deposit::write(&output_path(out, "입금", self.account.label(), &ranges), &rows)?;
+        Ok(FetchOutput { account: self.account.clone(), path, rows: rows.len() })
+    }
+}
+
+/// 기간별 입금내역을 달마다 받아 통장 양식으로 저장한다. 멈춰도 다 받은 달은 got에 남는다.
+pub async fn fetch_deposits(
+    job: &FetchJob,
+    expected: Option<&str>,
+    got: &Mutex<Option<Deposits>>,
+    log: &(dyn Fn(String) + Sync),
+) -> Result<FetchOutput> {
+    let browser = Browser::new(job.browser, &job.site_url);
+    collect_deposits(browser, job, expected, got, log, yesterday()?).await?;
+    let got = got.lock().unwrap().clone().context("받은 입금내역이 없습니다")?;
+    got.export(&job.out)
+}
+
+pub(crate) async fn collect_deposits(
+    mut browser: Browser,
+    job: &FetchJob,
+    expected: Option<&str>,
+    got: &Mutex<Option<Deposits>>,
+    log: &(dyn Fn(String) + Sync),
+    yesterday: chrono::NaiveDate,
+) -> Result<()> {
+    let ranges = month_ranges(job.from, job.to, yesterday)?;
+    let (account, group) = sign_in(&mut browser, job, expected, log).await?;
+    let member = account.id.clone().unwrap_or_default();
+    *got.lock().unwrap() = Some(Deposits { account, months: vec![] });
+    log(gap_note());
+    for (i, range) in ranges.iter().enumerate() {
+        log(format!("{} ~ {} 입금내역 수집 중", range.start, range.end));
+        let work = tempfile::tempdir()?;
+        let last = i + 1 == ranges.len();
+        let rows = match download_deposits(&mut browser, work.path(), &member, &group, *range, last).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                log(format!("{} ~ {} 수집 중단.", range.start, range.end));
+                return Err(e);
+            }
+        };
+        log(format!("{}: 입금 {}건", range.month.label(), rows.len()));
+        got.lock().unwrap().as_mut().unwrap().months.push((*range, rows));
+    }
+    Ok(())
+}
+
+async fn download_deposits(
+    browser: &mut Browser,
+    work: &Path,
+    member: &str,
+    group: &MerchantGroup,
+    range: MonthRange,
+    finish: bool,
+) -> Result<Vec<Deposit>> {
+    let month = range.month.label();
+    let mut list =
+        FetchRequest::new(site::payment_list_url(&group.code, range.start, range.end), &work.join("list.json"));
+    list.headers.insert("AJAX".into(), "true".into());
+    let results = browser.run(std::slice::from_ref(&list), false, false).await?.results;
+    let [res] = &results[..] else { bail!("{month} 입금내역 목록이 도착하지 않았습니다") };
+    ensure_ok(res, &format!("{month} 입금내역 목록"))?;
+    let json = std::fs::read_to_string(&list.save_as).context("입금내역 목록 파일을 읽을 수 없습니다")?;
+    let days = site::parse_payment_list(&json, range.start, range.end).with_context(|| month.clone())?;
+    let excel: Vec<_> = (!days.is_empty())
+        .then(|| site::payment_excel_url(member, group, range.start, range.end, &days))
+        .map(|url| FetchRequest::new(url, &work.join("detail.xls")))
+        .into_iter()
+        .collect();
+    // 달 자료를 돌려주기 전에 계정이 그대로인지 확인한다. 입금이 없는 달도 확인한다.
+    let results = browser.run(&excel, true, finish).await.with_context(|| format!("{month} 입금내역 엑셀"))?.results;
+    if results.len() != excel.len() {
+        bail!("요청한 상세 엑셀이 도착하지 않았습니다");
+    }
+    let mut rows = Vec::new();
+    for (req, res) in excel.iter().zip(&results) {
+        ensure_ok(res, &format!("{month} 입금내역 엑셀"))?;
+        let bytes = std::fs::read(&req.save_as).context("엑셀 파일을 읽을 수 없습니다")?;
+        if !bytes.starts_with(b"PK") {
+            site::check_xls(&bytes)?;
+        }
+        rows = deposit::parse(&bytes)?;
+    }
+    reconcile_deposits(&days, &rows).with_context(|| format!("{month}: 입금 상세 대조 실패"))?;
+    Ok(rows)
+}
+
+/// 화면의 날짜별 매출건수·입금합계와 엑셀 내역이 날마다 같은지 본다.
+fn reconcile_deposits(days: &[site::PaymentDay], rows: &[Deposit]) -> Result<()> {
+    let mut actual = BTreeMap::<chrono::NaiveDate, (i64, i64)>::new();
+    for row in rows {
+        let day = actual.entry(row.date).or_default();
+        day.0 += row.sales.context("엑셀에 매출건수 열이 없습니다")?;
+        day.1 += row.amount;
+    }
+    let shown: BTreeMap<_, _> = days.iter().map(|d| (d.date, (d.count, d.paid))).collect();
+    for date in shown.keys().chain(actual.keys()) {
+        let (a, b) = (shown.get(date), actual.get(date));
+        if a != b {
+            bail!("{date} 화면의 매출건수·입금합계 {a:?}와 엑셀 {b:?}이 다릅니다");
+        }
+    }
+    Ok(())
 }
 
 async fn download(
@@ -257,7 +417,7 @@ fn export(
     log: &dyn Fn(String),
 ) -> Result<FetchOutput> {
     std::fs::create_dir_all(&job.out)?;
-    let path = output_path(&job.out, account.label(), ranges);
+    let path = output_path(&job.out, "매입", account.label(), ranges);
     let path = sheet::write_xlsx(&path, all)?;
     let held = all.iter().filter(|r| matches!(r.approval_no, sheet::Approval::Held { .. })).count();
     if held != 0 {
@@ -325,11 +485,11 @@ fn pick_group(groups: &[MerchantGroup]) -> Result<&MerchantGroup> {
     }
 }
 
-fn output_path(dir: &Path, label: &str, ranges: &[MonthRange]) -> PathBuf {
+fn output_path(dir: &Path, what: &str, label: &str, ranges: &[MonthRange]) -> PathBuf {
     let first = ranges.first().map(|r| r.month.label()).unwrap_or_default();
     let last = ranges.last().map(|r| r.month.label()).unwrap_or_default();
     let period = if first == last { first } else { format!("{first}_{last}") };
-    dir.join(format!("카드매입내역_{}_{period}.xlsx", safe_file_part(label)))
+    dir.join(format!("카드{what}내역_{}_{period}.xlsx", safe_file_part(label)))
 }
 
 /// 파일 이름에 쓸 수 없는 문자를 '_'로 바꾼다.
@@ -455,11 +615,11 @@ mod tests {
         let m = |y, mo| Month { year: y, month: mo };
         let rs = month_ranges(m(2026, 1), m(2026, 3), chrono::NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()).unwrap();
         assert_eq!(
-            output_path(Path::new("out"), "행복상회", &rs),
+            output_path(Path::new("out"), "매입", "행복상회", &rs),
             Path::new("out").join("카드매입내역_행복상회_2026-01_2026-03.xlsx")
         );
         assert_eq!(
-            output_path(Path::new("out"), "A/B:C", &rs[..1]),
+            output_path(Path::new("out"), "매입", "A/B:C", &rs[..1]),
             Path::new("out").join("카드매입내역_A_B_C_2026-01.xlsx")
         );
         assert_eq!(safe_file_part("  "), "상호없음");

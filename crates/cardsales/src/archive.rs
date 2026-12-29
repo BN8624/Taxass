@@ -22,7 +22,7 @@ pub struct Summary {
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct Identity<'a> {
+pub(crate) struct Identity<'a> {
     trade: &'a str,
     company: &'a str,
     card: &'a str,
@@ -64,7 +64,7 @@ fn identity(row: &Record) -> Identity<'_> {
     }
 }
 
-fn unique<'a>(records: impl IntoIterator<Item = &'a Record>) -> Result<BTreeMap<Identity<'a>, NaiveDate>> {
+pub(crate) fn unique<'a>(records: impl IntoIterator<Item = &'a Record>) -> Result<BTreeMap<Identity<'a>, NaiveDate>> {
     let mut seen = BTreeMap::new();
     for r in records {
         valid(r)?;

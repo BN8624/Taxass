@@ -116,7 +116,7 @@ if (!JOB.pin && !probe) {
 } else {
   for (const [index, req] of JOB.requests.entries()) {
     const r = await send(page, req.url, {headers: {...req.headers, "Cache-Control": "no-cache"}, saveAs: req.saveAs, timeout: 180000});
-    const excel = req.url.includes("/termDetailExcel");
+    const excel = /\/termDetail(Excel|List\/excel)\?/.test(req.url);
     check(r, excel ? "상세 엑셀" : "기간 조회", "");
     if (!excel || /text\/html/i.test(r.headers?.["content-type"])) {
       const text = fs.readFileSync(req.saveAs, "utf8");

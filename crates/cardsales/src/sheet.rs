@@ -93,7 +93,7 @@ where
     records_with_styles(&range, source.map(|bytes| (bytes, index)))
 }
 
-fn cell_text(d: &Data) -> String {
+pub(crate) fn cell_text(d: &Data) -> String {
     match d {
         Data::Empty => String::new(),
         Data::String(s) => s.trim().to_string(),
@@ -102,7 +102,7 @@ fn cell_text(d: &Data) -> String {
     }
 }
 
-fn required_number(d: &Data, column: &str, row: usize) -> Result<f64> {
+pub(crate) fn required_number(d: &Data, column: &str, row: usize) -> Result<f64> {
     let number = match d {
         Data::Float(f) => Some(*f),
         Data::Int(i) => Some(*i as f64),
@@ -125,7 +125,7 @@ pub fn normalize_date(s: &str) -> String {
     }
 }
 
-fn cell_date(value: &Data, column: &str) -> Result<chrono::NaiveDate> {
+pub(crate) fn cell_date(value: &Data, column: &str) -> Result<chrono::NaiveDate> {
     match value {
         Data::DateTime(dt) if dt.is_datetime() => value.as_date(),
         Data::DateTimeIso(_) => value.as_date(),
@@ -315,6 +315,11 @@ pub fn write_xlsx(path: &Path, records: &[Record]) -> Result<PathBuf> {
             review.write_string_with_format(row, 2, raw, &text)?;
         }
     }
+    save_new(&mut wb, path, records.is_empty())
+}
+
+/// 임시 파일로 다 쓴 뒤 옮긴다. 같은 이름이 있으면 번호를 붙여 새 파일로 두고, 빈 결과면 만들지 않는다.
+pub(crate) fn save_new(wb: &mut Workbook, path: &Path, empty: bool) -> Result<PathBuf> {
     let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
     wb.save(temp.path())?;
     let mut target = path.to_owned();
@@ -323,7 +328,7 @@ pub fn write_xlsx(path: &Path, records: &[Record]) -> Result<PathBuf> {
         match temp.persist_noclobber(&target) {
             Ok(_) => return Ok(target),
             Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if records.is_empty() {
+                if empty {
                     bail!("받은 내역이 없어 기존 파일을 덮어쓰지 않았습니다. 저장 폴더를 확인해 주세요");
                 }
                 temp = e.file;

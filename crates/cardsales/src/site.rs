@@ -10,6 +10,8 @@ pub const DAILY_PAGE_SIZE: u64 = 20;
 pub const BASE_URL: &str = "https://www.cardsales.or.kr";
 const TERM_PAGE: &str = "/page/purchase/term";
 const DETAIL_EXCEL: &str = "/page/api/purchase/termDetailExcel";
+const PAYMENT_LIST: &str = "/page/api/payment/termListAjax";
+const PAYMENT_EXCEL: &str = "/page/api/payment/termDetailList/excel";
 const DATE_CODE: &str = "PCA_DATE"; // 매입일 기준
 const OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
@@ -43,6 +45,79 @@ pub fn term_url(group: &str, start: NaiveDate, end: NaiveDate) -> String {
             ("q.dataPerPage", &DAILY_PAGE_SIZE.to_string()),
         ],
     )
+}
+
+/// 기간별 입금내역 [조회]가 부르는 날짜별 목록(JSON) 주소. 한 번에 31일까지 된다.
+pub fn payment_list_url(group: &str, start: NaiveDate, end: NaiveDate) -> String {
+    let (s, e) = (start.to_string(), end.to_string());
+    with_query(
+        PAYMENT_LIST,
+        &[("q.startDate", &s), ("q.endDate", &e), ("q.merGrpId", group), ("q.cardCo", ""), ("q.merNo", "")],
+    )
+}
+
+/// 입금일자를 모두 고르고 상세내역 [엑셀]을 누를 때의 주소. 날짜는 화면처럼 앞에 쉼표를 붙여 잇는다.
+pub fn payment_excel_url(
+    member: &str,
+    group: &MerchantGroup,
+    start: NaiveDate,
+    end: NaiveDate,
+    days: &[PaymentDay],
+) -> String {
+    let (s, e) = (start.to_string(), end.to_string());
+    let dates: String = days.iter().map(|d| d.date.format(",%Y%m%d").to_string()).collect();
+    with_query(
+        PAYMENT_EXCEL,
+        &[
+            ("q.loginId", member),
+            ("q.startDate", &s),
+            ("q.endDate", &e),
+            ("q.merGrpId", &group.code),
+            ("q.merGrpNm", &group.name),
+            ("q.cardCo", ""),
+            ("q.merNo", ""),
+            ("q.totalCnt", &comma(days.iter().map(|d| d.count).sum())),
+            ("q.selectAmt", &comma(days.iter().map(|d| d.paid).sum())),
+            ("q.stdDateArray", &dates),
+        ],
+    )
+}
+
+/// 입금일 하루의 매출건수와 입금합계.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaymentDay {
+    pub date: NaiveDate,
+    pub count: i64,
+    pub paid: i64,
+}
+
+pub fn parse_payment_list(json: &str, start: NaiveDate, end: NaiveDate) -> Result<Vec<PaymentDay>> {
+    let reply: serde_json::Value = serde_json::from_str(json).context("입금내역 목록이 아닌 응답입니다")?;
+    if let Some(message) = reply["error_msg"].as_str().filter(|m| !m.is_empty()) {
+        bail!("사이트 안내: {message}");
+    }
+    let mut out: Vec<PaymentDay> = Vec::new();
+    for row in reply["resultList"].as_array().context("응답에 입금내역 목록이 없습니다")? {
+        let text = |key: &str| match &row[key] {
+            serde_json::Value::String(s) => Some(s.trim().to_owned()),
+            serde_json::Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        };
+        let number = |key: &str| text(key)?.parse::<i64>().ok();
+        let day = (|| {
+            Some(PaymentDay {
+                date: NaiveDate::parse_from_str(&text("dt")?, "%Y%m%d").ok()?,
+                count: number("pcaCnt")?,
+                paid: number("rcpScdAmt")?,
+            })
+        })()
+        .context("입금내역 목록의 입금일자·매출건수·입금합계를 읽지 못했습니다")?;
+        if !(start..=end).contains(&day.date) || out.iter().any(|d| d.date == day.date) {
+            bail!("입금일자 {}이 조회 범위와 다르거나 중복됩니다", day.date);
+        }
+        out.push(day);
+    }
+    Ok(out)
 }
 
 /// 선택한 매입일자들의 [상세조회] → [엑셀] 다운로드 주소 (사이트 상대 경로).
@@ -279,5 +354,33 @@ mod tests {
         assert_eq!(comma(999), "999");
         assert_eq!(comma(15336700), "15,336,700");
         assert_eq!(comma(-1234), "-1,234");
+    }
+
+    #[test]
+    fn payment_list_and_excel_follow_the_site_buttons() {
+        let (start, end) = ("2026-07-01".parse().unwrap(), "2026-07-31".parse().unwrap());
+        assert_eq!(
+            payment_list_url("G", start, end),
+            "/page/api/payment/termListAjax?q.startDate=2026-07-01&q.endDate=2026-07-31&q.merGrpId=G&q.cardCo=&q.merNo="
+        );
+        let good = r#"{"resultList":[{"dt":"20260701","pcaCnt":"1002","rcpScdAmt":"8900"},{"dt":"20260731","pcaCnt":1,"rcpScdAmt":-100}]}"#;
+        let days = parse_payment_list(good, start, end).unwrap();
+        assert_eq!(days[0], PaymentDay { date: start, count: 1002, paid: 8900 });
+        let group = MerchantGroup { code: "G".into(), name: "가상".into() };
+        assert_eq!(
+            payment_excel_url("m1", &group, start, end, &days),
+            "/page/api/payment/termDetailList/excel?q.loginId=m1&q.startDate=2026-07-01&q.endDate=2026-07-31&q.merGrpId=G&q.merGrpNm=%EA%B0%80%EC%83%81&q.cardCo=&q.merNo=&q.totalCnt=1%2C003&q.selectAmt=8%2C800&q.stdDateArray=%2C20260701%2C20260731"
+        );
+        assert!(parse_payment_list(r#"{"resultList":[]}"#, start, end).unwrap().is_empty());
+        for bad in [
+            "<html></html>".to_owned(),
+            "{}".into(),
+            r#"{"error_msg":"가상 안내","resultList":[]}"#.into(),
+            good.replace("20260731", "20260801"),
+            good.replace("20260731", "20260701"),
+            good.replace("8900", "-"),
+        ] {
+            assert!(parse_payment_list(&bad, start, end).is_err(), "{bad}");
+        }
     }
 }

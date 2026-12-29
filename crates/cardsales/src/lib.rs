@@ -6,13 +6,16 @@ pub mod archive;
 pub mod bridge;
 pub mod browser;
 pub mod credentials;
+mod deposit;
 mod ego;
 pub mod fetch;
 pub mod launch;
+pub mod merge;
 pub mod native_host;
 pub mod period;
 pub mod settings;
 mod sheet;
 mod site;
 
+pub use sheet::{Approval, Record};
 pub use site::BASE_URL;

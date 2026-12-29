@@ -7,8 +7,11 @@ use cardsales::archive::Archive;
 use cardsales::bridge::{self, Bridge};
 use cardsales::browser::{BrowserKind, Trouble, trouble};
 use cardsales::credentials::{self, Store};
-use cardsales::fetch::{Account, FetchJob, FetchOutput, SyncOptions, export_saved, fetch};
+use cardsales::fetch::{
+    Account, Deposits, FetchJob, FetchOutput, SyncOptions, export_saved, fetch, fetch_deposits, received_through,
+};
 use cardsales::launch::Launcher;
+use cardsales::merge::{self, Kind, Part};
 use cardsales::native_host;
 use cardsales::period::Month;
 use cardsales::settings::{self, Settings};
@@ -18,8 +21,18 @@ use eframe::egui::{self, Color32, RichText};
 use crate::style;
 use crate::widgets::section;
 
+/// 무엇으로 엑셀을 만들지. 카드매출 사이트에는 Site만 접속한다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    Site,
+    Saved,
+    /// 사이트에서 직접 받은 상세 엑셀들을 합치기만 한다(저장 자료에 넣지 않음).
+    Merge,
+}
+
 enum Event {
     Log(String),
+    Read(Vec<anyhow::Result<Part>>),
     Fetched(Result<FetchOutput, Failure>),
 }
 
@@ -27,11 +40,28 @@ enum Event {
 struct Failure {
     trouble: Option<Trouble>,
     text: String,
+    received: Option<Received>,
+}
+
+/// 수집이 멈춘 뒤 바로 엑셀로 꺼낼 수 있는, 빠진 날 없이 받은 기간.
+#[derive(Clone, Debug, PartialEq)]
+struct Received {
+    what: Got,
+    from: Month,
+    to: Month,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Got {
+    /// 저장 자료에 쌓인 매입내역의 계정
+    Purchases(String),
+    /// 앱에 쌓지 않는 입금내역
+    Deposits(Arc<Deposits>),
 }
 
 impl From<anyhow::Error> for Failure {
     fn from(e: anyhow::Error) -> Self {
-        Self { trouble: trouble(&e), text: format!("{e:#}") }
+        Self { trouble: trouble(&e), text: format!("{e:#}"), received: None }
     }
 }
 
@@ -99,7 +129,8 @@ pub struct CardTab {
     full: bool,
     from: Month,
     to: Month,
-    online: bool,
+    kind: Kind,
+    source: Source,
     accounts: Vec<(String, String)>,
     selected: String,
     preview: Preview,
@@ -110,6 +141,11 @@ pub struct CardTab {
     login: LoginState,
     history: Vec<FetchOutput>,
     last: Option<Result<FetchOutput, String>>,
+    received: Option<Received>,
+    /// 합칠 엑셀들(자료 종류마다 따로).
+    parts: [Vec<Part>; 2],
+    /// 지금 도는 작업이 사이트 수집인지. 사이트 수집 화면에서도 저장 자료를 내보낼 수 있어 online과 다를 수 있다.
+    collecting: bool,
     log: Vec<String>,
     /// [사이트 열기] 결과 안내(오류면 Err).
     opened: Option<Result<String, String>>,
@@ -123,7 +159,8 @@ impl Default for CardTab {
             full: false,
             from: month,
             to: month,
-            online: false,
+            kind: Kind::Purchase,
+            source: Source::Site,
             accounts: vec![],
             selected: String::new(),
             preview: Preview::default(),
@@ -133,6 +170,9 @@ impl Default for CardTab {
             login: LoginState::Unknown,
             history: Vec::new(),
             last: None,
+            received: None,
+            parts: Default::default(),
+            collecting: false,
             log: Vec::new(),
             opened: None,
         }
@@ -149,6 +189,18 @@ fn previous_month() -> Month {
 }
 
 impl CardTab {
+    fn parts(&self) -> &[Part] {
+        &self.parts[self.kind as usize]
+    }
+
+    fn parts_mut(&mut self) -> &mut Vec<Part> {
+        &mut self.parts[self.kind as usize]
+    }
+
+    fn online(&self) -> bool {
+        self.source == Source::Site
+    }
+
     pub fn is_busy(&self) -> bool {
         self.rx.is_some()
     }
@@ -216,15 +268,21 @@ impl CardTab {
     }
 
     fn start(&mut self, ctx: &egui::Context) {
+        self.received = None;
+        self.launch(ctx, self.online(), self.selected.clone(), self.from, self.to);
+    }
+
+    fn launch(&mut self, ctx: &egui::Context, online: bool, selected: String, from: Month, to: Month) {
         if self.rx.is_some() {
             return;
         }
+        self.collecting = online;
         settings::save(&self.ready().settings);
         self.last = None;
         self.log.clear();
         let job = FetchJob {
-            from: self.from,
-            to: self.to,
+            from,
+            to,
             out: self.out_dir(),
             site_url: cardsales::BASE_URL.to_string(),
             browser: self.ready().settings.browser,
@@ -232,15 +290,52 @@ impl CardTab {
         };
         let database = crate::paths::cardsales_database();
         let full = self.full;
-        let online = self.online;
-        let selected = self.selected.clone();
+        if online && self.kind == Kind::Deposit {
+            self.rx = Some(spawn_job(ctx.clone(), move |log| async move {
+                let expected = (!selected.is_empty()).then_some(selected);
+                let got = std::sync::Mutex::new(None);
+                let result = fetch_deposits(&job, expected.as_deref(), &got, &log).await;
+                Event::Fetched(result.map_err(|e| {
+                    let received = got.into_inner().ok().flatten().and_then(|got| {
+                        let (from, to) = got.period()?;
+                        Some(Received { what: Got::Deposits(Arc::new(got)), from, to })
+                    });
+                    Failure { received, ..e.into() }
+                }))
+            }));
+            return;
+        }
         self.rx = Some(spawn_job(ctx.clone(), move |log| async move {
             if !online {
                 return Event::Fetched(export_saved(&job, &database, &selected, &log).map_err(Failure::from));
             }
             let expected = (!selected.is_empty()).then_some(selected);
-            let options = SyncOptions { database: &database, expected: expected.as_deref(), full };
-            Event::Fetched(fetch(&job, options, &log).await.map_err(Failure::from))
+            let seen = std::sync::OnceLock::new();
+            let options = SyncOptions { database: &database, expected: expected.as_deref(), full, seen: &seen };
+            Event::Fetched(fetch(&job, options, &log).await.map_err(|e| {
+                let received = seen.get().and_then(|id| {
+                    let to = received_through(&database, id, from, to).ok().flatten()?;
+                    Some(Received { what: Got::Purchases(id.clone()), from, to })
+                });
+                Failure { received, ..e.into() }
+            }))
+        }));
+    }
+
+    fn export_received(&mut self, ctx: &egui::Context, received: Received) {
+        let deposits = match received.what {
+            Got::Purchases(id) => return self.launch(ctx, false, id, received.from, received.to),
+            Got::Deposits(deposits) => deposits,
+        };
+        if self.rx.is_some() {
+            return;
+        }
+        self.collecting = false;
+        self.last = None;
+        self.log.clear();
+        let out = self.out_dir();
+        self.rx = Some(spawn_job(ctx.clone(), move |_| async move {
+            Event::Fetched(deposits.export(&out).map_err(Failure::from))
         }));
     }
 
@@ -250,12 +345,27 @@ impl CardTab {
         for ev in events {
             match ev {
                 Event::Log(s) => self.log.push(s),
+                Event::Read(parts) => {
+                    let mut failed = vec![];
+                    for part in parts {
+                        match part {
+                            Ok(part) => self.parts_mut().push(part),
+                            Err(e) => failed.push(format!("{e:#}")),
+                        }
+                    }
+                    self.parts_mut().sort_by_key(|p| (p.first, p.last));
+                    self.last = (!failed.is_empty()).then(|| Err(failed.join("\n")));
+                    self.rx = None;
+                }
                 Event::Fetched(r) => {
                     match &r {
                         Ok(o) => {
                             self.log.push(format!("완료: {} ({}건)", o.path.display(), o.rows));
-                            if self.online {
-                                self.selected = o.account.storage_key().unwrap_or_default();
+                            if self.collecting {
+                                // 입금내역은 저장 업체로 등록하지 않으므로 고른 업체를 바꾸지 않는다.
+                                if self.kind == Kind::Purchase {
+                                    self.selected = o.account.storage_key().unwrap_or_default();
+                                }
                                 self.login = LoginState::LoggedIn(o.account.clone());
                             }
                             // 같은 파일을 다시 받았으면 예전 줄을 지우고 맨 위에 둔다.
@@ -264,6 +374,9 @@ impl CardTab {
                         }
                         Err(e) => {
                             self.log.push(format!("실패: {}", e.text));
+                            if self.collecting {
+                                self.received = e.received.clone();
+                            }
                             self.show_guide |= e.trouble == Some(Trouble::NotConnected);
                             if e.trouble == Some(Trouble::NotLoggedIn) {
                                 self.login = LoginState::Problem(e.text.clone());
@@ -272,12 +385,87 @@ impl CardTab {
                     }
                     self.last = Some(r.map_err(|e| e.text));
                     self.rx = None;
-                    if self.online {
+                    if self.collecting {
                         self.refresh_accounts();
                     }
                 }
             }
         }
+    }
+
+    /// 합칠 엑셀을 읽어 목록에 더한다. 이미 있는 파일은 건너뛴다.
+    fn add_parts(&mut self, ctx: &egui::Context, mut paths: Vec<PathBuf>) {
+        paths.retain(|p| !self.parts().iter().any(|part| part.path == *p));
+        if self.rx.is_some() || paths.is_empty() {
+            return;
+        }
+        self.collecting = false;
+        let kind = self.kind;
+        self.rx = Some(spawn_job(ctx.clone(), move |_| async move {
+            Event::Read(paths.iter().map(|path| Part::read(path, kind)).collect())
+        }));
+    }
+
+    fn merge(&mut self, ctx: &egui::Context) {
+        if self.rx.is_some() {
+            return;
+        }
+        settings::save(&self.ready().settings);
+        self.last = None;
+        self.log.clear();
+        self.collecting = false;
+        let (kind, parts, out) = (self.kind, self.parts().to_vec(), self.out_dir());
+        self.rx = Some(spawn_job(ctx.clone(), move |log| async move {
+            let total: usize = parts.iter().map(Part::count).sum();
+            Event::Fetched(merge::write(kind, &parts, &out).map_err(Failure::from).map(|(path, rows)| {
+                if rows < total {
+                    log(format!("여러 파일에 똑같이 든 날의 {}건은 한 번만 넣었습니다.", total - rows));
+                }
+                let account = Account {
+                    group: format!("합친 {}", kind.label()),
+                    group_code: String::new(),
+                    id: None,
+                    company: None,
+                };
+                FetchOutput { account, path, rows }
+            }))
+        }));
+    }
+
+    fn merge_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new(format!(
+                "카드매출 사이트의 기간별 {} 조회에서 받은 엑셀을 넣으세요. 이 화면에 끌어다 놓아도 됩니다.",
+                self.kind.label()
+            ))
+            .color(style::MUTED),
+        );
+        let mut paths: Vec<PathBuf> =
+            ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        ui.add_enabled_ui(self.rx.is_none(), |ui| {
+            if ui.button("엑셀 고르기").clicked()
+                && let Some(picked) = rfd::FileDialog::new().add_filter("엑셀", &["xls", "xlsx"]).pick_files()
+            {
+                paths = picked;
+            }
+            let mut removed = None;
+            for (i, part) in self.parts().iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(part.name()).strong()).on_hover_text(part.path.display().to_string());
+                    let count = crate::widgets::won(part.count() as i64);
+                    ui.label(format!("{} ~ {} · {count}건", part.first, part.last));
+                    if ui.small_button("빼기").clicked() {
+                        removed = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = removed {
+                self.parts_mut().remove(i);
+                self.last = None;
+            }
+        });
+        let ctx = ui.ctx().clone();
+        self.add_parts(&ctx, paths);
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
@@ -288,7 +476,7 @@ impl CardTab {
             ui.add_space(6.0);
         }
         ui.label(
-            RichText::new("저장 자료로 엑셀을 만들 때는 카드매출 사이트에 접속하지 않습니다. 새 자료가 필요하면 사이트 수집을 선택하세요.")
+            RichText::new("수집 시작을 누를 때만 카드매출 사이트에 접속합니다. 이미 받은 자료는 저장 자료로 엑셀 만들기에서 접속 없이 꺼냅니다.")
                 .color(style::MUTED),
         );
         ui.add_space(10.0);
@@ -299,8 +487,10 @@ impl CardTab {
                 self.log_ui(ui);
             });
             egui::ScrollArea::vertical().id_salt("card_right").auto_shrink([false, false]).show(&mut cols[1], |ui| {
-                section(ui, "2. 기간", |ui| self.period_ui(ui));
-                ui.add_space(8.0);
+                if self.source != Source::Merge {
+                    section(ui, "2. 기간", |ui| self.period_ui(ui));
+                    ui.add_space(8.0);
+                }
                 section(ui, "3. 저장 폴더", |ui| self.folder_ui(ui));
                 ui.add_space(8.0);
                 section(ui, "4. 실행", |ui| self.run_ui(ui));
@@ -310,6 +500,7 @@ impl CardTab {
 
     /// 브라우저를 바꾸면 앞 브라우저에서 실패한 받기 오류는 더 맞지 않으므로 지운다(받은 파일 결과는 둔다).
     fn forget_failed_run(&mut self) {
+        self.received = None;
         if matches!(self.last, Some(Err(_))) {
             self.last = None;
         }
@@ -317,21 +508,45 @@ impl CardTab {
 
     fn source_ui(&mut self, ui: &mut egui::Ui) {
         ui.add_enabled_ui(self.rx.is_none(), |ui| {
-            let before = (self.online, self.selected.clone());
+            let before = (self.source, self.selected.clone());
+            let kind = self.kind;
+            ui.label(RichText::new("자료 종류").color(style::MUTED).small());
             ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.online, false, "저장 자료로 엑셀 만들기");
-                ui.selectable_value(&mut self.online, true, "사이트 수집");
+                for kind in [Kind::Purchase, Kind::Deposit] {
+                    ui.selectable_value(&mut self.kind, kind, kind.label());
+                }
             });
-            if self.online && self.selected.starts_with("manual:") {
+            if self.kind != kind {
+                self.forget_failed_run();
+            }
+            // 입금내역은 앱에 쌓지 않는다.
+            if self.kind == Kind::Deposit && self.source == Source::Saved {
+                self.source = Source::Site;
+            }
+            ui.label(RichText::new("만드는 방법").color(style::MUTED).small());
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.source, Source::Site, "사이트 수집");
+                if self.kind == Kind::Purchase {
+                    ui.selectable_value(&mut self.source, Source::Saved, "저장 자료로 엑셀 만들기");
+                }
+                ui.selectable_value(&mut self.source, Source::Merge, "엑셀 합치기");
+            });
+            if self.source == Source::Merge {
+                if before.0 != self.source {
+                    self.forget_failed_run();
+                }
+                return;
+            }
+            if self.online() && self.selected.starts_with("manual:") {
                 self.selected.clear();
             }
-            let prompt = if self.online { "현재 로그인 계정" } else { "저장 업체 선택" };
+            let prompt = if self.online() { "현재 로그인 계정" } else { "저장 업체 선택" };
             let label = self.accounts.iter().find(|(id, _)| id == &self.selected).map_or(prompt, |(_, label)| label);
             ui.horizontal_wrapped(|ui| {
                 egui::ComboBox::from_id_salt("saved_card_account").selected_text(label).show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.selected, String::new(), prompt);
                     for (id, label) in &self.accounts {
-                        if !self.online || !id.starts_with("manual:") {
+                        if self.source != Source::Site || !id.starts_with("manual:") {
                             ui.selectable_value(&mut self.selected, id.clone(), label);
                         }
                     }
@@ -340,12 +555,14 @@ impl CardTab {
             if ui.small_button("저장 목록 새로고침").clicked() {
                 self.refresh_accounts();
             }
-            if before.0 != self.online || before.1 != self.selected {
+            if before.0 != self.source || before.1 != self.selected {
                 self.login = LoginState::Unknown;
                 self.forget_failed_run();
             }
         });
-        if self.online {
+        if self.source == Source::Merge {
+            self.merge_ui(ui);
+        } else if self.online() {
             self.login_ui(ui);
         } else if self.accounts.is_empty() {
             ui.small("저장된 업체가 없습니다. 카드미수금의 지급예정일 대조에서 엑셀을 올릴 수 있습니다.");
@@ -518,7 +735,7 @@ impl CardTab {
         let this_year = chrono::Local::now().year();
         let years: Vec<i32> = (this_year - 3..=this_year).collect();
         ui.add_enabled_ui(self.rx.is_none(), |ui| {
-            if self.online {
+            if self.online() && self.kind == Kind::Purchase {
                 ui.horizontal_wrapped(|ui| {
                     ui.radio_value(&mut self.full, false, "이어받기 · 최근 7일 중복");
                     ui.radio_value(&mut self.full, true, "선택 기간 전체 재수집");
@@ -582,7 +799,7 @@ impl CardTab {
                 ui.spinner();
                 ui.label(RichText::new("처리 중…").color(style::ACCENT));
             });
-            if !self.online {
+            if !self.collecting {
                 return;
             }
             let note = match self.ready().settings.browser {
@@ -593,30 +810,16 @@ impl CardTab {
             return;
         }
 
-        let mut enabled = self.period_problem().is_none();
-        if self.online && enabled {
-            enabled = self.preview.show(
-                ui,
-                &crate::paths::cardsales_database(),
-                &self.selected,
-                self.from,
-                self.to,
-                self.full,
-            );
-        } else if !self.online {
-            enabled &= !self.selected.is_empty();
-            ui.small("엑셀로 보충했거나 조회가 끝나지 않은 기간은 파일명에 ‘확인필요’로 표시합니다.");
-        }
-        let label = RichText::new(if self.online { "수집 시작" } else { "저장 자료로 엑셀 만들기" })
-            .font(style::bold(16.0))
-            .color(Color32::WHITE);
-        let button = egui::Button::new(label)
-            .fill(if enabled { style::ACCENT } else { Color32::from_gray(170) })
-            .corner_radius(10.0)
-            .truncate();
-        if ui.add_enabled(enabled, button.min_size(egui::vec2(ui.available_width(), 40.0))).clicked() {
-            let ctx = ui.ctx().clone();
-            self.start(&ctx);
+        if self.source == Source::Merge {
+            let rows: usize = self.parts().iter().map(Part::count).sum();
+            ui.label(format!("파일 {}개 · {}건", self.parts().len(), crate::widgets::won(rows as i64)));
+            let button = crate::widgets::main_button("하나로 합치기");
+            if ui.add_enabled(!self.parts().is_empty(), button).clicked() {
+                let ctx = ui.ctx().clone();
+                self.merge(&ctx);
+            }
+        } else {
+            self.make_ui(ui);
         }
 
         if self.history.is_empty() {
@@ -640,8 +843,49 @@ impl CardTab {
                 });
             });
         }
-        if self.online {
+        if self.online() {
             ui.small("다른 계정으로 받으려면 업체 목록에서 현재 로그인 계정 또는 해당 업체를 선택하세요.");
+        }
+    }
+
+    fn make_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(received) = self.received.clone() {
+            ui.label(format!("{} ~ {}까지 받아 두었습니다.", received.from.label(), received.to.label()));
+            let button = egui::Button::new(RichText::new("받은 달까지 엑셀 만들기").font(style::bold(16.0)));
+            let size = egui::vec2(ui.available_width(), 40.0);
+            if ui.add(button.corner_radius(10.0).min_size(size)).on_hover_text("사이트에 접속하지 않습니다").clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.export_received(&ctx, received);
+                return;
+            }
+            if self.kind == Kind::Deposit {
+                ui.small("수집 시작을 누르면 처음부터 다시 받습니다.");
+            } else if !self.full {
+                ui.small("수집 시작을 누르면 남은 기간부터 이어받습니다.");
+            }
+            ui.add_space(6.0);
+        }
+
+        let mut enabled = self.period_problem().is_none();
+        if self.online() && enabled {
+            let (id, full) = if self.kind == Kind::Deposit { ("", true) } else { (self.selected.as_str(), self.full) };
+            let database = crate::paths::cardsales_database();
+            enabled = self.preview.show(ui, &database, id, self.from, self.to, full);
+        } else if !self.online() {
+            enabled &= !self.selected.is_empty();
+            ui.small("엑셀로 보충했거나 조회가 끝나지 않은 기간은 파일명에 ‘확인필요’로 표시합니다.");
+        }
+        let label = RichText::new(if self.online() { "수집 시작" } else { "저장 자료로 엑셀 만들기" })
+            .font(style::bold(16.0))
+            .color(Color32::WHITE);
+        let button = egui::Button::new(label)
+            .fill(if enabled { style::ACCENT } else { Color32::from_gray(170) })
+            .corner_radius(10.0)
+            .truncate();
+        if ui.add_enabled(enabled, button.min_size(egui::vec2(ui.available_width(), 40.0))).clicked() {
+            let ctx = ui.ctx().clone();
+            self.start(&ctx);
         }
     }
 
@@ -711,7 +955,12 @@ where
                 let ev = rt.block_on(work(log));
                 send(&tx, ev);
             }
-            Err(e) => send(&tx, Event::Fetched(Err(Failure { trouble: None, text: format!("실행 준비 실패: {e}") }))),
+            Err(e) => send(
+                &tx,
+                Event::Fetched(Err(Failure {
+                    trouble: None, text: format!("실행 준비 실패: {e}"), received: None
+                })),
+            ),
         }
     });
     rx
@@ -722,7 +971,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn saved_export_is_the_default() {
+    fn site_collection_is_the_default_and_waits_for_the_button() {
         let ready = Ready {
             since: std::time::Instant::now() - Duration::from_secs(10),
             bridge: Arc::default(),
@@ -733,14 +982,82 @@ mod tests {
         };
         let mut tab = CardTab { ready: Some(ready), ..Default::default() };
         egui::__run_test_ui(|ui| tab.ui(ui));
-        assert!(!tab.online && !tab.is_busy());
-        tab.online = true;
+        assert!(tab.online() && !tab.is_busy());
         for kind in BrowserKind::ALL {
             tab.ready.as_mut().unwrap().settings.browser = kind;
             egui::__run_test_ui(|ui| tab.ui(ui));
             assert!(!tab.is_busy());
             assert!(tab.preview.message.valid && tab.preview.message.text.contains("최대 조회 기간"));
         }
+    }
+
+    #[test]
+    fn a_stopped_collection_offers_what_was_saved_until_the_choice_changes() {
+        let from = Month { year: 2026, month: 7 };
+        let received = Received { what: Got::Purchases("A".into()), from, to: from.next() };
+        let ready = Ready {
+            since: std::time::Instant::now(),
+            bridge: Arc::default(),
+            store: Store::default(),
+            settings: Settings::default(),
+            extension: Err(String::new()),
+            launchers: vec![],
+        };
+        let (tx, rx) = channel();
+        let mut tab = CardTab { ready: Some(ready), rx: Some(rx), collecting: true, ..Default::default() };
+        let failure = Failure { trouble: None, text: "멈춤".into(), received: Some(received.clone()) };
+        tx.send(Event::Fetched(Err(failure))).unwrap();
+        tab.poll();
+        assert_eq!(tab.received, Some(received.clone()));
+        let ctx = egui::Context::default();
+        let texts = |tab: &mut CardTab| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 1400.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| tab.ui(ui));
+            out.textures_delta.clear();
+            format!("{:?}", out.shapes)
+        };
+        let shown = texts(&mut tab);
+        assert!(shown.contains("2026-07 ~ 2026-08까지 받아 두었습니다.") && shown.contains("받은 달까지 엑셀 만들기"));
+        // 받은 것을 내보내도 사이트 수집의 계정 선택은 바뀌지 않고, 다시 내보낼 수 있다.
+        let (tx, rx) = channel();
+        (tab.rx, tab.collecting) = (Some(rx), false);
+        let account = Account { group: "가상상사".into(), group_code: String::new(), id: None, company: None };
+        tx.send(Event::Fetched(Ok(FetchOutput { account, path: "x.xlsx".into(), rows: 1 }))).unwrap();
+        tab.poll();
+        assert!(matches!(tab.login, LoginState::Unknown) && tab.history.len() == 1);
+        assert_eq!(tab.received, Some(received));
+        tab.forget_failed_run();
+        assert!(!texts(&mut tab).contains("받은 달까지"));
+        // 합치기 화면: 기간 칸이 없고, 읽지 못한 파일은 알리되 읽은 파일은 남긴다.
+        tab.source = Source::Merge;
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("가상1월.xls");
+        std::fs::write(&good, include_bytes!("../../cardsales/tests/fixtures/synthetic-dates.xls")).unwrap();
+        let (tx, rx) = channel();
+        tab.rx = Some(rx);
+        tx.send(Event::Read(vec![Part::read(&good, Kind::Purchase), Err(anyhow::anyhow!("다른파일.xls 오류"))]))
+            .unwrap();
+        let shown = texts(&mut tab);
+        for text in
+            ["하나로 합치기", "가상1월.xls", "2026-01-10 ~ 2026-01-19 · 2건", "파일 1개 · 2건", "다른파일.xls 오류"]
+        {
+            assert!(shown.contains(text), "{text}");
+        }
+        assert!(!shown.contains("2. 기간") && !shown.contains("수집 시작\""));
+        tab.add_parts(&ctx, vec![good]);
+        assert!(!tab.is_busy());
+        // 입금내역은 넣은 파일을 따로 두고, 앱에 쌓지 않으므로 저장 자료와 이어받기가 없다.
+        tab.kind = Kind::Deposit;
+        let shown = texts(&mut tab);
+        assert!(shown.contains("기간별 입금내역 조회") && shown.contains("파일 0개"));
+        assert!(!shown.contains("가상1월.xls"));
+        tab.source = Source::Saved;
+        let shown = texts(&mut tab);
+        assert!(tab.source == Source::Site && !shown.contains("저장 자료로 엑셀 만들기\""));
+        assert!(shown.contains("수집 시작") && shown.contains("조회 예정") && !shown.contains("이어받기"));
     }
 
     #[test]
@@ -752,7 +1069,7 @@ mod tests {
         ] {
             let (tx, rx) = channel();
             let mut tab = CardTab { rx: Some(rx), ..Default::default() };
-            tx.send(Event::Fetched(Err(Failure { trouble, text: text.into() }))).unwrap();
+            tx.send(Event::Fetched(Err(Failure { trouble, text: text.into(), received: None }))).unwrap();
             tab.poll();
             assert_eq!(matches!(&tab.login, LoginState::Problem(t) if t == text), asks, "{trouble:?}");
             assert!(matches!(&tab.last, Some(Err(t)) if t == text));

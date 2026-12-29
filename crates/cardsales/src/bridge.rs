@@ -307,7 +307,7 @@ mod tests {
     async fn interrupted_second_month_keeps_first_and_resumes_with_overlap() {
         use crate::{
             browser::{Browser, BrowserKind},
-            fetch::{FetchJob, fetch_using},
+            fetch::{FetchJob, fetch_using, received_through},
             period::Month,
         };
         let dir = tempfile::tempdir().unwrap();
@@ -352,6 +352,10 @@ mod tests {
             if stop {
                 assert!(out.unwrap_err().to_string().contains("403"));
                 assert_eq!(queried, ["2026-01-01", "2026-01-21", "2026-02-01"]);
+                let db = dir.path().join("test.sqlite3");
+                let through = |from| received_through(&db, r#"["A","G"]"#, from, job.to).unwrap();
+                assert_eq!(through(from), Some(from));
+                assert_eq!(through(job.to), None);
             } else {
                 assert_eq!(out.unwrap().rows, 0);
                 assert_eq!(queried, ["2026-01-25", "2026-02-01", "2026-02-21"]);
@@ -451,6 +455,106 @@ mod tests {
                 };
                 assert!(error.contains(reason), "session {phase}: {error}");
                 assert_eq!(std::fs::read(&out).unwrap(), b"previous");
+            }
+        }
+    }
+
+    fn deposit_book(day: &str, sales: i64, paid: i64) -> Vec<u8> {
+        let mut wb = rust_xlsxwriter::Workbook::new();
+        let ws = wb.add_worksheet();
+        let total = paid.to_string();
+        let values = [day, "가상카드"];
+        for (r, row) in [&["건수", "1", "합계", &total][..], &["입금일자", "카드사", "매출건수", "실입금"], &values]
+            .iter()
+            .enumerate()
+        {
+            for (c, v) in row.iter().enumerate() {
+                ws.write(r as u32, c as u16, *v).unwrap();
+            }
+        }
+        ws.write(2, 2, sales).unwrap();
+        ws.write(2, 3, paid).unwrap();
+        wb.save_to_buffer().unwrap()
+    }
+
+    #[tokio::test]
+    async fn deposits_are_checked_by_day_and_finished_months_survive_a_stop() {
+        use crate::browser::{Browser, BrowserKind};
+        use crate::fetch::{Deposits, FetchJob, collect_deposits};
+        use crate::period::Month;
+        // 둘째 달에서 생기는 문제: 없음, 화면과 다른 금액, 달 끝에서 바뀐 계정, 해석할 수 없는 화면
+        for (problem, reason) in [("", ""), ("amount", "대조 실패"), ("account", "바뀌어"), ("page", "목록이 아닌")]
+        {
+            let (tx, mut rx) = mpsc::unbounded_channel::<(Value, oneshot::Sender<Value>)>();
+            let bridge = Arc::new(Bridge::default());
+            bridge.clients.lock().unwrap().push(Client { id: 1, browser: Default::default(), tx });
+            let worker = tokio::spawn(async move {
+                let (mut kinds, mut sessions) = (vec![], 0);
+                while let Some((msg, tx)) = rx.recv().await {
+                    let reply = if msg["type"] == "session" {
+                        kinds.push("session");
+                        sessions += 1;
+                        let member = if problem == "account" && sessions == 3 { "B" } else { "A" };
+                        json!({"type":"session","tabId":7,"memberId":member,"groups":[{"code":"G","codeName":"가상상사"}]})
+                    } else {
+                        let url = msg["url"].as_str().unwrap();
+                        let parsed = url::Url::parse(&format!("https://example.invalid{url}")).unwrap();
+                        let start = parsed.query_pairs().find(|(k, _)| k == "q.startDate").unwrap().1.into_owned();
+                        let second = start == "2026-08-01";
+                        let body = if url.starts_with("/page/api/payment/termDetailList/excel?") {
+                            kinds.push("excel");
+                            assert!(url.contains("q.loginId=A&") && url.contains("stdDateArray=%2C20260"));
+                            let paid = if second && problem == "amount" { 899 } else { 900 };
+                            deposit_book(&start.replace("-01", "-10"), 3, paid)
+                        } else {
+                            kinds.push("list");
+                            assert!(
+                                url.starts_with("/page/api/payment/termListAjax?") && msg["headers"]["AJAX"] == "true"
+                            );
+                            if second && problem == "page" {
+                                b"<html></html>".to_vec()
+                            } else {
+                                let day = start.replace("-01", "10").replace('-', "");
+                                json!({"resultList":[{"dt":day,"pcaCnt":"3","rcpScdAmt":"900"}]})
+                                    .to_string()
+                                    .into_bytes()
+                            }
+                        };
+                        json!({"type":"fetched","tabId":7,"status":200,"body":base64::engine::general_purpose::STANDARD.encode(body)})
+                    };
+                    tx.send(reply).unwrap();
+                }
+                kinds
+            });
+            let dir = tempfile::tempdir().unwrap();
+            let from = Month { year: 2026, month: 7 };
+            let job = FetchJob {
+                from,
+                to: from.next(),
+                out: dir.path().into(),
+                site_url: "https://example.invalid".into(),
+                browser: BrowserKind::Extension,
+                companies: vec![],
+            };
+            let gap = Duration::ZERO;
+            let browser =
+                Browser::Extension(Extension { base: job.site_url.clone(), bridge: Some(bridge), pinned: None, gap });
+            let got: Mutex<Option<Deposits>> = Mutex::default();
+            let result = collect_deposits(browser, &job, None, &got, &|_| {}, job.to.last_day()).await;
+            let kinds = worker.await.unwrap();
+            let got = got.into_inner().unwrap().unwrap();
+            if problem.is_empty() {
+                result.unwrap();
+                assert_eq!(kinds, ["session", "list", "excel", "session", "list", "excel", "session"]);
+                assert_eq!(got.period(), Some((from, job.to)));
+                let saved = got.export(dir.path()).unwrap();
+                assert_eq!(saved.rows, 2);
+                assert!(saved.path.ends_with("카드입금내역_가상상사_2026-07_2026-08.xlsx"));
+            } else {
+                let error = format!("{:#}", result.unwrap_err());
+                assert!(error.contains(reason), "{problem}: {error}");
+                assert_eq!(got.period(), Some((from, from)));
+                assert_eq!(got.export(dir.path()).unwrap().rows, 1);
             }
         }
     }

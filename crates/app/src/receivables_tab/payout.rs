@@ -51,7 +51,7 @@ pub(super) fn collect(db: &Path, id: Option<&str>, date: NaiveDate, full: bool) 
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
     }
-    let opts = SyncOptions { database: db, expected: id, full };
+    let opts = SyncOptions { database: db, expected: id, full, seen: &Default::default() };
     let account = tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(fetch::collect_only(
         &job,
         opts,
