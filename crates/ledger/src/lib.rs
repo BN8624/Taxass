@@ -92,6 +92,7 @@ fn open_bounded(path: &Path, name: &str) -> Result<std::io::Take<std::fs::File>>
     Ok(file.take(MAX_FILE as u64 + 1))
 }
 
+#[derive(Clone)]
 pub(crate) struct SourceVersion {
     path: PathBuf,
     digest: [u8; 32],
@@ -114,7 +115,7 @@ impl SourceVersion {
 }
 
 /// 대조에 읽은 원본들. 저장·인쇄 직전에 `check`로 그 뒤 바뀌거나 지워지지 않았는지 본다.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Sources(Vec<SourceVersion>);
 
 impl Sources {

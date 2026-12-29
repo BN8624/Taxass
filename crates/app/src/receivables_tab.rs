@@ -353,6 +353,7 @@ impl Tab {
         let company = self.received.as_ref().map(|d| (d.request.company_code.clone(), d.request.company.clone()));
         let mut panel = payout::Panel::new(source, date.unwrap_or_else(latest), company);
         panel.groups = self.groups.clone();
+        panel.source = self.ledgers.clone();
         panel.partner_name = self.owner.clone();
         let net = self.unassigned.iter().map(|r| r.transaction.debit - r.transaction.credit).sum();
         panel.unassigned = (!self.unassigned.is_empty()).then_some(net);

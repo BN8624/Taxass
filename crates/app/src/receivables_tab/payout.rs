@@ -343,6 +343,8 @@ impl Panel {
                     self.unassigned.is_some_and(|net| net != 0),
                     &self.groups,
                 )?;
+                // 바뀐 원장의 이전 잔액으로 대조한 결과를 기록에 남기지 않는다.
+                self.source.check()?;
                 Ok(((cards, confirmed), details))
             })?;
         self.data = Some(latest);
@@ -716,6 +718,17 @@ mod tests {
         assert!(!panel.confirmed);
         assert_eq!(panel.data, Some(summary));
         assert_eq!(updated[0].scheduled, cards[0].scheduled);
+        let ledger = temp.path().join("원장.xlsx");
+        let mut book = rust_xlsxwriter::Workbook::new();
+        let sheet = book.add_worksheet();
+        sheet.write_row(0, 0, ["거래처", "전기(월)이월", "차변", "대변", "잔액"])?;
+        sheet.write_string(1, 0, "가상카드")?;
+        sheet.write_row(1, 1, [0, 100, 0, 100])?;
+        book.save(&ledger)?;
+        panel.source = receivables::partner_ledger(&ledger, month)?.source;
+        panel.compare_current()?;
+        std::fs::write(&ledger, "바뀐 원장")?;
+        assert!(panel.compare_current().unwrap_err().to_string().contains("바뀌었거나"));
         Ok(())
     }
     #[test]
