@@ -2225,12 +2225,11 @@
       const codes = lines.map((x) => words(x.cd_srctax)).filter((c) => /^A\d\d$/.test(c));
       const twice = codes.find((c, i) => codes.indexOf(c) !== i);
       if (twice) throw new ApiError(`${when}에 ${twice} 줄이 두 번 있습니다. 위하고에서 신고서를 확인하세요.`);
-      // 목록과 A99에 금액 칸이 아예 없으면 0원으로 보지 않는다. null·빈칸은 실제 0원 신고서가 어떻게 오는지 확인 전이라
-      // 소계(A10)와 어긋날 때만 막는다. 상세 줄의 빈칸은 정상이다.
-      const [whole, part] = ["A99", "A10"].map((c) => lines.find((x) => words(x.cd_srctax) === c));
+      // 위하고는 0원을 숫자 0으로 보낸다(2026-12-29 확인). 목록과 A99의 금액이 없거나 null·빈칸이면 0원으로 보지 않는다. 상세 줄의 빈칸은 정상이다.
+      const whole = lines.find((x) => words(x.cd_srctax) === "A99");
+      const unread = (v) => v === undefined || words(v).trim() === "";
       for (const k of ["am_totincom", "am_incomrtntax"]) {
-        const lost = whole && (whole[k] === undefined || (words(whole[k]).trim() === "" && Number(part?.[k] || 0) > 0));
-        if (r[k] === undefined || lost) throw new ApiError(`${when}의 총합계 금액을 확인할 수 없습니다. 위하고에서 신고서를 확인하세요.`);
+        if (unread(r[k]) || (whole && unread(whole[k]))) throw new ApiError(`${when}의 총합계 금액을 확인할 수 없습니다. 위하고에서 신고서를 확인하세요.`);
       }
       const rows = lines.map((x) => [words(x.cd_srctax), ...["num_incompay", "am_totincom", "am_incomrtntax"].map((k) => ledgerWon(x[k] || 0))]);
       const total = rows.find((x) => x[0] === "A99");

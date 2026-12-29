@@ -2327,8 +2327,14 @@ test("급여 신고서: 총합계 금액이 없거나 같은 코드가 두 번�
     const { done, returns } = await payReturns({ "2025/0": [row] }, (g) => g.map((r) => drop({ ...r, ...zero }, k)));
     assert.match(done.message, /총합계 금액을 확인할 수 없습니다/);
     assert.equal(returns, undefined);
-    const blank = await payReturns({ "2025/0": [{ ...one, [k]: null }] }, (g) => [line("A10", 0, 30), ...a99((r) => ({ ...r, [k]: null }))(g)]);
-    assert.match(blank.done.message, /총합계 금액을 확인할 수 없습니다/);
+    for (const empty of [null, "", " "]) {
+      const spots = [[{ ...one, ...zero, [k]: empty }, zero], [{ ...one, ...zero }, { ...zero, [k]: empty }]];
+      for (const [row, total] of spots) {
+        const blank = await payReturns({ "2025/0": [row] }, (g) => a99((r) => ({ ...r, ...total }))(g));
+        assert.match(blank.done.message, /총합계 금액을 확인할 수 없습니다/);
+        assert.equal(blank.returns, undefined);
+      }
+    }
   }
   const none = await payReturns({ "2025/0": [{ ...one, ...zero }] }, (g) => g.map((r) => ({ ...r, ...zero })));
   assert.deepEqual(none.returns[0].rows, [["A01", 2, 0, 0], ["A99", 2, 0, 0]]);
