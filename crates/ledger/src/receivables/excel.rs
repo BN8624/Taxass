@@ -84,6 +84,17 @@ fn rows<const N: usize>(
     scope: Option<(&Period, &mut Origin)>,
     mut visit: impl FnMut([&Data; N]) -> Result<()>,
 ) -> Result<()> {
+    rows_with(path, headers, [], scope, |cells, []| visit(cells))
+}
+
+/// `extra`는 없어도 되는 열이다.
+fn rows_with<const N: usize, const M: usize>(
+    path: &Path,
+    headers: [&str; N],
+    extra: [&str; M],
+    scope: Option<(&Period, &mut Origin)>,
+    mut visit: impl FnMut([&Data; N], [Option<&Data>; M]) -> Result<()>,
+) -> Result<()> {
     let label = path.file_name().unwrap_or_default().to_string_lossy();
     let mut bytes = vec![];
     crate::open_bounded(path, &label)?.read_to_end(&mut bytes)?;
@@ -107,11 +118,12 @@ fn rows<const N: usize>(
                 }
             }
             let cols = cols.map(Option::unwrap);
+            let extra = extra.map(|h| labels.iter().position(|s| s == h));
             for (j, row) in range.rows().enumerate().skip(i + 1) {
                 if row.iter().all(DataType::is_empty) {
                     continue;
                 }
-                visit(cols.map(|col| &row[col]))
+                visit(cols.map(|col| &row[col]), extra.map(|col| col.map(|i| &row[i])))
                     .with_context(|| format!("{label} / {name} {}행", range.start().unwrap().0 as usize + j + 1))?;
             }
             break;
@@ -155,6 +167,11 @@ pub fn kind(path: &Path) -> Result<Kind> {
 
 fn card(cell: &Data) -> Result<String> {
     canonical(&cell_text(cell))
+}
+
+/// 매입내역의 카드사 이름을 원장과 같은 이름으로 바꾼다.
+pub fn company(raw: &str) -> Result<String> {
+    canonical(raw)
 }
 
 fn canonical(raw: &str) -> Result<String> {
@@ -262,26 +279,58 @@ fn finish(
     mut total: u64,
 ) -> Result<Vec<Card>> {
     let mut seen = BTreeSet::new();
+    let mut bought = vec![];
     for path in purchases {
-        rows(path, PURCHASES, None, |[day, name, id, amount, due]| {
-            let day = date(day, end.year())?;
-            if day.year() != end.year() || day.month() != end.month() {
-                return Ok(());
+        rows_with(
+            path,
+            PURCHASES,
+            ["매입일자", "카드번호"],
+            None,
+            |[day, name, id, amount, due], [buy, number]| {
+                let day = date(day, end.year())?;
+                if day.year() != end.year() || day.month() != end.month() {
+                    return Ok(());
+                }
+                let due = parse_date(due, day.year(), Some(day.month()))?;
+                let name = card(name)?;
+                ensure!(!cell_text(amount).trim().is_empty(), "지급금액이 없습니다.");
+                let amount = won(amount)?;
+                ensure!(
+                    seen.insert((name.clone(), day, cell_text(id), amount, due)),
+                    "{day} {name} 매입내역이 중복됩니다. 파일 기간을 확인하세요."
+                );
+                let filled = |cell: &Data| Some(cell_text(cell)).filter(|text| !text.trim().is_empty());
+                let buy = match buy.filter(|cell| filled(cell).is_some()) {
+                    Some(cell) => Some(parse_date(cell, day.year(), Some(day.month()))?),
+                    None => None,
+                };
+                bought.push(super::Purchase {
+                    company: name,
+                    trade: day,
+                    bought: buy,
+                    due,
+                    approval: filled(id),
+                    card: number.and_then(filled),
+                    amount,
+                });
+                Ok(())
+            },
+        )?;
+    }
+    for row in &bought {
+        let cancel = super::late_cancel(row, &bought, end);
+        if row.due <= end && !matches!(cancel, super::Cancel::Late(_)) {
+            continue;
+        }
+        count_money(&mut total, &[row.amount])?;
+        let book = books.entry(row.company.clone()).or_default();
+        match cancel {
+            super::Cancel::Late(late) => book.late.push(late),
+            other => {
+                book.unsure |= other == super::Cancel::Unsure;
+                *book.scheduled.entry(row.trade).or_default() += row.amount;
             }
-            let due = parse_date(due, day.year(), Some(day.month()))?;
-            let name = card(name)?;
-            ensure!(!cell_text(amount).trim().is_empty(), "지급금액이 없습니다.");
-            let amount = won(amount)?;
-            ensure!(
-                seen.insert((name.clone(), day, cell_text(id), amount, due)),
-                "{day} {name} 매입내역이 중복됩니다. 파일 기간을 확인하세요."
-            );
-            if due > end {
-                count_money(&mut total, &[amount])?;
-                *books.entry(name).or_default().scheduled.entry(day).or_default() += amount;
-            }
-            Ok(())
-        })?;
+        }
     }
     if !purchases.is_empty() && seen.is_empty() {
         bail!("매입내역에 선택한 달의 거래가 없습니다.");

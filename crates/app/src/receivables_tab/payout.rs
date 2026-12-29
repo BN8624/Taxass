@@ -8,7 +8,7 @@ use cardsales::{
     settings,
 };
 use chrono::{Datelike, Months, NaiveDate};
-use ledger::receivables::{self, Card, LateCancel, Status};
+use ledger::receivables::{self, Cancel, Card, Purchase, Status};
 use std::path::{Path, PathBuf};
 
 pub(super) type Balances = Vec<(String, i64)>;
@@ -61,26 +61,19 @@ pub(super) fn collect(db: &Path, id: Option<&str>, date: NaiveDate, full: bool) 
     account.storage_key()
 }
 
-/// 월말 뒤에 매입된 취소이고, 같은 승인번호의 원래 매출이 월말까지 지급됐으면 마감 뒤 취소다.
-/// 원래 매출을 찾지 못하거나 아직 지급 전이면 합계에 그대로 둔다.
-fn late_cancel(row: &Record, rows: &[Record], end: NaiveDate) -> Result<Option<LateCancel>> {
-    let amount = row.payout as i64;
-    let Approval::Known(number) = &row.approval_no else { return Ok(None) };
-    if amount >= 0 || row.purchase_date <= end || number.trim().is_empty() {
-        return Ok(None);
-    }
-    for sale in rows {
-        if sale.payout > 0.
-            && sale.approval_no == row.approval_no
-            && sale.card_no == row.card_no
-            && sale.card_company == row.card_company
-            && sale.trade_date == row.trade_date
-            && sale.pay_date.parse::<NaiveDate>()? <= end
-        {
-            return Ok(Some(LateCancel { trade: row.trade_date.parse()?, bought: row.purchase_date, amount }));
-        }
-    }
-    Ok(None)
+fn purchase(row: &Record) -> Result<Purchase> {
+    Ok(Purchase {
+        company: receivables::company(&row.card_company)?,
+        trade: row.trade_date.parse()?,
+        bought: Some(row.purchase_date),
+        due: row.pay_date.parse()?,
+        approval: match &row.approval_no {
+            Approval::Known(number) => Some(number.clone()),
+            Approval::Held { .. } => None,
+        },
+        card: Some(row.card_no.clone()),
+        amount: row.payout as i64,
+    })
 }
 
 /// 이어진 날은 묶어서 적는다. 예: 12/1~12/28, 12/30
@@ -113,13 +106,18 @@ fn compare(
     let first = month.with_day(1).unwrap();
     let end = (first + Months::new(1)).pred_opt().unwrap();
     let (mut rows, mut late) = (vec![], vec![]);
-    for r in &data.records {
-        let name = r.card_company.as_str();
-        let trade: NaiveDate = r.trade_date.parse()?;
-        let cancel = if (first..=end).contains(&trade) { late_cancel(r, &data.records, end)? } else { None };
-        match cancel {
-            Some(cancel) => late.push((name, cancel)),
-            None => rows.push((name, trade, r.pay_date.parse()?, r.payout as i64)),
+    let bought = data.records.iter().map(purchase).collect::<Result<Vec<_>>>()?;
+    let mut unsure = std::collections::BTreeSet::new();
+    for r in &bought {
+        let name = r.company.as_str();
+        match receivables::late_cancel(r, &bought, end) {
+            Cancel::Late(cancel) if (first..=end).contains(&r.trade) => late.push((name, cancel)),
+            cancel => {
+                if cancel == Cancel::Unsure && r.due > end && (first..=end).contains(&r.trade) {
+                    unsure.insert(name);
+                }
+                rows.push((name, r.trade, r.due, r.amount));
+            }
         }
     }
     let warning = if !data.unresolved.is_empty() {
@@ -132,6 +130,12 @@ fn compare(
         None
     };
     let mut cards = receivables::compare_payouts(balances, month, rows, late, warning)?;
+    for card in cards.iter_mut().filter(|c| unsure.contains(c.name.as_str())) {
+        card.issues.push(receivables::UNSURE_CANCEL.into());
+        if card.status != Status::NoLedger {
+            card.status = Status::Check;
+        }
+    }
     if !data.missing.is_empty() && !manual_confirmed {
         for card in cards.iter_mut().filter(|c| c.status == Status::Difference) {
             card.status = Status::MissingPurchases;
@@ -831,7 +835,7 @@ mod tests {
         };
         let card = run(&data, 900)?;
         assert_eq!(card.status, Status::Matched);
-        let expected = LateCancel { trade: date("2026-01-10"), bought: date("2026-02-05"), amount: -500 };
+        let expected = receivables::LateCancel { trade: date("2026-01-10"), bought: date("2026-02-05"), amount: -500 };
         assert_eq!(card.late_cancels, [expected]);
         assert_eq!(run(&data, 800)?.status, Status::Difference);
 
@@ -856,6 +860,109 @@ mod tests {
                 if data.records[0].pay_date == "2026-02-02" { 0 } else { -500 }
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn an_excel_check_and_a_stored_check_of_the_same_file_agree() -> Result<()> {
+        type Row = [&'static str; 6];
+        let folder = tempfile::tempdir()?;
+        let at = |name: &str| folder.path().join(name);
+        let month: NaiveDate = "2026-01-01".parse()?;
+        let span = "2026-01-01 ~ 2026-01-31";
+        let book = |path: &Path, rows: &[Vec<&str>]| -> Result<()> {
+            let mut book = rust_xlsxwriter::Workbook::new();
+            let sheet = book.add_worksheet();
+            for (i, row) in rows.iter().enumerate() {
+                sheet.write_row(i as u32, 0, row.iter().copied())?;
+            }
+            Ok(book.save(path)?)
+        };
+        let (account, partners) = (at("계정.xlsx"), at("거래처.xlsx"));
+        book(
+            &account,
+            &[
+                vec!["회사명: 가상상사", span],
+                vec!["일자", "적요", "거래처", "차변", "대변"],
+                vec!["01-10", "", "비씨카드", "500", ""],
+                vec!["01-13", "", "비씨카드", "", "500"],
+                vec!["01-31", "", "비씨카드", "900", ""],
+            ],
+        )?;
+        book(
+            &partners,
+            &[
+                vec!["회사명: 가상상사", span],
+                vec!["거래처", "전기(월)이월", "차변", "대변", "잔액"],
+                vec!["비씨카드", "0", "1400", "500", "900"],
+            ],
+        )?;
+        // 거래일, 매입일, 승인번호, 카드번호, 지급금액, 지급예정일
+        let sale = ["2026-01-10", "2026-01-11", "11", "1111", "500", "2026-01-13"];
+        let cancel = ["2026-01-10", "2026-02-05", "11", "1111", "-500", "2026-02-07"];
+        let unpaid = ["2026-01-31", "2026-02-01", "12", "2222", "900", "2026-02-03"];
+        let with = |row: Row, at: usize, value: &'static str| {
+            let mut row = row;
+            row[at] = value;
+            row
+        };
+        let run = |name: &str, rows: &[Row]| -> Result<[Card; 2]> {
+            let file = at(&format!("{name}.xlsx"));
+            let mut lines = vec![vec![
+                "거래일자",
+                "매입일자",
+                "승인번호",
+                "카드사",
+                "카드번호",
+                "카드종류",
+                "매입금액",
+                "수수료합계(B)",
+                "지급금액(A-B-C)",
+                "지급예정일",
+            ]];
+            lines.extend(rows.iter().map(|[trade, bought, number, card, amount, due]| {
+                vec![*trade, *bought, *number, "비씨카드", *card, "신용", *amount, "0", *amount, *due]
+            }));
+            book(&file, &lines)?;
+            let direct = receivables::review(&account, &partners, std::slice::from_ref(&file), month)?.remove(0);
+            let db = at(&format!("{name}.sqlite3"));
+            Archive::open(&db)?.register("manual:a", "가상상사 · 엑셀")?;
+            let data = read(&db, "manual:a", month, &[file], None)?;
+            let balances = receivables::partner_ledger(&partners, month)?.balances;
+            let stored = compare(month, &balances, &data, true, false, false, &Default::default())?.0.remove(0);
+            Ok([direct, stored])
+        };
+        for (name, rows, status, late) in [
+            ("마감뒤취소", [sale, cancel, unpaid], Status::Matched, 1),
+            ("다른카드", [sale, with(cancel, 3, "3333"), unpaid], Status::Difference, 0),
+            ("월말전매입", [sale, with(cancel, 1, "2026-01-31"), unpaid], Status::Difference, 0),
+            ("카드번호없음", [sale, with(cancel, 3, ""), unpaid], Status::Check, 0),
+        ] {
+            let [direct, stored] = run(name, &rows)?;
+            assert_eq!((&direct.status, direct.late_cancels.len()), (&status, late), "{name}");
+            assert_eq!((&stored.status, &stored.late_cancels), (&status, &direct.late_cancels), "{name}");
+            let filled =
+                |c: &Card| c.scheduled.clone().unwrap().into_iter().filter(|(_, v)| *v != 0).collect::<Vec<_>>();
+            assert_eq!(filled(&direct), filled(&stored), "{name}");
+            let unsure = |c: &Card| c.issues.iter().any(|i| i == receivables::UNSURE_CANCEL);
+            assert_eq!(
+                (unsure(&direct), unsure(&stored)),
+                (status == Status::Check, status == Status::Check),
+                "{name}"
+            );
+        }
+
+        // 매입일자 열이 없는 엑셀은 마감 뒤 취소로 단정하지 않는다. 취소가 없으면 그 열이 없어도 대조된다.
+        let bare = |rows: &[Row]| -> Result<Card> {
+            let file = at("매입일없음.xlsx");
+            let mut lines = vec![vec!["거래일자", "승인번호", "카드사", "카드번호", "지급금액(A-B-C)", "지급예정일"]];
+            lines.extend(rows.iter().map(|r| vec![r[0], r[2], "비씨카드", r[3], r[4], r[5]]));
+            book(&file, &lines)?;
+            Ok(receivables::review(&account, &partners, &[file], month)?.remove(0))
+        };
+        let card = bare(&[sale, cancel, unpaid])?;
+        assert_eq!((card.status, card.late_cancels.len()), (Status::Check, 0));
+        assert_eq!(bare(&[sale, unpaid])?.status, Status::Matched);
         Ok(())
     }
 

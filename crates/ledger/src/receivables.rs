@@ -6,7 +6,9 @@ mod excel;
 mod lag;
 #[cfg(test)]
 mod tests;
-pub use excel::{Kind, compare_payouts, kind, partner_balances, partner_ledger, review, review_direct, review_files};
+pub use excel::{
+    Kind, company, compare_payouts, kind, partner_balances, partner_ledger, review, review_direct, review_files,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Status {
@@ -45,6 +47,57 @@ pub struct LateCancel {
     pub amount: i64,
 }
 
+/// 매입내역 한 줄. 엑셀에 열이 없거나 칸이 비면 None이다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Purchase {
+    pub company: String,
+    pub trade: NaiveDate,
+    pub bought: Option<NaiveDate>,
+    pub due: NaiveDate,
+    pub approval: Option<String>,
+    pub card: Option<String>,
+    pub amount: i64,
+}
+
+pub const UNSURE_CANCEL: &str = "매입내역에 매입일자나 카드번호가 없어 마감 뒤 취소인지 알 수 없는 거래가 있습니다. 카드매출에서 받은 상세 엑셀로 다시 대조하세요.";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Cancel {
+    /// 합계에 그대로 둔다.
+    Kept,
+    Late(LateCancel),
+    /// 월말까지 지급된 매출의 취소로 보이지만 매입일자나 카드번호가 없어 정할 수 없다.
+    Unsure,
+}
+
+/// 월말 뒤에 매입된 취소이고, 같은 승인번호의 원래 매출이 월말까지 지급됐으면 마감 뒤 취소다.
+/// 원래 매출을 찾지 못하거나 아직 지급 전이면 합계에 그대로 둔다. 엑셀 대조와 지급예정일 대조가 함께 쓴다.
+pub fn late_cancel(row: &Purchase, rows: &[Purchase], end: NaiveDate) -> Cancel {
+    let known = |text: &Option<String>| text.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(String::from);
+    let Some(number) = known(&row.approval) else { return Cancel::Kept };
+    if row.amount >= 0 || row.bought.is_some_and(|day| day <= end) {
+        return Cancel::Kept;
+    }
+    let mut unsure = false;
+    for sale in rows {
+        if sale.amount > 0
+            && sale.due <= end
+            && sale.trade == row.trade
+            && sale.company == row.company
+            && known(&sale.approval).as_ref() == Some(&number)
+        {
+            match (known(&sale.card).zip(known(&row.card)), row.bought) {
+                (Some((a, b)), _) if a != b => {}
+                (Some(_), Some(bought)) => {
+                    return Cancel::Late(LateCancel { trade: row.trade, bought, amount: row.amount });
+                }
+                _ => unsure = true,
+            }
+        }
+    }
+    if unsure { Cancel::Unsure } else { Cancel::Kept }
+}
+
 #[derive(Debug)]
 pub struct Card {
     pub name: String,
@@ -64,6 +117,8 @@ struct Book {
     days: BTreeMap<NaiveDate, [i64; 2]>,
     adjustment: bool,
     scheduled: Daily,
+    late: Vec<LateCancel>,
+    unsure: bool,
 }
 
 impl Book {
@@ -161,8 +216,13 @@ impl Book {
             Status::NoLedger
         } else if let Some(detail) = &scheduled {
             let diff = detail.values().sum::<i64>() - balance;
+            if self.unsure {
+                issues.push(UNSURE_CANCEL.into());
+            }
             if !consistent {
                 Status::Difference
+            } else if self.unsure {
+                Status::Check
             } else if diff != 0 {
                 issues.push(format!("지급예정액과 원장 잔액 차이 {diff}원. 매입내역 기간도 확인하세요."));
                 Status::Difference
@@ -190,7 +250,7 @@ impl Book {
             forward,
             payments,
             scheduled,
-            late_cancels: vec![],
+            late_cancels: self.late,
             issues,
             status,
         }
