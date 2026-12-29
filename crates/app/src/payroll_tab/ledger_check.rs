@@ -3,6 +3,9 @@ use super::*;
 use payroll::tax::{self, Books, Report, WITHHELD};
 use std::collections::HashMap;
 
+/// 원장이 없는 장부의 맨 위 한 줄(사용자 2026-12-29 시안 승인)
+pub(super) const NOT_RECEIVED: &str = "원장을 받지 않아 대조하지 않음";
+
 /// 표를 그릴 때 원장과 다른 칸: (행, 열) → `Report::diffs` 순서
 pub(super) type Marks = HashMap<(usize, usize), usize>;
 

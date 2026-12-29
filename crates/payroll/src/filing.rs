@@ -739,7 +739,7 @@ pub struct Entry {
     pub office: Office,
     pub year: i32,
     /// None: 장부 상태를 읽지 못함
-    pub closed: Option<Vec<String>>,
+    pub closed: Option<Vec<Period>>,
     pub draft: Option<Period>,
     /// history.created(UTC, "YYYY-MM-DD HH:MM:SS")
     pub changed: String,
@@ -1270,9 +1270,7 @@ impl Store {
                 Entry {
                     office,
                     year,
-                    closed: book
-                        .as_ref()
-                        .map(|b| b.periods().into_iter().filter(|p| b.locked(*p)).map(Period::label).collect()),
+                    closed: book.as_ref().map(|b| b.periods().into_iter().filter(|p| b.locked(*p)).collect()),
                     draft: book.as_ref().and_then(Book::draft),
                     changed: changed.unwrap_or_default(),
                 }

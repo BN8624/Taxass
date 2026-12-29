@@ -528,7 +528,7 @@ fn books_list_by_company_then_year_and_delete_takes_one_book_with_its_history() 
     let list = db.books().unwrap();
     let keys: Vec<_> = list.iter().map(|e| (e.office.code.as_str(), e.year)).collect();
     assert_eq!(keys, [("9", 2025), ("A", 2024), ("A", 2026)]);
-    assert_eq!(list[1].closed, Some(vec!["상반기".to_string()]));
+    assert_eq!(list[1].closed, Some(vec![First]));
     assert_eq!(list[2].closed, Some(vec![]));
     assert!(!list[1].changed.is_empty());
 

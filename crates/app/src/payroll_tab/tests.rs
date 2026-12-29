@@ -1092,7 +1092,7 @@ fn after_everything_arrived_the_result_comes_first_until_the_book_changes() {
     assert!(at("월별 집계 보기") < at("원천") && at("원천") < at("다시 받기"));
     t.view = View::Summary;
     t.render().unwrap();
-    let seen = texts(&mut t);
+    let seen = texts_at(&mut t, 860.);
     assert!(seen.iter().any(|s| s == "신고 마감") && seen.iter().any(|s| s.contains("먼저 표시하면")), "{seen:?}");
     assert!(!seen.iter().any(|s| s.contains("정정값")), "정정이 없으면 빨간 설명을 보이지 않는다");
     t.change(Change::Import(Period::All, Batch { empty_pay: &[12], ..Default::default() })).unwrap();
@@ -1229,7 +1229,7 @@ fn the_return_window_compares_without_touching_the_book_or_the_checkbox() {
     t.import((1..=12).map(sal).collect(), None);
     assert!(t.error.is_empty(), "{}", t.error);
     t.view = View::Summary;
-    assert!(texts(&mut t).iter().any(|s| s == "신고서 대조"));
+    assert!(texts_at(&mut t, 860.).iter().any(|s| s == "신고서 대조"));
     let v = t.selected().unwrap().ledger().v;
     let sum = |c: usize| (7..=12).map(|m| v[m][c].unwrap_or(0)).sum::<i64>();
     let pay = [sum(3) - sum(12), sum(8)];
@@ -1408,6 +1408,7 @@ fn the_ledger_follows_the_payroll_receive_and_never_touches_the_book() {
     t.render().unwrap();
     let seen = texts(&mut t);
     assert!(seen.iter().any(|s| s == "원장과 모두 같음"), "{seen:?}");
+    assert!(!seen.iter().any(|s| s == ledger_check::NOT_RECEIVED));
     for s in ["전년도에서 넘어옴", "지방세", "원장에서 자동으로 채움"] {
         assert!(seen.iter().any(|x| x == s), "{s} {seen:?}");
     }
@@ -1824,6 +1825,10 @@ fn months_that_match_their_return_close_together() {
     let seen = texts_at(&mut t, 2400.);
     assert_eq!(seen.iter().filter(|s| *s == "마감 해제").count(), 3, "{seen:?}");
     assert_eq!(seen.iter().filter(|s| *s == "확정마감").count(), 9);
+    assert!(seen.iter().any(|s| s == ledger_check::NOT_RECEIVED), "{seen:?}");
+    (t.view, t.db_rows) = (View::Db, None);
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s == "3~4·6월"), "{seen:?}");
 }
 
 // [PAY-D28]

@@ -822,7 +822,8 @@ impl PayrollTab {
                     let closed = match &e.closed {
                         None => "읽을 수 없음".to_string(),
                         Some(v) if v.is_empty() => "-".to_string(),
-                        Some(v) => v.join(" · "),
+                        // 달을 다 적으면 기본 창 폭에서 오른쪽 `연결 끊기`가 잘린다.
+                        Some(v) => spans(v),
                     };
                     ui.label(match e.draft {
                         Some(p) => format!("{closed} ({} 정정 중)", p.label()),
@@ -1364,6 +1365,8 @@ impl PayrollTab {
         let token = rendered.version.clone();
         if let Some(tax) = &mut rendered.tax {
             tax.strip_ui(ui);
+        } else {
+            widgets::strip(ui, None, ledger_check::NOT_RECEIVED, None);
         }
         let red = rendered.cells.iter().any(|(_, rows)| rows.iter().flatten().any(|(_, red)| *red));
         ui.horizontal_wrapped(|ui| {
