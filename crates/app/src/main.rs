@@ -161,6 +161,7 @@ impl Taxass {
         if screen == Screen::Tool(Tool::Cpc) && self.screen != screen {
             // 부가세 집계에서 업체를 추가·삭제했을 수 있다.
             self.cpc.refresh_companies();
+            self.cpc.connect();
         }
         self.screen = screen;
     }
@@ -195,10 +196,16 @@ impl eframe::App for Taxass {
         self.zeropay.poll(ctx);
         self.payroll.tick();
         self.vat.tick(ctx);
+        self.cpc.tick();
         self.ledger.tick(ctx);
         self.receivables.tick();
         self.guard_close(ctx);
-        if self.payroll.is_busy() || self.vat.is_busy() || self.ledger.is_busy() || self.receivables.is_busy() {
+        if self.payroll.is_busy()
+            || self.vat.is_busy()
+            || self.cpc.is_busy()
+            || self.ledger.is_busy()
+            || self.receivables.is_busy()
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
     }

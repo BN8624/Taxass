@@ -9,6 +9,9 @@ use std::time::Duration;
 use cpc::{Failure, PreparedOutput, Request, RunResult, TermInput};
 use eframe::egui::{self, Color32, RichText};
 
+mod receive;
+
+use self::receive::{Receive, Source};
 use crate::cpc_presets::{Preset, PresetStore};
 use crate::style;
 use crate::widgets::{self, Notice, amount_edit, amount_error, amount_note, amount_value, digits_edit};
@@ -69,7 +72,9 @@ struct LogLine {
 }
 
 pub struct CpcTab {
+    /// 직접 넣은 엑셀. 지금 쓸 원본은 `source_file`로 읽는다.
     file: Option<PathBuf>,
+    receive: Receive,
     taxable: bool,
     tab: Tab,
     term1: TermFields,
@@ -113,6 +118,7 @@ impl CpcTab {
     fn blank() -> Self {
         Self {
             file: None,
+            receive: Receive::default(),
             taxable: true,
             tab: Tab::Term,
             term1: TermFields::default(),
@@ -175,7 +181,18 @@ fn section(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 
 impl CpcTab {
     pub fn is_busy(&self) -> bool {
+        self.working() || self.receive.busy()
+    }
+
+    fn working(&self) -> bool {
         self.job.is_some() || self.pending_save.is_some()
+    }
+
+    fn source_file(&self) -> Option<&PathBuf> {
+        match self.receive.source {
+            Source::Wehago => self.receive.file(),
+            Source::Excel => self.file.as_ref(),
+        }
     }
 
     fn log(&mut self, text: impl Into<String>) {
@@ -190,6 +207,7 @@ impl CpcTab {
         } else {
             self.load_preset();
         }
+        self.rebuild_received();
     }
 
     pub fn refresh_companies(&mut self) {
@@ -271,6 +289,7 @@ impl CpcTab {
             return;
         }
         self.notice = None;
+        self.receive.source = Source::Excel;
         self.file = Some(path);
     }
 
@@ -301,7 +320,7 @@ impl CpcTab {
     }
 
     fn inputs(&self) -> Option<(String, Request)> {
-        Some((self.company.clone(), self.request(self.file.as_deref()?)))
+        Some((self.company.clone(), self.request(self.source_file()?)))
     }
 
     /// 지금 쓰는 금액 칸 가운데 금액이 아닌 글이 있는지. 고르지 않은 구분의 칸은 계산에 쓰지 않으므로 보지 않는다.
@@ -327,8 +346,11 @@ impl CpcTab {
         if self.bad_amount() {
             return;
         }
-        let Some(source) = self.file.clone() else {
-            self.notice = Notice::bad("원본 엑셀 파일을 선택해 주세요.");
+        let Some(source) = self.source_file().cloned() else {
+            self.notice = Notice::bad(match self.receive.source {
+                Source::Wehago => "먼저 위하고에서 카드 매출을 받아 주세요.",
+                Source::Excel => "원본 엑셀 파일을 선택해 주세요.",
+            });
             return;
         };
         let req = self.request(&source);
@@ -402,7 +424,10 @@ impl CpcTab {
             .set_title("결과 엑셀 저장")
             .set_file_name(&out.file_name)
             .add_filter("엑셀 통합 문서", &["xlsx"]);
-        if let Some(dir) = prepared.source().parent() {
+        // 받은 자료는 앱 폴더에 있어 저장할 곳으로 권하지 않는다.
+        if self.receive.source == Source::Excel
+            && let Some(dir) = prepared.source().parent()
+        {
             dialog = dialog.set_directory(dir);
         }
         match save_after_choosing(prepared, || dialog.save_file()) {
@@ -471,7 +496,7 @@ impl CpcTab {
                         self.amount_section(ui);
                         self.option_section(ui);
                     });
-                    self.run_section(ui, &ctx, busy);
+                    self.run_section(ui, &ctx);
                     self.log_section(ui);
                 });
             });
@@ -499,6 +524,7 @@ impl CpcTab {
                     } else {
                         self.load_preset();
                     }
+                    self.company_changed();
                 }
             });
             let note = if let Some(e) = &self.companies_error {
@@ -529,6 +555,19 @@ impl CpcTab {
             .inner_margin(12.0)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.horizontal(|ui| {
+                        let source = &mut self.receive.source;
+                        ui.radio_value(source, Source::Wehago, RichText::new("위하고에서 받기").strong());
+                        ui.add_space(16.0);
+                        ui.radio_value(source, Source::Excel, RichText::new("엑셀 직접 넣기").strong());
+                    });
+                });
+                ui.add_space(6.0);
+                if self.receive.source == Source::Wehago {
+                    self.receive_ui(ui);
+                    return;
+                }
                 ui.horizontal(|ui| {
                     let pick = ui.add_enabled(!busy, egui::Button::new(RichText::new("엑셀 선택").strong()));
                     if pick.clicked()
@@ -635,10 +674,10 @@ impl CpcTab {
         });
     }
 
-    fn run_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, busy: bool) {
+    fn run_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.add_space(4.0);
         let size = egui::vec2(ui.available_width(), 42.0);
-        if busy {
+        if self.working() {
             let stop = egui::Button::new(RichText::new("멈추기").strong().color(Color32::WHITE)).fill(style::ERROR);
             if ui.add_sized(size, stop).clicked()
                 && let Some(job) = &self.job
@@ -650,7 +689,7 @@ impl CpcTab {
             let run =
                 egui::Button::new(RichText::new("실행").strong().size(16.0).color(Color32::WHITE)).fill(style::ACCENT);
             let bad = self.bad_amount();
-            if ui.add_enabled_ui(!bad, |ui| ui.add_sized(size, run).clicked()).inner {
+            if ui.add_enabled_ui(!bad && !self.receive.busy(), |ui| ui.add_sized(size, run).clicked()).inner {
                 self.start(ctx);
             }
             if bad {
@@ -781,6 +820,9 @@ mod tests {
         let ctx = egui::Context::default();
         let mut tab = CpcTab::blank();
         tab.start(&ctx);
+        assert!(tab.notice.as_ref().is_some_and(|n| !n.good && n.text.contains("위하고")));
+        tab.receive.source = Source::Excel;
+        tab.start(&ctx);
         assert!(tab.notice.as_ref().is_some_and(|n| !n.good && n.text.contains("선택")));
         tab.choose_file("a.txt".into());
         assert!(tab.file.is_none() && tab.notice.as_ref().is_some_and(|n| !n.good));
@@ -804,7 +846,7 @@ mod tests {
             let ctx = egui::Context::default();
             style::install(&ctx);
             let mut tab = CpcTab::blank();
-            tab.file = Some("a.xlsx".into());
+            tab.choose_file("a.xlsx".into());
             tab.term1.mode = TermMode::Whole;
             tab.term1.whole = "10000".into();
             tab.saved = tab.inputs();
