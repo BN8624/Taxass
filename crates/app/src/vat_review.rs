@@ -159,6 +159,8 @@ pub struct Dialog {
     source: Option<Source>,
     lookup: Lookup,
     wanted: bool,
+    /// 새 대조의 표를 처음 그릴 때 맨 위로 올린다. 표의 스크롤은 egui가 창을 닫아도 기억한다.
+    top: bool,
 }
 impl Default for Dialog {
     fn default() -> Self {
@@ -170,6 +172,7 @@ impl Default for Dialog {
             source: None,
             lookup: Lookup::default(),
             wanted: false,
+            top: true,
         }
     }
 }
@@ -424,7 +427,7 @@ impl Dialog {
                     None => "녹색 칸은 0으로 보고 비교했습니다. 녹색 칸을 채워 저장한 결과 엑셀을 이 창에 끌어다 놓으면 그 값으로 다시 비교합니다.".into(),
                 });
                 if let Some(r) = f.reports.get(f.chosen) {
-                    show_report(ui, r);
+                    show_report(ui, r, std::mem::take(&mut self.top));
                 }
             }
             State::Pick | State::Error(_) => {
@@ -459,7 +462,7 @@ impl Dialog {
             State::Done(report) => {
                 let id = &report.identity;
                 ui.strong(format!("{} · {}", id.return_name, id.period));
-                show_report(ui, report);
+                show_report(ui, report, std::mem::take(&mut self.top));
                 if ui.button("파일 다시 선택").clicked() {
                     self.pick();
                 }
@@ -508,7 +511,7 @@ fn pick(ui: &mut egui::Ui, label: &str, exts: &[&str], file: &mut Option<PathBuf
     .inner
 }
 
-fn show_report(ui: &mut egui::Ui, report: &Report) {
+fn show_report(ui: &mut egui::Ui, report: &Report, top: bool) {
     let id = &report.identity;
     if id.workbook_validation != "완료" {
         ui.colored_label(
@@ -541,7 +544,11 @@ fn show_report(ui: &mut egui::Ui, report: &Report) {
         report.outside.len()
     ));
     ui.label("차이 = Taxass − 신고서(원). 항목 합계만 비교합니다. 공제 자격·부속명세·신고 전체의 적정성은 판정하지 않습니다.");
-    egui::ScrollArea::both().max_height(410.).min_scrolled_height(410.).show(ui, |ui| {
+    let mut area = egui::ScrollArea::both().max_height(410.).min_scrolled_height(410.);
+    if top {
+        area = area.scroll_offset(egui::Vec2::ZERO);
+    }
+    area.show(ui, |ui| {
         egui::Grid::new("vat-return-rows").striped(true).show(ui, |ui| {
             for h in ["신고서 항목", "Taxass", "위하고 신고서", "차이(원)"] {
                 ui.strong(h);
@@ -687,7 +694,7 @@ mod tests {
         report.identity.workbook_validation = "완료".into();
         let ctx = egui::Context::default();
         let seen = |report: &Report| {
-            let mut out = ctx.run_ui(Default::default(), |ui| show_report(ui, report));
+            let mut out = ctx.run_ui(Default::default(), |ui| show_report(ui, report, true));
             out.textures_delta.clear();
             format!("{:?}", out.shapes)
         };
@@ -696,6 +703,39 @@ mod tests {
         let text = seen(&report);
         assert!(text.contains("비교한 금액은 모두 같습니다.") && !text.contains("신고서와 결과의 금액이 모두"));
         assert!(text.contains("위하고 월계 대조 확인 필요 · 합계와 비교하세요."));
+    }
+
+    #[test]
+    fn a_new_comparison_starts_at_the_top_of_the_table() {
+        let done = || {
+            let p = vat::review::prepare_bytes(
+                include_bytes!("../../vat/tests/review-fixtures/finalized.xlsx"),
+                include_bytes!("../../vat/tests/review-fixtures/one-won.pdf"),
+            )
+            .unwrap();
+            Dialog { state: State::Done(p.confirm()), open: true, ..Default::default() }
+        };
+        let ctx = egui::Context::default();
+        let head = |view: &mut Dialog, events| {
+            paint(view, &ctx, events).iter().find(|(s, _)| s == "신고서 항목").map(|(_, p)| p.y)
+        };
+        let mut view = done();
+        let at_top = head(&mut view, vec![]).unwrap();
+        let over = Pos2::new(60., at_top + 100.);
+        let wheel = Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., -300.),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Default::default(),
+        };
+        head(&mut view, vec![Event::PointerMoved(over)]);
+        head(&mut view, vec![wheel]);
+        for _ in 0..30 {
+            head(&mut view, vec![]);
+        }
+        assert!(head(&mut view, vec![]).is_none_or(|y| y < at_top - 50.), "보던 대조는 내린 자리에 머문다");
+        assert_eq!(head(&mut done(), vec![]), Some(at_top));
     }
 
     // [VAT-D06]
