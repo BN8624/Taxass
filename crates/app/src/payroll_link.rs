@@ -275,6 +275,7 @@ pub enum Trial {
     /// 다른 것이 확인됐고, 까닭이 notes나 기록에 있다.
     Differs,
     /// 대조하지 못했고, 까닭이 notes나 기록에 있다.
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
     Noted,
     /// 도우미가 알리지 않았거나 모르는 값. 같다고 보지 않는다.
     #[default]
