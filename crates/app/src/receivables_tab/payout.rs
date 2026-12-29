@@ -67,6 +67,7 @@ fn compare(
     manual_confirmed: bool,
     manual_ledger: bool,
     has_unassigned: bool,
+    groups: &super::Groups,
 ) -> Result<(Vec<Card>, String)> {
     let rows = data
         .records
@@ -97,6 +98,7 @@ fn compare(
     }
     let details: Vec<_> = cards
         .iter()
+        .filter(|c| groups.issuer(c))
         .map(|c| {
             let amounts = c.scheduled.as_ref().unwrap().iter().map(|(d, v)| (d.to_string(), *v)).collect::<Vec<_>>();
             serde_json::json!({"name":c.name,"balance":c.balance,"payouts":amounts,"issues":c.issues})
@@ -112,6 +114,7 @@ use std::thread::JoinHandle;
 type Work = JoinHandle<Result<(String, Summary)>>;
 
 pub(super) struct Panel {
+    pub(super) groups: super::Groups,
     db: PathBuf,
     pub result: Option<super::Report>,
     pub(super) has_unassigned: bool,
@@ -145,6 +148,7 @@ impl Panel {
         company: Option<(String, String)>,
     ) -> Self {
         let mut p = Self {
+            groups: Default::default(),
             db,
             balances,
             partner: None,
@@ -183,6 +187,10 @@ impl Panel {
         Ok(())
     }
 
+    pub(super) fn uses_original(&self) -> bool {
+        self.partner.is_none() && self.balances.is_some()
+    }
+
     pub fn busy(&self) -> bool {
         self.task.is_some()
     }
@@ -217,8 +225,15 @@ impl Panel {
         let ((cards, confirmed), latest) =
             Archive::open(&self.db)?.save_check(&self.id, period, self.company.as_ref(), |fresh| {
                 let confirmed = self.confirmed && self.data.as_ref() == Some(fresh);
-                let (cards, details) =
-                    compare(self.month, balances, fresh, confirmed, self.company.is_none(), self.has_unassigned)?;
+                let (cards, details) = compare(
+                    self.month,
+                    balances,
+                    fresh,
+                    confirmed,
+                    self.company.is_none(),
+                    self.has_unassigned,
+                    &self.groups,
+                )?;
                 Ok(((cards, confirmed), details))
             })?;
         self.data = Some(latest);
@@ -322,6 +337,7 @@ impl Panel {
                 {
                     self.invalidate();
                     self.company = None;
+                    self.groups = Default::default();
                     self.has_unassigned = false;
                     self.linked = None;
                     self.id.clear();
@@ -547,9 +563,9 @@ mod tests {
             .collect::<std::collections::BTreeMap<_, _>>()
             .into_iter()
             .collect::<Vec<_>>();
-        let (cards, _) = compare(month, &rows, &summary, false, true, false)?;
+        let (cards, _) = compare(month, &rows, &summary, false, true, false, &Default::default())?;
         assert!(cards.iter().all(|c| !c.issues.is_empty()));
-        let (excluded, stored) = compare(month, &rows, &summary, true, false, true)?;
+        let (excluded, stored) = compare(month, &rows, &summary, true, false, true, &Default::default())?;
         assert!(stored.contains("거래처 미지정"));
         assert!(excluded.iter().all(|c| c.status != receivables::Status::Matched));
         assert_eq!(read(&path, "A", month, &[], None)?.records, summary.records);

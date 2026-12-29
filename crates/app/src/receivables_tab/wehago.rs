@@ -23,6 +23,7 @@ impl Tab {
         self.receiver = Default::default();
         self.received = None;
         self.unassigned.clear();
+        self.groups = Default::default();
         self.result = None;
         self.selected = None;
         self.purchases.clear();
@@ -47,7 +48,16 @@ impl Tab {
 
     pub(super) fn direct_ui(&mut self, ui: &mut Ui) {
         if let Some(data) = &self.received {
-            ui.strong(&data.label);
+            let refresh = ui
+                .horizontal_wrapped(|ui| {
+                    ui.strong(&data.label);
+                    ui.add(widgets::main_button("다른업체조회")).clicked()
+                })
+                .inner;
+            if refresh {
+                self.refresh_company();
+                return;
+            }
             ui.small(
                 "거래처 코드 순서 · 원장 잔액은 거래처별 초기이월에 마감일까지의 차변과 대변을 반영한 금액입니다.",
             );
@@ -62,9 +72,6 @@ impl Tab {
             ui.horizontal_wrapped(|ui| {
                 if self.purchase_buttons(ui) {
                     self.compare_received();
-                }
-                if ui.button("위하고 업체 다시 조회").clicked() {
-                    self.refresh_company();
                 }
                 if ui.button("원장 다시 받기").clicked() {
                     self.reset_source();
@@ -86,7 +93,7 @@ impl Tab {
             });
             return;
         }
-        if ui.button("위하고 업체 다시 조회").clicked() {
+        if ui.add(widgets::main_button("다른업체조회")).clicked() {
             self.refresh_company();
         }
         if let Stage::Choose { site, index, end } = &mut self.receiver.stage {

@@ -9,7 +9,11 @@ use chrono::{Datelike, FixedOffset, Months, NaiveDate, Utc};
 use eframe::egui::{self, Color32, RichText, Ui};
 use ledger::model::Unassigned;
 use ledger::receivables::{self, Card, Daily, Review, Status};
-use std::{collections::BTreeSet, path::PathBuf, thread::JoinHandle};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    thread::JoinHandle,
+};
 
 fn last_closed(today: NaiveDate) -> NaiveDate {
     today.with_day(1).unwrap() - Months::new(1)
@@ -21,8 +25,42 @@ fn latest() -> NaiveDate {
 
 type Report = Result<Vec<Card>, String>;
 
+#[derive(Default, Clone)]
+struct Groups(BTreeMap<String, bool>);
+
+impl Groups {
+    fn issuer(&self, card: &Card) -> bool {
+        if let Some(&active) = self.0.get(&card.name) {
+            return active;
+        }
+        let name = card.name.replace(char::is_whitespace, "").to_uppercase();
+        name.contains("카드")
+            || name.ends_with("CARD")
+            || matches!(
+                name.as_str(),
+                "비씨"
+                    | "BC"
+                    | "KB국민"
+                    | "NH농협"
+                    | "신한"
+                    | "농협"
+                    | "국민"
+                    | "하나"
+                    | "우리"
+                    | "현대"
+                    | "삼성"
+                    | "롯데"
+            )
+            || card.scheduled.as_ref().is_some_and(|daily| !daily.is_empty())
+    }
+    fn split<'a>(&self, all: &'a [Card]) -> (Vec<&'a Card>, Vec<&'a Card>) {
+        all.iter().partition(|card| self.issuer(card))
+    }
+}
+
 #[derive(Default)]
 pub struct Tab {
+    groups: Groups,
     manual: bool,
     return_to_payout: bool,
     payout: Option<payout::Panel>,
@@ -82,7 +120,12 @@ impl Tab {
                     ui.horizontal_wrapped(|ui| {
                         for (manual, label) in [(false, "위하고 자동 수신"), (true, "엑셀 직접 업로드")] {
                             if ui.selectable_label(self.payout.is_none() && self.manual == manual, label).clicked() {
-                                self.payout = None;
+                                if let Some(panel) = self.payout.take()
+                                    && panel.uses_original()
+                                {
+                                    self.groups = panel.groups;
+                                    self.selected = None;
+                                }
                                 if self.manual != manual {
                                     self.reset_source();
                                     self.manual = manual;
@@ -123,39 +166,54 @@ impl Tab {
             });
             ui.add_space(12.);
             let separate = !self.unassigned.is_empty() && self.payout.as_ref().is_none_or(|p| p.has_unassigned);
-            if separate {
-                show_unassigned(ui, &self.unassigned);
-                ui.add_space(12.);
-            }
-            let (result, selected) = if let Some(panel) = &mut self.payout {
-                (&panel.result, &mut panel.selected)
+            let (result, selected, groups) = if let Some(panel) = &mut self.payout {
+                (&panel.result, &mut panel.selected, &mut panel.groups)
             } else {
-                (&self.result, &mut self.selected)
+                (&self.result, &mut self.selected, &mut self.groups)
             };
             match result {
                 None => (),
                 Some(Err(error)) => {
                     ui.colored_label(style::ERROR, error);
                 }
-                Some(Ok(cards)) if cards.is_empty() => {
-                    ui.label("거래처가 지정된 카드사 내역이 없습니다.");
-                }
-                Some(Ok(cards)) => {
-                    section(ui, "거래일별 카드미수금  (원)", |ui| {
-                        let count = cards.iter().filter(|c| c.status != Status::Matched).count();
-                        ui.label(format!("전체 {}개사   ·   확인 필요 {count}개사", cards.len()));
-                        ui.strong(summary(cards, separate));
-                        ui.small("카드사 이름이나 확인 사유를 선택하면 상세 내역이 열립니다.");
-                        egui::ScrollArea::horizontal()
-                            .id_salt("card-matrix")
-                            .show(ui, |ui| matrix(ui, cards, selected));
-                        ui.small("차액 = 거래일별 합계 − 원장 잔액. 매입내역을 넣으면 지급예정액 기준입니다.");
-                    });
-                    if let Some(c) = selected.and_then(|i| cards.get(i)) {
-                        ui.add_space(12.);
-                        section(ui, &format!("{} 검증 상세", c.name), |ui| detail(ui, c));
+                Some(Ok(all)) => {
+                    let (cards, others) = groups.split(all);
+                    if cards.is_empty() {
+                        ui.label("대조할 카드사가 없습니다. 기타 거래처에서 카드사를 선택할 수 있습니다.");
+                    } else {
+                        section(ui, "거래일별 카드미수금  (원)", |ui| {
+                            let count = cards.iter().filter(|c| c.status != Status::Matched).count();
+                            ui.label(format!("전체 {}개사   ·   확인 필요 {count}개사", cards.len()));
+                            ui.strong(summary(&cards, separate));
+                            ui.small("카드사 이름이나 확인 사유를 선택하면 상세 내역이 열립니다.");
+                            egui::ScrollArea::horizontal()
+                                .id_salt("card-matrix")
+                                .show(ui, |ui| matrix(ui, &cards, selected));
+                            ui.small("차액 = 거래일별 합계 − 원장 잔액. 매입내역을 넣으면 지급예정액 기준입니다.");
+                        });
+                        if let Some(c) = selected.and_then(|i| cards.get(i)) {
+                            ui.add_space(12.);
+                            section(ui, &format!("{} 검증 상세", c.name), |ui| {
+                                if ui.button("기타 거래처로 이동").clicked() {
+                                    groups.0.insert(c.name.clone(), false);
+                                    *selected = None;
+                                }
+                                detail(ui, c);
+                            });
+                        }
+                    }
+                    if !others.is_empty() {
+                        ui.add_space(10.);
+                        if let Some(name) = show_others(ui, &others) {
+                            groups.0.insert(name, true);
+                            *selected = None;
+                        }
                     }
                 }
+            }
+            if separate {
+                ui.add_space(10.);
+                show_unassigned(ui, &self.unassigned);
             }
         });
     }
@@ -170,6 +228,7 @@ impl Tab {
         let date = if self.manual { self.month } else { self.received.as_ref().and_then(|d| d.request.cutoff) };
         let company = self.received.as_ref().map(|d| (d.request.company_code.clone(), d.request.company.clone()));
         let mut panel = payout::Panel::new(source, date.unwrap_or_else(latest), company);
+        panel.groups = self.groups.clone();
         panel.has_unassigned = !self.unassigned.is_empty();
         self.payout = Some(panel);
     }
@@ -234,6 +293,7 @@ impl Tab {
                 if ui.button(text).clicked()
                     && let Some(path) = dialog().set_title(label).pick_file()
                 {
+                    self.groups = Default::default();
                     *slot = Some(path);
                     changed = true;
                 }
@@ -274,10 +334,10 @@ fn amounts(card: &Card) -> Option<&Daily> {
     card.scheduled.as_ref().or(card.reverse.as_ref()).or(card.forward.as_ref())
 }
 
-fn summary(cards: &[Card], separate: bool) -> String {
+fn summary(cards: &[&Card], separate: bool) -> String {
     let balance = cards.iter().map(|c| c.balance).sum::<Option<i64>>();
-    let dated = cards.iter().filter_map(amounts).flat_map(|d| d.values()).sum::<i64>();
-    let label = if separate { "카드사별 원장 잔액 합계 (미지정 제외)" } else { "원장 잔액 합계" };
+    let dated = cards.iter().copied().filter_map(amounts).flat_map(|d| d.values()).sum::<i64>();
+    let label = if separate { "카드사 원장 잔액 (미지정 제외)" } else { "카드사 원장 잔액" };
     let balance = balance.map_or_else(|| "일부 원장 없음".into(), |v| format!("{}원", won(v)));
     if cards.iter().all(|c| amounts(c).is_none()) {
         return format!("{label} {balance}  ·  거래일별 합계 계산 보류");
@@ -290,37 +350,57 @@ fn summary(cards: &[Card], separate: bool) -> String {
     format!("{label} {balance}  ·  {date_label} {}원", won(dated))
 }
 
+fn show_others(ui: &mut Ui, others: &[&Card]) -> Option<String> {
+    let amount = |balance: Option<i64>| balance.map_or_else(|| "원장 없음".into(), |n| format!("{}원", won(n)));
+    let title = if let [c] = others {
+        format!("기타 거래처 · {}  {}", c.name, amount(c.balance))
+    } else {
+        format!("기타 거래처 · {}곳 · {}", others.len(), amount(others.iter().map(|c| c.balance).sum()))
+    };
+    let mut include = None;
+    ui.collapsing(RichText::new(title).strong(), |ui| {
+        ui.small("카드사 합계에서 제외한 거래처입니다. 이 원장에서만 분류를 바꿀 수 있습니다.");
+        for c in others {
+            ui.push_id(&c.name, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(&c.name);
+                    ui.label(amount(c.balance));
+                    if ui.button("카드사에 포함").clicked() {
+                        include = Some(c.name.clone());
+                    }
+                })
+            });
+        }
+    });
+    include
+}
+
 fn show_unassigned(ui: &mut Ui, rows: &[Unassigned]) {
     let debit = rows.iter().map(|r| r.transaction.debit).sum::<i64>();
     let credit = rows.iter().map(|r| r.transaction.credit).sum::<i64>();
-    section(ui, "거래처 미지정·이월 차액 별도 확인", |ui| {
-        ui.colored_label(
-            style::ERROR,
-            format!(
-                "{}건 · 차변 {}원 · 대변 {}원 · 잔액 {}원",
-                rows.len(),
-                won(debit),
-                won(credit),
-                won(debit - credit)
-            ),
-        );
-        ui.label("카드사별 대조에서 제외했습니다. 전체 계정 확인을 위해 위하고에서 거래처와 초기이월을 확인하세요.");
-        ui.collapsing("전표 보기", |ui| {
-            egui::ScrollArea::both().id_salt("unassigned").max_height(210.).show(ui, |ui| {
-                egui::Grid::new("unassigned-rows").striped(true).show(ui, |ui| {
-                    for header in ["날짜", "적요", "차변", "대변"] {
-                        ui.strong(header);
-                    }
+    let title =
+        RichText::new(format!("거래처 미지정·이월 차액 · {}건 · {}원", rows.len(), won(debit - credit))).strong();
+    let title = if rows.iter().any(|r| r.transaction.debit != 0 || r.transaction.credit != 0) {
+        title.color(style::ERROR)
+    } else {
+        title
+    };
+    ui.collapsing(title, |ui| {
+        ui.label(format!("카드사 합계에서 제외 · 차변 {}원 · 대변 {}원", won(debit), won(credit)));
+        egui::ScrollArea::both().id_salt("unassigned").max_height(210.).show(ui, |ui| {
+            egui::Grid::new("unassigned-rows").striped(true).show(ui, |ui| {
+                for header in ["날짜", "적요", "차변", "대변"] {
+                    ui.strong(header);
+                }
+                ui.end_row();
+                for row in rows {
+                    let t = &row.transaction;
+                    ui.label(t.date.to_string());
+                    ui.label(&t.memo);
+                    number(ui, Some(t.debit), false);
+                    number(ui, Some(t.credit), false);
                     ui.end_row();
-                    for row in rows {
-                        let t = &row.transaction;
-                        ui.label(t.date.to_string());
-                        ui.label(&t.memo);
-                        number(ui, Some(t.debit), false);
-                        number(ui, Some(t.credit), false);
-                        ui.end_row();
-                    }
-                });
+                }
             });
         });
     });
@@ -346,8 +426,8 @@ fn number(ui: &mut Ui, value: Option<i64>, highlight: bool) {
     });
 }
 
-fn matrix(ui: &mut Ui, cards: &[Card], selected: &mut Option<usize>) {
-    let dates: BTreeSet<_> = cards.iter().filter_map(amounts).flat_map(|map| map.keys().copied()).collect();
+fn matrix(ui: &mut Ui, cards: &[&Card], selected: &mut Option<usize>) {
+    let dates: BTreeSet<_> = cards.iter().copied().filter_map(amounts).flat_map(|map| map.keys().copied()).collect();
     egui::Grid::new("receivables").striped(true).min_col_width(64.).spacing([6., 9.]).show(ui, |ui| {
         ui.strong("거래일자");
         for (i, c) in cards.iter().enumerate() {
@@ -468,6 +548,30 @@ fn detail(ui: &mut Ui, c: &Card) {
 mod tests {
     use super::*;
     #[test]
+    fn non_card_balances_are_separate_and_overrides_stay_with_the_ledger() {
+        let date = latest();
+        let all = receivables::compare_payouts(
+            &[("기타상사".into(), 900000), ("비씨카드".into(), 0), ("농협카드".into(), 36703)],
+            date,
+            [("농협카드", date, date + Months::new(1), 36703)],
+            None,
+        )
+        .unwrap();
+        let mut tab = Tab::default();
+        let (cards, other) = tab.groups.split(&all);
+        assert_eq!(cards.iter().map(|c| &*c.name).collect::<Vec<_>>(), ["비씨카드", "농협카드"]);
+        assert_eq!(other[0].balance, Some(900000));
+        assert!(summary(&cards, true).contains("36,703원"));
+        tab.groups.0.insert("기타상사".into(), true);
+        tab.groups.0.insert("비씨카드".into(), false);
+        let (cards, other) = tab.groups.split(&all);
+        assert_eq!(cards[0].name, "기타상사");
+        assert_eq!(other[0].name, "비씨카드");
+        tab.reset_source();
+        assert_eq!(tab.groups.split(&all).1[0].name, "기타상사");
+    }
+
+    #[test]
     fn replacing_files_or_period_invalidates_the_selected_result() {
         let mut tab = Tab::default();
         let date = latest();
@@ -494,12 +598,12 @@ mod tests {
             status: Status::NeedDetails,
         };
         assert!(amounts(&card).is_none());
-        assert!(summary(std::slice::from_ref(&card), false).contains("계산 보류"));
+        assert!(summary(&[&card], false).contains("계산 보류"));
         assert_eq!(reason(&card.status).0, "자료 필요");
         card.status = Status::Difference;
         card.scheduled = Some(Daily::from([(date, 90)]));
         assert_eq!(amounts(&card).unwrap()[&date], 90);
-        let line = summary(std::slice::from_ref(&card), true);
+        let line = summary(&[&card], true);
         assert!(line.contains("미지정 제외") && line.contains("100원") && line.contains("90원"));
         assert_eq!(reason(&card.status).0, "금액 차이");
         let mut tab = Tab {
