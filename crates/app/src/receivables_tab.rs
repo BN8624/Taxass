@@ -1,3 +1,4 @@
+mod output;
 mod payout;
 mod receive;
 mod wehago;
@@ -60,6 +61,8 @@ impl Groups {
 
 #[derive(Default)]
 pub struct Tab {
+    output: output::Output,
+    owner: Option<String>,
     groups: Groups,
     manual: bool,
     return_to_payout: bool,
@@ -88,6 +91,7 @@ impl Tab {
     }
 
     pub fn ui(&mut self, ui: &mut Ui) {
+        self.output.poll();
         if self.task.as_ref().is_some_and(JoinHandle::is_finished) {
             self.result = Some(
                 self.task
@@ -96,6 +100,7 @@ impl Tab {
                     .join()
                     .unwrap_or_else(|_| Err("원장 처리 중 오류가 발생했습니다.".into()))
                     .map(|report| {
+                        self.owner = report.company;
                         self.unassigned = report.unassigned;
                         report.cards
                     }),
@@ -166,6 +171,16 @@ impl Tab {
             });
             ui.add_space(12.);
             let separate = !self.unassigned.is_empty() && self.payout.as_ref().is_none_or(|p| p.has_unassigned);
+            let (owner, month, partner) = if let Some(panel) = &self.payout {
+                let (owner, month, partner) = panel.output_info();
+                (if panel.uses_original() { self.owner.as_deref() } else { owner }, month, partner)
+            } else if let Some(r) = &self.received {
+                (Some(r.request.company.as_str()), r.request.cutoff.unwrap_or_else(latest), None)
+            } else {
+                (self.owner.as_deref(), self.month.unwrap_or_else(latest), None)
+            };
+            let owner = owner.map(str::to_owned);
+            let partner = partner.map(|p| p.to_owned());
             let (result, selected, groups) = if let Some(panel) = &mut self.payout {
                 (&panel.result, &mut panel.selected, &mut panel.groups)
             } else {
@@ -190,6 +205,14 @@ impl Tab {
                                 .id_salt("card-matrix")
                                 .show(ui, |ui| matrix(ui, &cards, selected));
                             ui.small("차액 = 거래일별 합계 − 원장 잔액. 매입내역을 넣으면 지급예정액 기준입니다.");
+                            let sources = self
+                                .account
+                                .iter()
+                                .chain(&self.partners)
+                                .chain(&self.purchases)
+                                .map(|p| p.as_path())
+                                .chain(partner.as_deref());
+                            self.output.buttons(ui, &cards, owner.as_deref(), month, sources);
                         });
                         if let Some(c) = selected.and_then(|i| cards.get(i)) {
                             ui.add_space(12.);
@@ -312,9 +335,7 @@ impl Tab {
                 self.selected = None;
                 let purchases = self.purchases.clone();
                 self.task = Some(std::thread::spawn(move || {
-                    receivables::review(&account, &partners, &purchases, date)
-                        .map(|cards| Review { cards, unassigned: vec![] })
-                        .map_err(|e| format!("{e:#}"))
+                    receivables::review_files(&account, &partners, &purchases, date).map_err(|e| format!("{e:#}"))
                 }));
             }
         });
@@ -426,6 +447,23 @@ fn number(ui: &mut Ui, value: Option<i64>, highlight: bool) {
     });
 }
 
+const LABELS: [&str; 3] = ["원장 잔액", "거래일별 합계", "차액"];
+fn metric(c: &Card, i: usize) -> Option<i64> {
+    if i == 0 {
+        return c.balance;
+    }
+    let sum = amounts(c)?.values().sum::<i64>();
+    if i == 1 { Some(sum) } else { Some(sum - c.balance?) }
+}
+fn missing(i: usize, total: bool) -> &'static str {
+    match (i, total) {
+        (2, _) => "계산 보류",
+        (_, true) => "일부만 계산",
+        (1, _) => "날짜 확인",
+        _ => "미확정",
+    }
+}
+
 fn matrix(ui: &mut Ui, cards: &[&Card], selected: &mut Option<usize>) {
     let dates: BTreeSet<_> = cards.iter().copied().filter_map(amounts).flat_map(|map| map.keys().copied()).collect();
     egui::Grid::new("receivables").striped(true).min_col_width(64.).spacing([6., 9.]).show(ui, |ui| {
@@ -453,25 +491,20 @@ fn matrix(ui: &mut Ui, cards: &[&Card], selected: &mut Option<usize>) {
             number(ui, Some(total), false);
             ui.end_row();
         }
-        for (i, label) in ["원장 잔액", "거래일별 합계", "차액"].into_iter().enumerate() {
+        for (i, label) in LABELS.into_iter().enumerate() {
             ui.strong(label);
             let mut total = Some(0);
             for c in cards {
-                let sum = amounts(c).map(|a| a.values().sum::<i64>());
-                let value = match i {
-                    0 => c.balance,
-                    1 => sum,
-                    _ => sum.zip(c.balance).map(|(a, b)| a - b),
-                };
-                if value.is_none() && i > 0 {
-                    ui.label(if i == 1 { "날짜 확인" } else { "계산 보류" });
+                let value = metric(c, i);
+                if value.is_none() {
+                    ui.label(missing(i, false));
                 } else {
                     number(ui, value, i == 2 && value.is_some_and(|v| v != 0));
                 }
                 total = total.zip(value).map(|(a, b)| a + b);
             }
             if total.is_none() {
-                ui.label(if i == 2 { "계산 보류" } else { "일부만 계산" });
+                ui.label(missing(i, true));
             } else {
                 number(ui, total, i == 2 && total.is_some_and(|v| v != 0));
             }

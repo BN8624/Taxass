@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 mod excel;
 #[cfg(test)]
 mod tests;
-pub use excel::{compare_payouts, partner_balances, review, review_direct};
+pub use excel::{compare_payouts, partner_balances, partner_ledger, review, review_direct, review_files};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Status {
@@ -15,6 +15,7 @@ pub enum Status {
 }
 
 pub struct Review {
+    pub company: Option<String>,
     pub cards: Vec<Card>,
     pub unassigned: Vec<crate::model::Unassigned>,
 }

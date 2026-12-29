@@ -1560,27 +1560,7 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
         {
             view.remove_attr("tabSelected");
         }
-        let prefix = ws
-            .attrs
-            .iter()
-            .find(|(k, v)| k.starts_with("xmlns:") && v == REL_NS)
-            .map(|(k, _)| k.trim_start_matches("xmlns:").to_string());
-        let prefix = match prefix {
-            Some(p) => p,
-            None => {
-                ws.set_attr("xmlns:r", REL_NS);
-                "r".into()
-            }
-        };
-        ws.child_mut("pageSetup").expect("pageSetup").set_attr(&format!("{prefix}:id"), "rPrinter");
-        let sheet_rels = Element::new("Relationships")
-            .with_attr("xmlns", "http://schemas.openxmlformats.org/package/2006/relationships")
-            .with_child(
-                Element::new("Relationship")
-                    .with_attr("Id", "rPrinter")
-                    .with_attr("Type", format!("{REL_NS}/printerSettings"))
-                    .with_attr("Target", format!("../printerSettings/printerSettings{n}.bin")),
-            );
+        let sheet_rels = tray_relationship(ws, n)?;
         rels.push(
             Element::new("Relationship")
                 .with_attr("Id", sheet_rel(n))
@@ -1607,11 +1587,7 @@ fn build_bytes(ledger: &Ledger, original: Option<&Ledger>) -> Result<Vec<u8>, St
             .with_attr("PartName", "/xl/worksheets/guide.xml")
             .with_attr("ContentType", WORKSHEET_TYPE),
     );
-    ct.push(
-        Element::new("Default")
-            .with_attr("Extension", "bin")
-            .with_attr("ContentType", "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings"),
-    );
+    tray_type(&mut ct);
     let names: Vec<&str> = sheets.iter().map(|(n, _)| n.as_str()).collect();
     replaced.extend([
         ("xl/styles.xml".to_string(), xml::write(&styles)),
@@ -1732,4 +1708,72 @@ fn save_inner(
             format!("결과 엑셀을 저장할 수 없습니다: {e}")
         }
     })
+}
+
+fn tray_relationship(ws: &mut Element, n: usize) -> Result<Element, String> {
+    let prefix = ws
+        .attrs
+        .iter()
+        .find(|(k, v)| k.starts_with("xmlns:") && v == REL_NS)
+        .map(|(k, _)| k.trim_start_matches("xmlns:").to_string());
+    let prefix = match prefix {
+        Some(p) => p,
+        None => {
+            ws.set_attr("xmlns:r", REL_NS);
+            "r".into()
+        }
+    };
+    ws.child_mut("pageSetup").ok_or("인쇄 설정이 없습니다.")?.set_attr(&format!("{prefix}:id"), "rPrinter");
+    let sheet_rels = Element::new("Relationships")
+        .with_attr("xmlns", "http://schemas.openxmlformats.org/package/2006/relationships")
+        .with_child(
+            Element::new("Relationship")
+                .with_attr("Id", "rPrinter")
+                .with_attr("Type", format!("{REL_NS}/printerSettings"))
+                .with_attr("Target", format!("../printerSettings/printerSettings{n}.bin")),
+        );
+    Ok(sheet_rels)
+}
+
+fn tray_type(ct: &mut Element) {
+    ct.push(
+        Element::new("Default")
+            .with_attr("Extension", "bin")
+            .with_attr("ContentType", "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings"),
+    );
+}
+
+pub fn single_sheet_tray1(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut source = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let mut rels = None;
+    let mut types = false;
+    for i in 0..source.len() {
+        let mut f = source.by_index(i).map_err(|e| e.to_string())?;
+        let name = f.name().map_err(|e| e.to_string())?.to_string();
+        out.start_file(&name, opts).map_err(|e| e.to_string())?;
+        if name == "xl/worksheets/sheet1.xml" || name == "[Content_Types].xml" {
+            let mut data = Vec::new();
+            f.read_to_end(&mut data).map_err(|e| e.to_string())?;
+            let mut root = xml::parse(&data)?;
+            if name == "[Content_Types].xml" {
+                tray_type(&mut root);
+                types = true;
+            } else {
+                rels = Some(tray_relationship(&mut root, 1)?);
+            }
+            out.write_all(&xml::write(&root)).map_err(|e| e.to_string())?;
+        } else {
+            std::io::copy(&mut f, &mut out).map_err(|e| e.to_string())?;
+        }
+    }
+    if !types {
+        return Err("엑셀 양식을 확인하세요.".into());
+    }
+    out.start_file("xl/worksheets/_rels/sheet1.xml.rels", opts).map_err(|e| e.to_string())?;
+    out.write_all(&xml::write(&rels.ok_or("인쇄 시트가 없습니다.")?)).map_err(|e| e.to_string())?;
+    out.start_file("xl/printerSettings/printerSettings1.bin", opts).map_err(|e| e.to_string())?;
+    out.write_all(PRINTER_SETTINGS).map_err(|e| e.to_string())?;
+    Ok(out.finish().map_err(|e| e.to_string())?.into_inner())
 }

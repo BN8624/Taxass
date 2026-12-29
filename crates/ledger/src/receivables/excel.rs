@@ -158,6 +158,10 @@ fn parse_date(cell: &Data, year: i32, trade_month: Option<u32>) -> Result<NaiveD
 }
 
 pub fn review(account: &Path, partners: &Path, purchases: &[PathBuf], month: NaiveDate) -> Result<Vec<Card>> {
+    Ok(review_files(account, partners, purchases, month)?.cards)
+}
+
+pub fn review_files(account: &Path, partners: &Path, purchases: &[PathBuf], month: NaiveDate) -> Result<super::Review> {
     let period = Period::through_month_of(month)?;
     let end = period.end;
     let mut partner = Origin::default();
@@ -209,7 +213,7 @@ pub fn review(account: &Path, partners: &Path, purchases: &[PathBuf], month: Nai
             }
         }
     }
-    Ok(cards)
+    Ok(super::Review { company: partner.company.or(account_origin.company), cards, unassigned: vec![] })
 }
 
 type Books = BTreeMap<String, Book>;
@@ -319,7 +323,7 @@ pub fn review_direct(
         book.totals = Some([vendor.opening, debit, credit, vendor.opening + debit - credit]);
     }
     let cards = finish(books, order, end, purchases, total)?;
-    Ok(super::Review { cards, unassigned: input.unassigned })
+    Ok(super::Review { company: Some(request.company.clone()), cards, unassigned: input.unassigned })
 }
 
 fn partner_books(partners: &Path, period: &Period, origin: &mut Origin) -> Result<(Books, Vec<String>, i64, u64)> {
@@ -351,15 +355,26 @@ fn partner_books(partners: &Path, period: &Period, origin: &mut Origin) -> Resul
 }
 
 pub fn partner_balances(path: &Path, month: NaiveDate) -> Result<Vec<(String, i64)>> {
-    let (books, order, _, _) = partner_books(path, &Period::through_month_of(month)?, &mut Origin::default())?;
-    order
+    Ok(partner_ledger(path, month)?.balances)
+}
+
+pub struct PartnerLedger {
+    pub company: Option<String>,
+    pub balances: Vec<(String, i64)>,
+}
+
+pub fn partner_ledger(path: &Path, month: NaiveDate) -> Result<PartnerLedger> {
+    let mut origin = Origin::default();
+    let (books, order, _, _) = partner_books(path, &Period::through_month_of(month)?, &mut origin)?;
+    let balances = order
         .into_iter()
         .map(|name| {
             let [o, d, c, b] = books[&name].totals.unwrap();
             ensure!(o + d - c == b, "{name} 거래처원장의 이월·차변·대변과 잔액이 다릅니다.");
             Ok((name, b))
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok(PartnerLedger { company: origin.company, balances })
 }
 
 pub fn compare_payouts<'a>(

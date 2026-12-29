@@ -13,7 +13,7 @@ use std::time::Duration;
 
 mod ask;
 mod ledger_check;
-mod print;
+pub(crate) mod print;
 mod receive;
 mod return_check;
 

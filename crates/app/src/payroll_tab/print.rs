@@ -7,14 +7,14 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 #[cfg(any(windows, test))]
 const SCRIPT: &str = "$ErrorActionPreference='Stop'; $x=$null; $b=$null; \
     try { $x=New-Object -ComObject Excel.Application; $x.Visible=$false; $x.DisplayAlerts=$false; \
-    $b=$x.Workbooks.Open($env:TAXASS_PRINT,0,$true); $b.Worksheets.Item('작성 안내').Visible=0; \
+    $b=$x.Workbooks.Open($env:TAXASS_PRINT,0,$true); if($b.Worksheets.Count -gt 1){ $b.Worksheets.Item('작성 안내').Visible=0 }; \
     [void]$b.PrintOut() } \
     catch { exit 1 } \
     finally { if($b){$b.Close($false)}; if($x){$x.Quit()} }";
 
-pub(super) type Job = Receiver<Result<(), String>>;
+pub(crate) type Job = Receiver<Result<(), String>>;
 
-pub(super) fn start(ctx: &eframe::egui::Context, path: &Path) -> Job {
+pub(crate) fn start(ctx: &eframe::egui::Context, path: &Path) -> Job {
     let (tx, rx) = mpsc::channel();
     let (ctx, path) = (ctx.clone(), path.to_path_buf());
     std::thread::spawn(move || {
@@ -24,7 +24,7 @@ pub(super) fn start(ctx: &eframe::egui::Context, path: &Path) -> Job {
     rx
 }
 
-pub(super) fn poll(job: &mut Option<Job>) -> Option<Result<(), String>> {
+pub(crate) fn poll(job: &mut Option<Job>) -> Option<Result<(), String>> {
     let done = match job.as_ref()?.try_recv() {
         Ok(r) => r,
         Err(TryRecvError::Empty) => return None,

@@ -121,6 +121,7 @@ pub(super) struct Panel {
     pub selected: Option<usize>,
     balances: Option<Balances>,
     partner: Option<PathBuf>,
+    partner_name: Option<String>,
     company: Option<(String, String)>,
     month: NaiveDate,
     accounts: Vec<(String, String)>,
@@ -152,6 +153,7 @@ impl Panel {
             db,
             balances,
             partner: None,
+            partner_name: None,
             company,
             month: month.with_day(1).unwrap(),
             accounts: vec![],
@@ -185,6 +187,14 @@ impl Panel {
         self.accounts = db.accounts()?;
         self.linked = if let Some((code, name)) = &self.company { db.linked(code, name)? } else { None };
         Ok(())
+    }
+
+    pub(super) fn output_info(&self) -> (Option<&str>, NaiveDate, Option<&Path>) {
+        (
+            self.company.as_ref().map(|(_, name)| name.as_str()).or(self.partner_name.as_deref()),
+            self.month,
+            self.partner.as_deref(),
+        )
     }
 
     pub(super) fn uses_original(&self) -> bool {
@@ -343,9 +353,10 @@ impl Panel {
                     self.id.clear();
                     self.balances = None;
                     self.partner = None;
-                    match receivables::partner_balances(&file, self.month) {
+                    match receivables::partner_ledger(&file, self.month) {
                         Ok(rows) => {
-                            self.balances = Some(rows);
+                            self.partner_name = rows.company;
+                            self.balances = Some(rows.balances);
                             self.partner = Some(file);
                         }
                         Err(e) => self.error = format!("{e:#}"),

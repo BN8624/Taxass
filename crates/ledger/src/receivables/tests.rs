@@ -33,6 +33,7 @@ fn mixed_ledgers_do_not_match_by_amount_alone() -> anyhow::Result<()> {
             assert!(result.is_err(), "{owner} {range}");
         }
     }
+    assert_eq!(partner_ledger(&b, day(1))?.company.as_deref(), Some("가상A"));
     assert!(partner_balances(&b, day(1)).is_ok());
     assert!(partner_balances(&b, day(1).pred_opt().unwrap()).is_err());
     std::fs::remove_file(a)?;
