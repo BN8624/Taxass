@@ -308,6 +308,10 @@ impl CpcTab {
             file_name: file_name(source),
             taxable: self.taxable,
             periods,
+            covered: match self.receive.source {
+                Source::Wehago => self.receive.covered(),
+                Source::Excel => None,
+            },
             unit_250: self.unit_250_active(),
             unit: self.unit,
             min_amount: amount_value(&self.min_amount),
@@ -343,6 +347,10 @@ impl CpcTab {
     }
 
     fn start(&mut self, ctx: &egui::Context) {
+        self.start_with(ctx, crate::vat_tab::confirm);
+    }
+
+    fn start_with(&mut self, ctx: &egui::Context, ask: impl FnOnce(&str, &str) -> bool) {
         if self.bad_amount() {
             return;
         }
@@ -357,6 +365,15 @@ impl CpcTab {
         if req.total() <= 0 {
             self.notice = Notice::bad("배분할 금액을 입력해 주세요.");
             return;
+        }
+        if self.receive.source == Source::Wehago {
+            if self.receive.differs() {
+                self.notice = Notice::bad(receive::DIFFERS);
+                return;
+            }
+            if !self.receive.matched() && !ask("월계 대조 못 함", receive::UNCHECKED) {
+                return;
+            }
         }
         self.notice = None;
         self.saved = None;
@@ -402,6 +419,9 @@ impl CpcTab {
                 }
                 match result.outcome {
                     Ok(out) => {
+                        for note in &out.output.notes {
+                            self.log(note);
+                        }
                         self.log("📊 기간별 결과");
                         for p in &out.output.periods {
                             self.log(format!("   {}", p.describe()));

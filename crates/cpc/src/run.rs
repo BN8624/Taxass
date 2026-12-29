@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, Months, NaiveDate};
 use sha2::{Digest, Sha256};
 
 use crate::distribute::{self, DistError, Options, Slot};
@@ -64,6 +64,8 @@ pub struct Request {
     /// 과세 매출이면 true, 면세 매출이면 false
     pub taxable: bool,
     pub periods: Vec<Period>,
+    /// 위하고에 물은 것이 확실한 기간. 직접 넣은 엑셀은 None이고 머리말의 조회기간을 쓴다. [CPC-D02]
+    pub covered: Option<(NaiveDate, NaiveDate)>,
     /// 면세: 1000원 시작 + 250원 단위 모드(월별·면세에서만 켤 수 있다)
     pub unit_250: bool,
     pub unit: i64,
@@ -124,6 +126,8 @@ pub struct Output {
     pub file_name: String,
     /// 기간별 배분 결과(저장 전 확인용). 원본에는 없는 정보라 로그와 따로 둔다.
     pub periods: Vec<PeriodSummary>,
+    /// 조회 범위와 거래가 없는 달 안내. 원본과 대조하는 로그에 넣지 않는다.
+    pub notes: Vec<String>,
 }
 
 /// 한 기간의 배분 결과: 목표 금액, 배분 합계, 건수, 한 건 최소·최대 금액
@@ -280,6 +284,15 @@ pub fn prepare_file(req: &Request, path: &Path, cancelled: &dyn Fn() -> bool) ->
     }
 }
 
+/// 목표 달이 모두 같은 해의 조회 범위 안에 온전히 드는지. 마지막 거래일로 판단하지 않는다(거래 없는 달은 정상이다).
+fn covers((from, to): (NaiveDate, NaiveDate), p: &Period) -> bool {
+    (from.year()..=to.year()).any(|y| {
+        let first = NaiveDate::from_ymd_opt(y, p.start_month, 1);
+        let last = NaiveDate::from_ymd_opt(y, p.end_month, 1).and_then(|d| d.checked_add_months(Months::new(1)));
+        first.zip(last).is_some_and(|(a, b)| from <= a && b.pred_opt().is_some_and(|b| b <= to))
+    })
+}
+
 fn process(
     req: &Request,
     table: &Table,
@@ -295,6 +308,17 @@ fn process(
 
     let (date_col, amount_col) = table.source_columns()?;
     logs.push(format!("🔍 인식 열 -> 날짜: [{}], 금액: [{}]", table.headers[date_col], table.headers[amount_col]));
+
+    let covered = req.covered.or(table.period);
+    let targets = || req.periods.iter().filter(|p| p.amount > 0);
+    if let Some((from, to)) = covered
+        && let Some(p) = targets().find(|p| !covers((from, to), p))
+    {
+        return Err(format!(
+            "목표 기간 {}이 자료의 조회 범위({from} ~ {to})를 벗어나 계산하지 않습니다. 그 기간까지 조회한 자료로 다시 산출하세요.",
+            month_range(p.start_month, p.end_month)
+        ));
+    }
 
     let order = parse::detect_date_order(table.rows.iter().map(|r| table.cell(r, date_col)));
     logs.push(match order {
@@ -369,6 +393,22 @@ fn process(
     }
     if groups.is_empty() {
         return Err("유효한 데이터 없음".into());
+    }
+
+    let mut notes = vec![];
+    if covered.is_none() {
+        notes.push(
+            "⚠️ 조회 범위 미확인: 엑셀에서 조회기간을 읽지 못했습니다. 목표 기간 전체를 조회한 자료인지 확인하세요."
+                .into(),
+        );
+    }
+    let idle: Vec<_> = (1..=12)
+        .filter(|m| targets().any(|p| (p.start_month..=p.end_month).contains(m)))
+        .filter(|m| !groups.iter().any(|g| g.date.month() == *m))
+        .map(|m| format!("{m}월"))
+        .collect();
+    if !idle.is_empty() {
+        notes.push(format!("거래가 없는 달: {}", idle.join(", ")));
     }
 
     let mut rand = Rand::new(&format!("{}{}", req.file_name, total));
@@ -486,6 +526,7 @@ fn process(
         sum,
         file_name: output_file_name(&req.file_name, req.taxable),
         periods: summaries,
+        notes,
     })
 }
 

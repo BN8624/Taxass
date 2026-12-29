@@ -272,7 +272,9 @@ pub enum Event {
 pub enum Trial {
     /// 이 수만큼의 계정(매입매출장은 월계 줄)이 모두 같다.
     Match(usize),
-    /// 다르거나 대조하지 못했고, 까닭이 notes나 기록에 있다.
+    /// 다른 것이 확인됐고, 까닭이 notes나 기록에 있다.
+    Differs,
+    /// 대조하지 못했고, 까닭이 notes나 기록에 있다.
     Noted,
     /// 도우미가 알리지 않았거나 모르는 값. 같다고 보지 않는다.
     #[default]
@@ -342,7 +344,8 @@ fn parse(v: &Value) -> Option<Result<Event, Hello>> {
             notes: list("notes"),
             trial: match (v["trial"]["state"].as_str(), v["trial"]["accounts"].as_u64()) {
                 (Some("match"), Some(n)) if n > 0 => Trial::Match(n as usize),
-                (Some("differs" | "unchecked"), _) => Trial::Noted,
+                (Some("differs"), _) => Trial::Differs,
+                (Some("unchecked"), _) => Trial::Noted,
                 _ => Trial::Unknown,
             },
             empty: v["empty"]

@@ -119,6 +119,7 @@ fn request(c: &Case) -> Request {
         file_name: c.file_name.clone(),
         taxable: c.is_tax,
         periods,
+        covered: None,
         unit_250: c.tab == "month" && !c.is_tax && c.u250,
         unit: c.unit,
         min_amount: get_num(&c.min_a),
@@ -287,6 +288,38 @@ fn only_one_data_sheet_is_used_regardless_of_guide_position() {
         }
     }
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_target_outside_the_queried_range_is_refused_but_an_idle_month_is_not() {
+    use chrono::NaiveDate;
+    use cpc::Period;
+    use cpc::parse::Cell;
+    let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(fixtures().join("cases.json")).unwrap()).unwrap();
+    let text = |s: &str| Cell::Text(s.into());
+    let mut table = cpc::Table::from_grid(vec![
+        vec![text("전표일자"), text("합계")],
+        vec![text("2026-07-05"), Cell::Number(10_000.0)],
+        vec![text("2026-08-05"), Cell::Number(10_000.0)],
+    ]);
+    let day = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
+    let mut req = request(&cases[0]);
+    let mut go = |covered, header, end_month| {
+        table.period = header;
+        req.covered = covered;
+        req.periods = vec![Period { start_month: 7, end_month, amount: 300_000 }];
+        run(&req, &table, &|| false).outcome
+    };
+    let third = Some((day(7, 1), day(9, 30)));
+    for (covered, header) in [(third, None), (None, third)] {
+        assert!(
+            matches!(go(covered, header, 12), Err(Failure::Error(e)) if e.contains("7~12월") && e.contains("조회 범위"))
+        );
+        assert_eq!(go(covered, header, 9).unwrap().notes, ["거래가 없는 달: 9월"], "거래가 없다고 막지 않는다");
+    }
+    assert!(go(Some((day(7, 1), day(9, 29))), None, 9).is_err());
+    let unsure = go(None, None, 12).unwrap().notes;
+    assert!(unsure[0].contains("조회 범위 미확인") && unsure[1] == "거래가 없는 달: 9월, 10월, 11월, 12월");
 }
 
 #[test]

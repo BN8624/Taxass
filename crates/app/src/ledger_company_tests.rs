@@ -230,6 +230,7 @@ fn direct_receipt_chooses_nonzero_accounts_and_runs_the_existing_review() -> Res
         (old, Trial::Match(1), false),
         (old, Trial::Unknown, false),
         (old, Trial::Noted, false),
+        (old, Trial::Differs, false),
     ] {
         tab.change_files();
         tab.fetch = Some(fetch::Fetch::Receiving {
@@ -251,7 +252,11 @@ fn direct_receipt_chooses_nonzero_accounts_and_runs_the_existing_review() -> Res
         let has = |text: &str| shown.iter().any(|(s, _)| s.contains(text));
         assert_eq!(has("✓ 시산표와 2개 계정 잔액이 모두 같습니다."), green, "{trial:?} {shown:?}");
         assert_eq!(has(note), !green, "{trial:?} {shown:?}");
-        assert_eq!(has("확인하지 못했습니다"), !green && trial != Trial::Noted, "{trial:?} {shown:?}");
+        assert_eq!(
+            has("확인하지 못했습니다"),
+            !green && !matches!(trial, Trial::Noted | Trial::Differs),
+            "{trial:?} {shown:?}"
+        );
         assert!(tab.review.as_ref().unwrap().report.coverage.iter().any(|l| l == note), "엑셀 안내에는 남는다");
     }
     tab.change_files();

@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use chrono::{Datelike, Days, NaiveDate};
+use chrono::{Datelike, Days, Months, NaiveDate};
 use eframe::egui::{self, RichText};
 use rust_decimal::prelude::ToPrimitive;
 
@@ -40,11 +40,17 @@ struct Sale {
     amount: f64,
 }
 
+/// 월계와 다르면 계산을 막는다. 같은 수신 파일을 다시 넣어 넘기도록 안내하지 않는다. [CPC-D02]
+pub(super) const DIFFERS: &str = "받은 거래가 위하고 월계와 달라 계산하지 않습니다. ‘다시 받기’를 누르세요. 계속 다르면 위하고에서 새로 저장해 월계와 같은지 확인한 매입매출장 엑셀을 ‘엑셀 직접 넣기’로 넣으세요.";
+pub(super) const UNCHECKED: &str = "받은 거래가 위하고 월계와 같은지 대조하지 못했습니다. 아래 기록의 까닭을 보고 위하고 매입매출장의 건수·금액과 직접 비교하세요.\n\n비교했고 계속 계산할까요?";
+
 /// 받아 둔 한 해의 카드 매출
 struct Got {
     company: String,
     year: i32,
-    matched: bool,
+    /// 받은 날. 아직 오지 않은 달은 조회한 것으로 보지 않는다.
+    day: NaiveDate,
+    trial: Trial,
     sales: Vec<Sale>,
 }
 
@@ -91,6 +97,23 @@ impl Receive {
 
     pub(super) fn busy(&self) -> bool {
         self.wait.is_some()
+    }
+
+    pub(super) fn matched(&self) -> bool {
+        self.got.as_ref().is_some_and(|got| matches!(got.trial, Trial::Match(_)))
+    }
+
+    pub(super) fn differs(&self) -> bool {
+        self.got.as_ref().is_some_and(|got| got.trial == Trial::Differs)
+    }
+
+    /// 고른 기간. 받은 달까지만이고, 거래가 없는 달도 조회한 것이다. [CPC-D02]
+    pub(super) fn covered(&self) -> Option<(NaiveDate, NaiveDate)> {
+        let got = self.got.as_ref().filter(|got| got.year == self.year)?;
+        let (_, from, to) = SPANS[self.span];
+        let end = |y, m| NaiveDate::from_ymd_opt(y, m, 1)?.checked_add_months(Months::new(1))?.pred_opt();
+        let last = end(self.year, to)?.min(end(got.day.year(), got.day.month())?);
+        Some((NaiveDate::from_ymd_opt(self.year, from, 1)?, last))
     }
 
     fn label(&self) -> String {
@@ -202,7 +225,8 @@ impl CpcTab {
                 return Err("업체 이름이 달라 받지 않았습니다.".into());
             }
         }
-        self.receive.got = Some(Got { company: company.clone(), year, matched: false, sales: vec![] });
+        let day = chrono::Local::now().date_naive();
+        self.receive.got = Some(Got { company: company.clone(), year, day, trial: Trial::Unknown, sales: vec![] });
         let link = self.receive.wehago.as_ref().ok_or("위하고 연결이 없습니다.")?.link.clone();
         link.run_vat(company, year, tab_id)?;
         self.receive.wait = Some(Wait::page());
@@ -215,7 +239,7 @@ impl CpcTab {
         let ([file], []) = (files, todo) else {
             return Err("매입매출장을 완전히 받지 못했습니다. 위하고 탭의 기록을 확인해 주세요.".into());
         };
-        got.matched = matches!(trial, Trial::Match(_));
+        got.trial = trial;
         for t in vat::parse::parse_workbook(file)? {
             if t.division == "매출" && ["카과", "카면"].contains(&t.original_type.as_str()) {
                 let amount = t.total_amount.to_f64().ok_or("카드 매출 금액을 읽지 못했습니다.")?;
@@ -347,16 +371,24 @@ impl CpcTab {
             let count = widgets::won(*count as i64);
             let text =
                 format!("{} · {} · {kind} {count}건 · 매출이 있는 날 {days}일", got.company, self.receive.label());
+            let differs = got.trial == Trial::Differs;
+            let (fill, line, ink) = if differs {
+                (style::ERROR_SOFT, style::ERROR, style::ERROR)
+            } else {
+                (style::OK_SOFT, style::OK_LINE, style::OK)
+            };
             egui::Frame::new()
-                .fill(style::OK_SOFT)
-                .stroke(egui::Stroke::new(1.0, style::OK_LINE))
+                .fill(fill)
+                .stroke(egui::Stroke::new(1.0, line))
                 .corner_radius(6.0)
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new(text).strong().color(style::OK));
+                    ui.label(RichText::new(text).strong().color(ink));
                 });
-            if !got.matched {
+            if differs {
+                ui.label(RichText::new(DIFFERS).small().color(style::ERROR));
+            } else if !matches!(got.trial, Trial::Match(_)) {
                 let text = "위하고 월계와 같은지 확인하지 못했습니다. 아래 기록을 보고 위하고 매입매출장과 비교하세요.";
                 ui.label(RichText::new(text).small().color(style::ERROR));
             }
@@ -490,10 +522,52 @@ mod tests {
         ledger(&input);
         for todo in [vec![], vec!["매입매출장".to_string()]] {
             let files: &[PathBuf] = if todo.is_empty() { &[] } else { std::slice::from_ref(&input) };
-            tab.receive.got = Some(Got { company: "가상상사".into(), year: 2026, matched: false, sales: vec![] });
+            tab.receive.got = Some(Got {
+                company: "가상상사".into(),
+                year: 2026,
+                day: day(2026, 12, 30),
+                trial: Trial::Unknown,
+                sales: vec![],
+            });
             assert!(tab.receive_done(files, &todo, Trial::Match(1)).is_err());
             assert!(tab.receive.got.is_none() && tab.source_file().is_none());
         }
+    }
+
+    #[test]
+    fn only_a_checked_range_and_total_can_be_calculated() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut tab, _rx) = tab(dir.path());
+        let input = dir.path().join("받은 원장.xlsx");
+        ledger(&input);
+        let ctx = egui::Context::default();
+        (tab.term2.mode, tab.term2.whole) = (super::super::TermMode::Whole, "300000".into());
+        let receive = |tab: &mut CpcTab, trial| {
+            tab.receive.got =
+                Some(Got { company: "가상상사".into(), year: 2026, day: day(2026, 10, 5), trial, sales: vec![] });
+            tab.receive_done(std::slice::from_ref(&input), &[], trial).unwrap();
+        };
+        receive(&mut tab, Trial::Differs);
+        tab.start_with(&ctx, |_, _| panic!("다르면 묻지 않고 막는다"));
+        assert!(tab.job.is_none() && tab.notice.as_ref().unwrap().text.contains("월계와 달라"));
+        for trial in [Trial::Noted, Trial::Unknown] {
+            receive(&mut tab, trial);
+            tab.start_with(&ctx, |_, _| false);
+            assert!(tab.job.is_none());
+            tab.start_with(&ctx, |_, _| true);
+            assert!(tab.job.take().is_some());
+        }
+        receive(&mut tab, Trial::Match(2));
+        let covered = |tab: &CpcTab| tab.request(tab.source_file().unwrap()).covered;
+        assert_eq!(covered(&tab), Some((day(2026, 7, 1), day(2026, 10, 31))), "아직 오지 않은 달은 조회 범위가 아니다");
+        tab.receive.span = 2;
+        tab.rebuild_received();
+        assert_eq!(covered(&tab), Some((day(2026, 7, 1), day(2026, 9, 30))));
+        tab.start_with(&ctx, |_, _| panic!("월계가 같으면 묻지 않는다"));
+        let done = tab.job.take().unwrap().rx.recv().unwrap();
+        assert!(matches!(done.outcome, Err(cpc::Failure::Error(e)) if e.contains("조회 범위")));
+        tab.choose_file(input.clone());
+        assert_eq!(covered(&tab), None);
     }
 
     #[test]

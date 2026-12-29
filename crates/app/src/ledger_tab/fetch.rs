@@ -112,7 +112,7 @@ impl LedgerTab {
                         self.take_files(files);
                         if self.error.is_empty() {
                             let matched = (trial == Trial::Match(accounts)).then_some(accounts);
-                            if matched.is_none() && trial != Trial::Noted {
+                            if matched.is_none() && !matches!(trial, Trial::Differs | Trial::Noted) {
                                 notes.insert(0, UNSURE_TRIAL.into());
                             }
                             self.direct = Some(Direct { request, notes, matched });

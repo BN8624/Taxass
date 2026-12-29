@@ -5,9 +5,10 @@ use std::io::Cursor;
 use std::path::Path;
 
 use calamine::{Data, Reader, open_workbook_auto, open_workbook_auto_from_rs};
+use chrono::NaiveDate;
 use rust_xlsxwriter::Workbook;
 
-use crate::parse::Cell;
+use crate::parse::{Cell, DateOrder, parse_date};
 use crate::run::{OUTPUT_HEADER, OUTPUT_SHEET, OutCell, Output};
 
 /// 첫 행을 머리글로 쓰는 표. 모든 칸이 빈 행은 들어 있지 않다.
@@ -15,6 +16,8 @@ use crate::run::{OUTPUT_HEADER, OUTPUT_SHEET, OutCell, Output};
 pub struct Table {
     pub headers: Vec<String>,
     pub rows: Vec<Vec<Cell>>,
+    /// 머리글 위에 적힌 조회기간. 하나로 정해지지 않으면 None. [CPC-D02]
+    pub period: Option<(NaiveDate, NaiveDate)>,
 }
 
 static EMPTY: Cell = Cell::Empty;
@@ -76,7 +79,7 @@ impl Table {
             headers.push(name);
         }
         let rows = it.filter(|r| r.iter().any(|c| !c.is_empty())).collect();
-        Self { headers, rows }
+        Self { headers, rows, period: None }
     }
 }
 
@@ -115,8 +118,8 @@ pub(crate) fn source_sheet(bytes: &[u8]) -> Result<Table, String> {
     let names = book.sheet_names();
     let single = names.len() == 1;
     let mut found = None;
-    for name in names {
-        let range = book.worksheet_range(&name).map_err(|e| format!("시트를 읽을 수 없습니다: {e}"))?;
+    for name in &names {
+        let range = book.worksheet_range(name).map_err(|e| format!("시트를 읽을 수 없습니다: {e}"))?;
         let mut rows = range.rows().map(|r| r.iter().map(to_cell).collect());
         let mut table = Table::from_grid(rows.next().into_iter().collect());
         if !single && table.source_columns().is_err() {
@@ -127,6 +130,24 @@ pub(crate) fn source_sheet(bytes: &[u8]) -> Result<Table, String> {
         }
         table.rows = rows.filter(|r: &Vec<Cell>| r.iter().any(|c| !c.is_empty())).collect();
         found = Some((name, table));
+    }
+    // 첫 줄이 머리글인 시트가 없을 때만 조회기간 같은 머리말 아래의 머리글을 찾는다.
+    if found.as_ref().is_none_or(|(_, table)| table.source_columns().is_err()) {
+        let mut below = vec![];
+        for name in &names {
+            let range = book.worksheet_range(name).map_err(|e| format!("시트를 읽을 수 없습니다: {e}"))?;
+            let grid: Vec<Vec<Cell>> = range.rows().map(|r| r.iter().map(to_cell).collect()).collect();
+            let head = (1..grid.len().min(PREFACE + 1))
+                .find(|&i| Table::from_grid(vec![grid[i].clone()]).source_columns().is_ok());
+            if let Some(i) = head {
+                let period = preface_period(&grid[..i]);
+                below.push((name, Table { period, ..Table::from_grid(grid[i..].to_vec()) }));
+            }
+        }
+        if let [(a, _), (b, _), ..] = below.as_slice() {
+            return Err(format!("자료 시트가 둘 이상입니다({a}, {b}). 한 시트만 담은 원본을 선택하세요."));
+        }
+        found = below.pop().or(found);
     }
     if let Some((_, table)) = &mut found
         && let Ok((date, _)) = table.source_columns()
@@ -142,6 +163,37 @@ pub(crate) fn source_sheet(bytes: &[u8]) -> Result<Table, String> {
         }
     }
     found.map(|(_, table)| table).ok_or_else(|| "날짜·금액 열이 있는 자료 시트를 찾을 수 없습니다.".into())
+}
+
+/// 머리글 위로 볼 줄 수
+const PREFACE: usize = 10;
+
+fn preface_period(rows: &[Vec<Cell>]) -> Option<(NaiveDate, NaiveDate)> {
+    static RANGE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let day = r"([0-9]{4}\s*[./년-]\s*[0-9]{1,2}\s*[./월-]\s*[0-9]{1,2})\s*일?";
+        regex::Regex::new(&format!(r"{day}\s*[~～]\s*{day}")).unwrap()
+    });
+    let read = |text: &str| {
+        let plain: String = text.replace(['년', '월', '.', '/'], "-").split_whitespace().collect();
+        parse_date(&Cell::Text(plain), DateOrder::Mdy)
+    };
+    let mut found = None;
+    for row in rows {
+        let text = |cell: &Cell| match cell {
+            Cell::Date(_) => parse_date(cell, DateOrder::Mdy).map(|d| d.to_string()),
+            Cell::Text(s) => Some(s.clone()),
+            _ => None,
+        };
+        let line = row.iter().filter_map(text).collect::<Vec<_>>().join(" ");
+        for hit in RANGE.captures_iter(&line) {
+            let range = (read(&hit[1])?, read(&hit[2])?);
+            if range.0 > range.1 || found.is_some_and(|old| old != range) {
+                return None;
+            }
+            found = Some(range);
+        }
+    }
+    found
 }
 
 /// 통합 문서가 1904 기준일을 쓰는지. calamine은 날짜 서식 없는 숫자에 기준일을 알려 주지 않는다.
@@ -278,6 +330,40 @@ mod tests {
         assert!(!biff_1904(&[&bof[..], &mode(0), &end].concat()));
         assert!(!biff_1904(&[&bof[..], &end, &mode(1)].concat()));
         assert!(!biff_1904(&[0x22, 0, 2]));
+    }
+
+    #[test]
+    fn a_period_above_the_headers_is_read_only_when_it_is_certain() {
+        let read = |preface: &[&[&str]]| {
+            let mut wb = Workbook::new();
+            let ws = wb.add_worksheet();
+            for (r, row) in preface.iter().enumerate() {
+                ws.write_row(r as u32, 0, row.iter().copied()).unwrap();
+            }
+            let r = preface.len() as u32;
+            ws.write_row(r, 0, ["전표일자", "합계"]).unwrap();
+            ws.write_row(r + 1, 0, ["2026-07-05", "1000"]).unwrap();
+            source_sheet(&wb.save_to_buffer().unwrap()).unwrap()
+        };
+        let day = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
+        let third = Some((day(7, 1), day(9, 30)));
+        for title in [
+            &["조회기간", "2026-07-01 ~ 2026-09-30"][..],
+            &["조회기간: 2026년 7월 1일 ~ 2026년 9월 30일"],
+            &["2026.07.01", "~", "2026.09.30"],
+        ] {
+            let table = read(&[&["매입매출장"], title]);
+            assert_eq!((table.period, table.rows.len()), (third, 1), "{title:?}");
+        }
+        assert_eq!(read(&[]).period, None);
+        for unsure in [
+            &[&["출력일 2026-10-02"][..]][..],
+            &[&["2026-07-01 ~ 2026-13-30"]],
+            &[&["2026-09-30 ~ 2026-07-01"]],
+            &[&["2026-07-01 ~ 2026-09-30"], &["2026-07-01 ~ 2026-12-31"]],
+        ] {
+            assert_eq!(read(unsure).period, None, "{unsure:?}");
+        }
     }
 
     #[test]

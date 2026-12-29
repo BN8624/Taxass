@@ -345,7 +345,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let input =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct/가상상사-매입매출장-2026.xlsx");
-        for (state, good) in [(Trial::Match(2), true), (Trial::Noted, false), (Trial::Unknown, false)] {
+        for (state, good) in
+            [(Trial::Match(2), true), (Trial::Differs, false), (Trial::Noted, false), (Trial::Unknown, false)]
+        {
             let mut tab = tab(dir.path());
             tab.finish(vec![input.clone()], vec![], state).unwrap();
             let green = tab.notice.as_ref().is_some_and(|n| n.good && n.text.contains("월계와 건수·금액이 같습니다"));
