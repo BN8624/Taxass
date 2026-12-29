@@ -78,6 +78,7 @@ impl Tool {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
     Home,
+    Settings,
     Tool(Tool),
 }
 
@@ -94,7 +95,7 @@ fn tile_slot(index: usize) -> (usize, usize) {
     (index / PER_ROW, index % PER_ROW)
 }
 
-pub fn home(ui: &mut egui::Ui, version: &str) -> Option<Tool> {
+pub fn home(ui: &mut egui::Ui, version: &str) -> Option<Screen> {
     let mut picked = None;
     egui::Panel::top("home-top")
         .frame(
@@ -109,6 +110,11 @@ pub fn home(ui: &mut egui::Ui, version: &str) -> Option<Tool> {
                 home_logo(ui);
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new("Taxass").font(style::bold(16.0)).color(style::INK));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if gear(ui, false, true).clicked() {
+                        picked = Some(Screen::Settings);
+                    }
+                });
             });
         });
     egui::Panel::bottom("home-foot")
@@ -137,7 +143,7 @@ pub fn home(ui: &mut egui::Ui, version: &str) -> Option<Tool> {
                 let (row, col) = tile_slot(i);
                 let min = pos2(left + col as f32 * (card_w + CARD_GAP), top + row as f32 * (CARD_HEIGHT + CARD_GAP));
                 if card(ui, Rect::from_min_size(min, vec2(card_w, CARD_HEIGHT)), tool).clicked() {
-                    picked = Some(tool);
+                    picked = Some(Screen::Tool(tool));
                 }
             }
             // 스크롤 영역이 카드 높이를 알도록 자리를 잡는다.
@@ -288,7 +294,7 @@ enum NavIcon {
 
 /// 도구 화면의 왼쪽 메뉴(흰 바탕, 아이콘 줄). 누른 화면을 돌려준다.
 /// `locked`면 지금 화면 밖으로 옮기지 못한다(건별산출 처리 중).
-pub fn sidebar(ui: &mut egui::Ui, current: Tool, locked: bool, version: &str) -> Option<Screen> {
+pub fn sidebar(ui: &mut egui::Ui, current: Option<Tool>, locked: bool, version: &str) -> Option<Screen> {
     let mut picked = None;
     egui::Panel::left("menu")
         .exact_size(232.0)
@@ -326,7 +332,7 @@ pub fn sidebar(ui: &mut egui::Ui, current: Tool, locked: bool, version: &str) ->
                 });
                 ui.add_space(2.0);
                 for tool in Tool::in_group(group) {
-                    let on = tool == current;
+                    let on = Some(tool) == current;
                     if nav_item(ui, tool.label(), NavIcon::Tool(tool), on, !locked || on).clicked() && !on {
                         picked = Some(Screen::Tool(tool));
                     }
@@ -409,8 +415,36 @@ fn tab(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-pub fn title(ui: &mut egui::Ui, tool: Tool) {
-    ui.label(egui::RichText::new(tool.label()).font(style::bold(26.0)).color(style::INK));
+/// 오른쪽 위의 설정 단추(톱니바퀴). 설정 화면이 열려 있으면 `on`.
+pub fn gear(ui: &mut egui::Ui, on: bool, enabled: bool) -> egui::Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), sense);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, "설정"));
+    let active = on || resp.has_focus() || (enabled && resp.hovered());
+    let color = match (active, enabled) {
+        (true, _) => style::ACCENT,
+        (false, true) => style::NAV_TEXT,
+        (false, false) => style::MUTED.gamma_multiply(0.5),
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, 8.0, if on { style::ACCENT_SOFT } else { Color32::WHITE });
+    let border = if active { style::ACCENT } else { style::LINE };
+    p.rect_stroke(rect, 8.0, Stroke::new(1.0, border), StrokeKind::Inside);
+    let line = Stroke::new(1.5, color);
+    let step = std::f32::consts::TAU / 8.0;
+    // 톱니 여덟 개: 이뿌리, 이끝 두 점, 이뿌리
+    let points = (0..8)
+        .flat_map(|i| [(-0.30, 6.6), (-0.19, 9.2), (0.19, 9.2), (0.30, 6.6)].map(|(a, r)| ((i as f32 + a) * step, r)))
+        .map(|(angle, r)| rect.center() + r * egui::Vec2::angled(angle))
+        .collect();
+    p.add(egui::Shape::closed_line(points, line));
+    p.circle_stroke(rect.center(), 2.8, line);
+    let resp = resp.on_hover_text("설정");
+    if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
+}
+
+pub fn title(ui: &mut egui::Ui, text: &str) {
+    ui.label(egui::RichText::new(text).font(style::bold(26.0)).color(style::INK));
     ui.add_space(2.0);
 }
 

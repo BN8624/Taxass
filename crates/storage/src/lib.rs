@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -17,6 +18,9 @@ type Result<T> = std::result::Result<T, String>;
 
 const CONFIRMED: &str = "_confirmed";
 const KEEP_BACKUPS: usize = 10;
+/// 되돌리기 직전 사본은 하루 한 번 백업과 따로 센다.
+const KEEP_BEFORE: usize = 3;
+const RESTORE: &str = ".restore";
 
 static SHARED: RwLock<Option<PathBuf>> = RwLock::new(None);
 
@@ -29,6 +33,7 @@ pub struct Sources {
 
 /// 저장 파일을 준비한다. 실패하면 새 파일을 남기지 않는다. 창을 하나만 켜는 화면 프로세스에서만 부른다.
 pub fn init(path: &Path, sources: &Sources) -> Result<()> {
+    finish_restore(path)?;
     let ready = path.exists()
         && confirmed(path).map_err(|e| {
             format!(
@@ -206,14 +211,54 @@ fn merge(c: &mut Connection, old: &Path) -> Result<()> {
     c.execute_batch("DETACH old").map_err(db_error)
 }
 
+/// `backup` 폴더의 사본 하나. 이름은 `taxass-날짜.sqlite3`, 되돌리기 직전의 사본은 `taxass-날짜-시분초.sqlite3`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Backup {
+    pub path: PathBuf,
+    pub day: NaiveDate,
+    pub before_restore: Option<NaiveTime>,
+}
+
+impl Backup {
+    fn read(path: PathBuf) -> Option<Self> {
+        let name = path.file_name()?.to_str()?.strip_prefix("taxass-")?.strip_suffix(".sqlite3")?;
+        let (day, time) = (name.get(..10)?, name.get(10..)?);
+        let before_restore = match time.strip_prefix('-') {
+            Some(time) => Some(NaiveTime::parse_from_str(time, "%H%M%S").ok()?),
+            None if time.is_empty() => None,
+            None => return None,
+        };
+        Some(Self { day: day.parse().ok()?, before_restore, path })
+    }
+}
+
+/// 최근 것부터
+pub fn backups() -> Result<Vec<Backup>> {
+    backups_in(&backup_dir(&path()?))
+}
+
+fn backup_dir(path: &Path) -> PathBuf {
+    path.parent().unwrap_or(Path::new(".")).join("backup")
+}
+
+fn backups_in(dir: &Path) -> Result<Vec<Backup>> {
+    let files = match std::fs::read_dir(dir) {
+        Ok(files) => files,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(format!("백업 폴더를 읽을 수 없습니다: {e}")),
+    };
+    let mut all: Vec<Backup> = files.filter_map(|f| Backup::read(f.ok()?.path())).collect();
+    all.sort_by_key(|b| std::cmp::Reverse((b.day, b.before_restore)));
+    Ok(all)
+}
+
 /// 하루에 한 번 `backup` 폴더에 온전한 사본을 만들고 최근 것만 남긴다. 만들었으면 true.
-/// 되돌릴 때는 Taxass를 끄고 사본을 `taxass.sqlite3`로 바꿔 둔다.
 pub fn backup(today: &str) -> Result<bool> {
     backup_file(&path()?, today)
 }
 
 fn backup_file(path: &Path, today: &str) -> Result<bool> {
-    let dir = path.parent().unwrap_or(Path::new(".")).join("backup");
+    let dir = backup_dir(path);
     let copy = dir.join(format!("taxass-{today}.sqlite3"));
     if copy.exists() {
         return Ok(false);
@@ -234,20 +279,72 @@ fn backup_file(path: &Path, today: &str) -> Result<bool> {
         discard(&new);
     }
     made?;
-    let mut all: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .map_err(|e| format!("백업 폴더를 읽을 수 없습니다: {e}"))?
-        .filter_map(|f| Some(f.ok()?.path()))
-        .filter(|p| {
-            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                n.len() == "taxass-0000-00-00.sqlite3".len() && n.starts_with("taxass-") && n.ends_with(".sqlite3")
-            })
-        })
-        .collect();
-    all.sort();
-    for old in all.iter().rev().skip(KEEP_BACKUPS) {
-        let _ = std::fs::remove_file(old);
+    let (before, daily): (Vec<Backup>, Vec<Backup>) =
+        backups_in(&dir)?.into_iter().partition(|b| b.before_restore.is_some());
+    for old in daily.iter().skip(KEEP_BACKUPS).chain(before.iter().skip(KEEP_BEFORE)) {
+        let _ = std::fs::remove_file(&old.path);
     }
     Ok(true)
+}
+
+/// 지금 자료를 따로 백업하고 `.restore`에 되돌릴 사본을 둔다. 화면마다 저장 파일을 열고 있으므로 바꿔 넣는 일은
+/// 다시 켜진 앱의 `init`이 한다. 부른 쪽은 곧바로 앱을 다시 켜야 한다.
+pub fn prepare_restore(backup: &Backup, now: NaiveDateTime) -> Result<()> {
+    prepare_restore_file(&path()?, backup, now)
+}
+
+fn prepare_restore_file(path: &Path, backup: &Backup, now: NaiveDateTime) -> Result<()> {
+    let next = with_suffix(path, RESTORE);
+    let copying = with_suffix(&next, ".new");
+    let copied = std::fs::copy(&backup.path, &copying)
+        .map_err(|e| format!("백업을 읽을 수 없습니다: {e}"))
+        .and_then(|_| {
+            let c = open(&copying)?;
+            sound(&c)?;
+            match read(&c, CONFIRMED)? {
+                Some(_) => Ok(()),
+                None => Err("Taxass 백업이 아닙니다.".into()),
+            }
+        })
+        .and_then(|()| match backup_file(path, &now.format("%Y-%m-%d-%H%M%S").to_string())? {
+            true => Ok(()),
+            false => Err("방금 되돌리기를 눌렀습니다. 잠시 뒤 다시 누르세요.".into()),
+        })
+        .and_then(|()| std::fs::rename(&copying, &next).map_err(|e| format!("백업을 옮길 수 없습니다: {e}")));
+    if copied.is_err() {
+        discard(&copying);
+    }
+    copied.map_err(|e| format!("되돌리지 못했습니다. 지금 자료는 그대로입니다. {e}"))
+}
+
+/// 앱을 다시 켜지 못했을 때, 다음에 켤 때 뜻밖에 되돌아가지 않게 한다.
+pub fn cancel_restore() {
+    if let Ok(path) = path() {
+        discard(&with_suffix(&path, RESTORE));
+    }
+}
+
+fn finish_restore(path: &Path) -> Result<()> {
+    let next = with_suffix(path, RESTORE);
+    if !next.exists() {
+        return Ok(());
+    }
+    // 앞 실행이 남긴 journal이 되돌린 파일에 섞이지 않게, 먼저 열어 정리하고 남은 것은 지운다.
+    let _ = open(path).and_then(|c| read(&c, CONFIRMED));
+    // 제로페이 작업 프로세스가 끝나는 동안은 파일을 바꿀 수 없다.
+    for left in (0..20).rev() {
+        match std::fs::rename(&next, path) {
+            Ok(()) => break,
+            Err(_) if left > 0 => std::thread::sleep(std::time::Duration::from_millis(250)),
+            Err(e) => {
+                return Err(format!(
+                    "백업으로 되돌리지 못했습니다. 지금 자료는 그대로입니다. 잠시 뒤 Taxass를 다시 켜 주세요.\n{e}"
+                ));
+            }
+        }
+    }
+    let _ = std::fs::remove_file(with_suffix(path, "-journal"));
+    Ok(())
 }
 
 /// 문서 하나. 보통은 저장 파일의 `settings` 표에 있고, 밖에서 가져오거나 시험할 때는 따로 된 파일이다.
@@ -437,6 +534,64 @@ mod tests {
         assert_eq!(names.len(), KEEP_BACKUPS + 1);
         assert_eq!((names[0].as_str(), names[10].as_str()), ("taxass-2026-01-04.sqlite3", "내 메모.txt"));
         assert_eq!(one::<String>(&open(&folder.join(&names[9])).unwrap(), "SELECT name FROM office"), "가상상사");
+    }
+
+    #[test]
+    fn restoring_waits_for_the_next_start_and_keeps_what_was_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("taxass.sqlite3");
+        build(&path, &old_files(dir.path())).unwrap();
+        backup_file(&path, "2026-01-01").unwrap();
+        let text = |p: &Path| String::from_utf8(read(&open(p).unwrap(), "companies").unwrap().unwrap()).unwrap();
+        let before = text(&path);
+        write(&open(&path).unwrap(), "companies", "뒤에 고침".as_bytes()).unwrap();
+        let folder = backup_dir(&path);
+        let old = backups_in(&folder).unwrap().remove(0);
+        let at = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap();
+        prepare_restore_file(&path, &old, at("2026-01-02 14:05:09")).unwrap();
+        assert_eq!(text(&path), "뒤에 고침", "다시 켜기 전에는 그대로다");
+        std::fs::write(with_suffix(&path, "-journal"), "").unwrap();
+        finish_restore(&path).unwrap();
+        assert_eq!(text(&path), before);
+        assert!(confirmed(&path).unwrap() && old.path.exists());
+        assert!(!with_suffix(&path, RESTORE).exists() && !with_suffix(&path, "-journal").exists());
+
+        // 되돌리기 직전 사본으로 다시 돌아온다.
+        let all = backups_in(&folder).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].before_restore, NaiveTime::from_hms_opt(14, 5, 9));
+        prepare_restore_file(&path, &all[0], at("2026-01-02 14:06:00")).unwrap();
+        finish_restore(&path).unwrap();
+        assert_eq!(text(&path), "뒤에 고침");
+        for minute in 7..12 {
+            prepare_restore_file(&path, &old, at(&format!("2026-01-02 14:{minute:02}:00"))).unwrap();
+        }
+        let all = backups_in(&folder).unwrap();
+        assert_eq!((all.len(), all.last().unwrap()), (KEEP_BEFORE + 1, &old), "날마다 만든 사본은 밀려나지 않는다");
+    }
+
+    #[test]
+    fn a_broken_backup_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("taxass.sqlite3");
+        build(&path, &old_files(dir.path())).unwrap();
+        let folder = backup_dir(&path);
+        assert_eq!(backups_in(&folder).unwrap(), []);
+        std::fs::create_dir_all(&folder).unwrap();
+        let bad = folder.join("taxass-2026-01-01.sqlite3");
+        let now = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap().and_hms_opt(1, 2, 3).unwrap();
+        for broken in ["", "망가진 파일"] {
+            std::fs::write(&bad, broken.repeat(200)).unwrap();
+            let old = backups_in(&folder).unwrap().remove(0);
+            assert!(prepare_restore_file(&path, &old, now).is_err());
+            assert_eq!(backups_in(&folder).unwrap().len(), 1);
+        }
+        finish_restore(&path).unwrap();
+        assert_eq!(one::<String>(&open(&path).unwrap(), "SELECT name FROM office"), "가상상사");
+        let left = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|f| f.as_ref().unwrap().path().to_string_lossy().contains("restore"));
+        assert_eq!(left.count(), 0);
     }
 
     #[test]

@@ -191,6 +191,12 @@ fn launch(exe: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// 같은 버전을 다시 켠다. 새 프로세스는 이 프로세스가 끝나기를 기다린다.
+pub fn restart() -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    Command::new(exe).arg(AFTER_UPDATE).arg(std::process::id().to_string()).spawn().map(drop)
+}
+
 /// 돌고 있는 실행 파일은 쓰기로 열 수 없다. 그래픽 방식을 바꿔 다시 켠 프로세스도 같은 파일이라 함께 잡힌다.
 fn in_use(exe: &Path) -> bool {
     match std::fs::OpenOptions::new().write(true).open(exe) {

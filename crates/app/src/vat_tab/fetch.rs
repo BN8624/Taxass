@@ -489,7 +489,7 @@ mod tests {
             let input = egui::RawInput { events, screen_rect: Some(screen), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 tab.tabs(ui);
-                crate::shell::title(ui, crate::shell::Tool::Vat);
+                crate::shell::title(ui, crate::shell::Tool::Vat.label());
                 tab.ui(ui);
             });
             out.textures_delta.clear();

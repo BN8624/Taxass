@@ -17,6 +17,7 @@ mod receivables_tab;
 mod received;
 mod receiving;
 mod saved_returns;
+mod settings_tab;
 mod shell;
 mod single;
 mod startup;
@@ -42,6 +43,7 @@ struct Taxass {
     card: card_tab::CardTab,
     receivables: receivables_tab::Tab,
     zeropay: zeropay_tab::ZeropayTab,
+    settings: settings_tab::SettingsTab,
     update: update::Updater,
     /// 제로페이 받기 중에 창을 닫으려 하면 묻는다.
     confirm_close: bool,
@@ -64,6 +66,7 @@ impl Taxass {
             card: card_tab::CardTab::default(),
             receivables: Default::default(),
             zeropay: zeropay_tab::ZeropayTab::default(),
+            settings: Default::default(),
             update: update::Updater::default(),
             confirm_close: false,
             close_anyway: false,
@@ -163,6 +166,9 @@ impl Taxass {
             self.cpc.refresh_companies();
             self.cpc.connect();
         }
+        if screen == Screen::Settings && self.screen != screen {
+            self.settings.open();
+        }
         self.screen = screen;
     }
 }
@@ -222,16 +228,17 @@ impl eframe::App for Taxass {
                 let dropped: Vec<std::path::PathBuf> =
                     ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
                 self.open_files(dropped);
-                if let Some(tool) = shell::home(ui, &version) {
-                    self.go(Screen::Tool(tool));
+                if let Some(screen) = shell::home(ui, &version) {
+                    self.go(screen);
                 }
                 return;
             }
-            Screen::Tool(tool) => tool,
+            Screen::Settings => None,
+            Screen::Tool(tool) => Some(tool),
         };
         // 건별산출이 처리 중이면 다른 화면으로 옮기지 못한다.
         let locked = self.cpc.is_busy() || self.ledger.receiving() || self.receivables.receiving();
-        let next = shell::sidebar(ui, tool, locked, &version);
+        let mut next = shell::sidebar(ui, tool, locked, &version);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(style::APP_BG).inner_margin(egui::Margin {
                 left: 36,
@@ -240,17 +247,27 @@ impl eframe::App for Taxass {
                 bottom: 12,
             }))
             .show(ui, |ui| {
-                if tool == Tool::Vat {
+                if tool == Some(Tool::Vat) {
                     self.vat.tabs(ui);
                 }
-                if tool == Tool::Payroll {
-                    ui.horizontal(|ui| {
-                        shell::title(ui, tool);
-                        self.payroll.result_buttons(ui);
+                ui.horizontal(|ui| {
+                    shell::title(ui, tool.map_or("설정", Tool::label));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if shell::gear(ui, tool.is_none(), !locked).clicked() {
+                            next = Some(Screen::Settings);
+                        }
+                        if tool == Some(Tool::Payroll) {
+                            self.payroll.result_buttons(ui);
+                        }
                     });
-                } else {
-                    shell::title(ui, tool);
-                }
+                });
+                let Some(tool) = tool else {
+                    let working = self.is_working();
+                    if self.settings.ui(ui, working) {
+                        std::process::exit(0);
+                    }
+                    return;
+                };
                 match tool {
                     Tool::Payroll => self.payroll.ui(ui),
                     Tool::Vat => self.vat.ui(ui),
