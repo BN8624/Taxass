@@ -1943,8 +1943,15 @@ test("거래처원장: 같은 상호·기수라도 지정된 위하고 업체코
   assert.equal((await ledgerProbe(valid, { companyCode: "7000001" })).companyCode, "7000001");
 });
 
+// 실제 조회 화면은 결과와 함께 보이지 않는 안내 문구(스크립트)와 비밀번호 칸을 담을 수 있다.
+const CARD_TERM = "/page/purchase/term?q.merGrpId=G&q.searchStrDate=2026-07-01&q.searchEndDate=2026-07-31";
+const cardTermPage = (start = "2026-07-01", rows = "<tr><td>조회된 결과가 없습니다.</td></tr>") =>
+  `<script>var m = "비정상적인 접근이 제한되었습니다";</script><div hidden><input type="password"></div>
+  <form method="get" id="searchForm"><input type="hidden" id="oldSearchStrDate" value="${start}"/><table><tbody id="tbodyMain">${rows}</tbody></table></form>`;
+
 test("카드매출은 시작 시 접속하지 않고 로그인·조회 거부 시 원인을 표시하고 멈춘다", async () => {
   let answer, calls = 0, reply;
+  const waits = [];
   const port = {onMessage:event(), onDisconnect:event(), postMessage:m => answer?.(m)};
   const chrome = {
     runtime:{connectNative:()=>port,getManifest:()=>({}),onStartup:event(),onInstalled:event()},
@@ -1952,7 +1959,7 @@ test("카드매출은 시작 시 접속하지 않고 로그인·조회 거부 �
     alarms:{create(){},onAlarm:event()},
     scripting:{async executeScript({func,args}) {
       const fetch = async () => { calls++; return reply(); };
-      return [{result:await vm.runInNewContext('('+func.toString()+')(...args)', {args,fetch,TextDecoder,btoa})}];
+      return [{result:await vm.runInNewContext('('+func.toString()+')(...args)', {args,fetch,TextDecoder,btoa,setTimeout:(go,ms)=>{waits.push(ms);go();}})}];
     }}
   };
   vm.runInNewContext(script("access.js")+script("card.js"),{chrome,navigator:{userAgent:"Chrome"},URL});
@@ -1962,17 +1969,30 @@ test("카드매출은 시작 시 접속하지 않고 로그인·조회 거부 �
     ["session",429,"private",/로그인 확인.*429.*요청 횟수 제한.*60초/],
     ["session",403,"private",/403.*접근 거부/],
     ["session",503,"private",/503.*서버 오류/],
-    ["fetch",200,"Access Denied private",/기간 조회.*200.*제한 문구/],
+    ["fetch",200,"Access Denied private",/기간 조회.*200.*제한 문구\(Access Denied\)/],
+    ["fetch",200,"private 요청이 차단 되었습니다",/제한 문구\(요청이 차단\)/],
     ["fetch",200,'<input type="password">',/로그인 화면/],
+    ["fetch",200,cardTermPage("2026-06-01"),/제한 문구\(접근이 제한\)/],
+    ["fetch",200,cardTermPage().replace("tbodyMain","other"),/제한 문구/],
+    ["fetch",200,cardTermPage().replace("searchForm","other"),/제한 문구/],
   ]) {
     calls = 0;
     reply = () => new Response(text,{status,headers:{"retry-after":"60","content-type":"text/html"}});
-    const res = await new Promise(resolve => {answer=resolve;port.onMessage.emit({id:1,type,base:"https://example.invalid",url:"/term"});});
+    const res = await new Promise(resolve => {answer=resolve;port.onMessage.emit({id:1,type,base:"https://example.invalid",url:CARD_TERM});});
     assert.equal(res.type,"error");
     assert.match(res.message,reason);
     assert.doesNotMatch(res.message,/private/);
     assert.equal(calls,1);
   }
+  reply = () => new Response(cardTermPage(),{status:200,headers:{"content-type":"text/html;charset=UTF-8"}});
+  const good = await new Promise(resolve => {answer=resolve;port.onMessage.emit({id:1,type:"fetch",base:"https://example.invalid",url:CARD_TERM});});
+  assert.equal(good.type,"fetched",good.message);
+  calls = 0;
+  reply = () => new Response(calls === 1 ? '[{"code":"G","codeName":"G"}]' : `회원ID']="A"`,{status:200});
+  const seen = await new Promise(resolve => {answer=resolve;port.onMessage.emit({id:1,type:"session",base:"https://example.invalid",gapMs:3000});});
+  assert.equal(seen.memberId,"A",seen.message);
+  assert.deepEqual([calls,waits],[2,[3000]],"계정 확인의 두 요청 사이에 앱이 정한 만큼 쉰다");
+  assert.equal(Buffer.from(good.body,"base64").toString("utf8"),cardTermPage());
 });
 
 test("카드매출: 받기를 시작한 탭만 사용하고 닫혔으면 다른 탭을 쓰지 않는다", async () => {
@@ -1993,7 +2013,7 @@ test("카드매출: 받기를 시작한 탭만 사용하고 닫혔으면 다른 
         if (url.endsWith("/term")) return new Response("회원ID']= \"A\"");
         return new Response("x");
       };
-      const result = await vm.runInNewContext(`(${func.toString()})(...args)`, {fetch, args, btoa, TextDecoder});
+      const result = await vm.runInNewContext(`(${func.toString()})(...args)`, {fetch, args, btoa, TextDecoder, setTimeout});
       return [{result}];
     } },
   };
@@ -2086,25 +2106,29 @@ test("카드매출: 에고라이트도 같은 작업공간·탭의 조회 전후
   const pin = {page:{spaceId:1, label:"p1"}, identity:{member:"A",group:"G"}};
   async function run(change) {
     let completed = false, downloads = 0;
-    const emitted = [], writes = [];
+    const emitted = [], writes = [], order = [];
     const page = {label:change==="tab"?"p2":"p1", url:async()=>base, info:async()=>({}), async fetch(path) {
+      order.push(path.endsWith("merGrpCode")?"group":path.endsWith("/term")?"member":"data");
       if (path.endsWith("merGrpCode")) return {status:200,body:JSON.stringify([{code:change==="group"?"H":"G",codeName:"G"}])};
-      if (path.endsWith("/term")) return {status:200,body:completed && change==="missing" ? "" : `회원ID']="A"`};
+      if (path.endsWith("/term")) return {status:200,body:completed && change==="missing" ? "" : `<script>"요청이 제한"</script>회원ID']="A"`};
       downloads++;
       return {status:200,headers:{}};
     }};
     const task={spaceId:1,pages:async()=>[page],finish:async()=>{}};
-    const script = source.replace("__JOB__",JSON.stringify({space:"card_sales", base, pin,requests:[{url:"/detail"}]}));
-    const fs={readFileSync:()=>change==="denied"?"Access Denied":"ok",appendFileSync(_,line){
+    const script = source.replace("__JOB__",JSON.stringify({space:"card_sales", base, pin:change==="probe"?null:pin, verify:change!=="unverified", gapMs:3000, requests:change==="probe"?[]:[{url:CARD_TERM},{url:CARD_TERM}].slice(0,change==="unverified"?2:1)}));
+    const fs={readFileSync:()=>change==="denied"?"Access Denied":change==="old"?cardTermPage("2026-06-01"):cardTermPage(),appendFileSync(_,line){
       const m=JSON.parse(line); emitted.push(m); if(m.type==="fetched") completed=true;
     }};
-    const run=vm.runInNewContext(`(async()=>{${script}})()`,{fs,URL,listTaskSpaces:async()=>[{id:1}],taskSpace:async()=>task});
+    const run=vm.runInNewContext(`(async()=>{${script}})()`,{fs,URL,setTimeout:(go,ms)=>{order.push(ms);go();},listTaskSpaces:async()=>[{id:1,name:"card_sales"}],taskSpace:async()=>task});
     try { await run; } catch(e) { writes.push(e.message); }
-    return {finished:emitted.some(m=>m.type==="done"),downloads,error:writes[0]};
+    return {finished:emitted.some(m=>m.type==="done"),downloads,error:writes[0],order};
   }
-  assert.deepEqual(await run("ok"),{finished:true,downloads:1,error:undefined});
-  assert.match((await run("denied")).error,/접근 제한/);
-  for(const [change,count] of [["tab",0],["group",0],["missing",1]]) {
+  assert.deepEqual(await run("ok"),{finished:true,downloads:1,error:undefined,order:[3000,"data",3000,"group",3000,"member"]});
+  assert.deepEqual(await run("unverified"),{finished:true,downloads:2,error:undefined,order:[3000,"data",3000,"data"]});
+  assert.deepEqual(await run("probe"),{finished:true,downloads:0,error:undefined,order:["group",3000,"member"]});
+  assert.match((await run("denied")).error,/제한 문구\(Access Denied\)/);
+  assert.match((await run("old")).error,/제한 문구\(접근이 제한\)/);
+  for(const [change,count] of [["tab",0],["group",1],["missing",1]]) {
     const result=await run(change);
     assert.equal(result.finished,false);
     assert.equal(result.downloads,count);

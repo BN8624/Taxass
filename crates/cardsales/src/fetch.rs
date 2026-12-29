@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::archive::Archive;
-use crate::browser::{Browser, BrowserKind, FetchRequest, FetchResult};
+use crate::browser::{Browser, BrowserKind, FetchRequest, FetchResult, REQUEST_GAP};
 use crate::credentials::Company;
 use crate::period::{DaySummary, MAX_ROWS_PER_REQUEST, Month, MonthRange, chunk_days, month_ranges};
 use crate::sheet;
@@ -128,7 +128,7 @@ async fn collect(
     let work = tempfile::tempdir()?;
     // 1) 브라우저에 로그인돼 있는 계정 확인 (로그인은 사용자가 미리 해 둔다)
     log(format!("{}에 로그인된 계정을 확인합니다...", job.browser.label()));
-    let probe = browser.run(&[], false).await?;
+    let probe = browser.run(&[], true, false).await?;
     let group = pick_group(&probe.groups)?.clone();
     let company = company_for(&job.companies, probe.member_id.as_deref()).map(|c| c.name.clone());
     let account = Account { group_code: group.code.clone(), id: probe.member_id, group: group.name.clone(), company };
@@ -141,6 +141,9 @@ async fn collect(
     let mut db = Archive::open(options.database)?;
     db.register(&id, &account.display())?;
     let plan = db.plan(&id, &ranges, options.full)?;
+    if !plan.is_empty() {
+        log(format!("사이트에 부담을 주지 않게 요청 사이에 {}초씩 쉬며 받습니다.", REQUEST_GAP.as_secs()));
+    }
     let mut held = vec![];
     for (i, range) in plan.iter().enumerate() {
         log(format!("{} ~ {} 매입내역 수집 중", range.start, range.end));
@@ -184,7 +187,7 @@ async fn download(
             FetchRequest::new(site::term_url(&group.code, *from, *to), &work.join(format!("term_{i}.html")))
         })
         .collect();
-    let term_results = browser.run(&term_reqs, false).await?.results;
+    let term_results = browser.run(&term_reqs, false, false).await?.results;
     if term_results.len() != term_reqs.len() {
         bail!("조회 기간 중 응답하지 않은 구간이 있습니다");
     }
@@ -207,7 +210,8 @@ async fn download(
             excel_month.push(mi);
         }
     }
-    let excel_results = browser.run(&excel_reqs, finish).await?.results;
+    // 구간 자료를 돌려주기 전에 계정이 그대로인지 확인한다. 엑셀 요청이 없는 빈 구간도 확인한다.
+    let excel_results = browser.run(&excel_reqs, true, finish).await?.results;
 
     read_reconciled_details(&month_days, &excel_reqs, &excel_results, &excel_month, log)
 }

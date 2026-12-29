@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-use crate::browser::{AccountId, FetchRequest, FetchResult, JobOutput, Problem, Trouble};
+use crate::browser::{AccountId, FetchRequest, FetchResult, JobOutput, Problem, REQUEST_GAP, Trouble};
 use crate::site::MerchantGroup;
 
 const JOB_SCRIPT: &str = include_str!("ego_job.js");
@@ -28,6 +28,9 @@ struct Job<'a> {
     requests: &'a [FetchRequest],
     finish: bool,
     pin: Option<&'a Pin>,
+    verify: bool,
+    #[serde(rename = "gapMs")]
+    gap_ms: u64,
 }
 
 #[derive(Serialize)]
@@ -79,11 +82,19 @@ impl Ego {
     }
 
     /// 로그인된 계정을 확인한 뒤 요청들을 차례로 실행한다. 로그인돼 있지 않으면 NOT_LOGGED_IN 오류.
-    pub async fn run(&mut self, requests: &[FetchRequest], finish: bool) -> Result<JobOutput> {
+    pub async fn run(&mut self, requests: &[FetchRequest], verify: bool, finish: bool) -> Result<JobOutput> {
         if self.pin.is_none() && !requests.is_empty() {
             bail!("카드매출 받기 전 로그인 확인이 필요합니다");
         }
-        let job = Job { space: SPACE_NAME, base: &self.base, requests, finish, pin: self.pin.as_ref() };
+        let job = Job {
+            space: SPACE_NAME,
+            base: &self.base,
+            requests,
+            finish,
+            pin: self.pin.as_ref(),
+            verify: verify || self.pin.is_none(),
+            gap_ms: REQUEST_GAP.as_millis() as u64,
+        };
         let mut events = EventFile::new();
         let mut value = serde_json::to_value(&job)?;
         value["events"] = serde_json::Value::String(events.path.to_string_lossy().replace('\\', "/"));
@@ -155,6 +166,10 @@ impl Ego {
             .enumerate()
             .map(|(i, r)| r.ok_or_else(|| anyhow!("{}번째 요청 결과가 없습니다", i + 1)))
             .collect::<Result<Vec<_>>>()?;
+        // 탭이 처음 것인지는 스크립트의 mainPage가 확인한다.
+        if !job.verify {
+            return Ok(JobOutput { results, ..Default::default() });
+        }
         let (page, member_id, groups) = p.session.context("로그인 정보가 없습니다")?;
         let output = JobOutput { member_id, groups, results };
         if let Some(pin) = &self.pin {
@@ -247,8 +262,15 @@ mod tests {
     #[test]
     fn job_is_embedded_as_json() {
         let reqs = [FetchRequest::new("/page/purchase/term?a=1".into(), Path::new(r"C:\tmp\x.html"))];
-        let job =
-            Job { space: SPACE_NAME, base: "https://www.cardsales.or.kr", requests: &reqs, finish: false, pin: None };
+        let job = Job {
+            space: SPACE_NAME,
+            base: "https://www.cardsales.or.kr",
+            requests: &reqs,
+            finish: false,
+            pin: None,
+            verify: true,
+            gap_ms: 0,
+        };
         let json = serde_json::to_string(&job).unwrap();
         let script = JOB_SCRIPT.replacen("__JOB__", &json, 1);
         assert!(!script.contains("__JOB__"));

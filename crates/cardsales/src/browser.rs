@@ -1,5 +1,6 @@
 // 자료를 받을 브라우저(에고라이트 / 크롬·엣지 확장 프로그램)를 고르고, 두 방식이 함께 쓰는 요청·결과 형식을 정의하는 모듈
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -57,6 +58,10 @@ pub fn trouble(error: &anyhow::Error) -> Option<Trouble> {
     error.chain().find_map(|e| e.downcast_ref::<Problem>()).map(|p| p.0)
 }
 
+/// 사이트 요청 사이에 쉬는 시간. 사이트가 연달아 온 요청을 `Too Many Requests`로 거절한 적이 있다(2026-12-29).
+/// 탐지를 피하려는 것이 아니라 요청을 줄이려는 것이므로 무작위로 흔들지 않고, 거절되면 다시 시도하지 않는다.
+pub(crate) const REQUEST_GAP: Duration = Duration::from_secs(3);
+
 pub enum Browser {
     Ego(Ego),
     Extension(Extension),
@@ -70,11 +75,13 @@ impl Browser {
         }
     }
 
-    /// 로그인된 계정을 확인한 뒤 요청들을 차례로 실행한다. finish는 에고라이트 작업공간을 정리할지.
-    pub async fn run(&mut self, requests: &[FetchRequest], finish: bool) -> Result<JobOutput> {
+    /// 첫 호출은 요청 없이 로그인된 계정을 확인해 고정한다. 그 뒤로는 고정한 탭에서 요청들을 차례로 보내고, verify면 끝난 뒤
+    /// 계정이 그대로인지 한 번 확인한다. verify 없이 받은 자료는 뒤의 verify 호출이 성공하기 전에 저장하면 안 된다.
+    /// finish는 에고라이트 작업공간을 정리할지.
+    pub async fn run(&mut self, requests: &[FetchRequest], verify: bool, finish: bool) -> Result<JobOutput> {
         match self {
-            Browser::Ego(e) => e.run(requests, finish).await,
-            Browser::Extension(x) => x.run(requests, finish).await,
+            Browser::Ego(e) => e.run(requests, verify, finish).await,
+            Browser::Extension(x) => x.run(requests, verify, finish).await,
         }
     }
 }
@@ -100,6 +107,8 @@ pub struct FetchResult {
     pub content_type: String,
 }
 
+/// member_id와 groups는 계정을 확인한 호출에서만 채워진다.
+#[derive(Default)]
 pub struct JobOutput {
     pub member_id: Option<String>,
     pub groups: Vec<MerchantGroup>,

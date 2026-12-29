@@ -97,7 +97,7 @@
     }
     await wake(tab);
     if (msg.type === "session") {
-      const r = await inTab(tab.id, pageRequest, [msg.base, null, null]);
+      const r = await inTab(tab.id, pageRequest, [msg.base, null, null, msg.gapMs || 0]);
       return r.loggedIn ? { type: "session", tabId: tab.id, memberId: r.memberId, groups: r.groups } : { type: "not_logged_in" };
     }
     if (msg.type === "fetch") {
@@ -109,7 +109,7 @@
     throw new Error("알 수 없는 요청: " + msg.type);
   }
 
-  async function pageRequest(base, url, headers) {
+  async function pageRequest(base, url, headers, gapMs) {
     let stage;
     function fail(reason) {
       throw new Error(new Date().toLocaleString("ko-KR") + " · " + stage + " · " + reason + " · 수집 중단 (자동 재시도 없음)");
@@ -128,10 +128,18 @@
       }
       return r;
     }
+    // 요청한 기간의 조회 결과 화면인지(site.rs parse_term_page와 같은 표지). 정상 화면에도 보이지 않는 제한 문구·비밀번호 칸이
+    // 들어 있을 수 있어, 이 화면이면 문구로 막지 않는다. 자료가 맞는지는 parse_term_page가 다시 본다.
+    function isTermResult(text, target) {
+      const start = (/[?&]q\.searchStrDate=(\d{4}-\d{2}-\d{2})/.exec(target) || [])[1];
+      const shown = (text.match(/<input\b[^>]*>/gi) || []).find((tag) => /\sid\s*=\s*["']?oldSearchStrDate\b/i.test(tag));
+      const value = shown && (/\svalue\s*=\s*["']?([\d-]+)/i.exec(shown) || [])[1];
+      return !!start && value === start && /<form\b[^>]*\sid\s*=\s*["']?searchForm\b/i.test(text)
+        && /<tbody\b[^>]*\sid\s*=\s*["']?tbodyMain\b/i.test(text);
+    }
     function inspect(text) {
-      if (/access denied|too many requests|(?:접속|접근|요청)(?:이|을|이 일시적으로)?\s*(?:차단|거부|제한)/i.test(text)) {
-        fail("HTTP 200 · 응답에 접근 제한 문구가 있습니다");
-      }
+      const limited = /access denied|too many requests|(?:접속|접근|요청)(?:이|을|이 일시적으로)?\s*(?:차단|거부|제한)/i.exec(text);
+      if (limited) fail("HTTP 200 · 응답에 접근 제한 문구(" + limited[0].replace(/\s+/g, " ") + ")가 있습니다");
       if (/type\s*=\s*["']?password\b/i.test(text)) fail("HTTP 200 · 로그인 화면이 반환되었습니다");
       return text;
     }
@@ -146,6 +154,7 @@
           fail("HTTP 200 · 로그인 상태를 확인할 수 없는 응답입니다");
         }
         if (!Array.isArray(groups)) return {loggedIn: false};
+        await new Promise((resolve) => setTimeout(resolve, gapMs));
         const page = await request("회원 확인", base + "/page/purchase/term", {});
         const text = await page.text();
         const m = text.match(/회원ID'\]\s*=\s*"([^"]*)"/);
@@ -163,7 +172,10 @@
         inspect(new TextDecoder().decode(bytes));
         fail("HTTP 200 · 엑셀 대신 웹페이지가 반환되었습니다");
       }
-      if (!detail && /html|text\/plain/i.test(contentType)) inspect(new TextDecoder().decode(bytes));
+      if (!detail && /html|text\/plain/i.test(contentType)) {
+        const text = new TextDecoder().decode(bytes);
+        if (!isTermResult(text, url)) inspect(text);
+      }
       let bin = "";
       for (let i = 0; i < bytes.length; i += 0x8000) {
         bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));

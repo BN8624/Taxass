@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::browser::{AccountId, FetchRequest, FetchResult, JobOutput, Problem, Trouble};
+use crate::browser::{AccountId, FetchRequest, FetchResult, JobOutput, Problem, REQUEST_GAP, Trouble};
 
 const NOT_LOGGED_IN: Problem = Problem(
     Trouble::NotLoggedIn,
@@ -170,11 +170,17 @@ pub struct Extension {
     base: String,
     bridge: Option<Arc<Bridge>>,
     pinned: Option<(Client, u64, AccountId)>,
+    gap: Duration,
 }
 
 impl Extension {
     pub fn new(base: &str) -> Self {
-        Self { base: base.trim_end_matches('/').to_string(), bridge: BRIDGE.get().cloned(), pinned: None }
+        Self {
+            base: base.trim_end_matches('/').to_string(),
+            bridge: BRIDGE.get().cloned(),
+            pinned: None,
+            gap: REQUEST_GAP,
+        }
     }
 
     fn output(reply: Value) -> Result<(u64, JobOutput)> {
@@ -187,10 +193,17 @@ impl Extension {
         Ok((tab, JobOutput { member_id, groups, results: Vec::new() }))
     }
 
+    // 계정 확인은 도우미가 요청 두 번(그룹, 회원)을 보내므로 그 사이의 간격도 알려 준다.
+    fn session(&self, tab: Option<u64>) -> Value {
+        let mut msg = json!({"type": "session", "base": self.base, "gapMs": self.gap.as_millis() as u64});
+        if let Some(tab) = tab {
+            msg["tabId"] = tab.into();
+        }
+        msg
+    }
+
     async fn check_tab(&self, bridge: &Bridge, client: &Client, tab: u64, identity: &AccountId) -> Result<JobOutput> {
-        let reply = bridge
-            .request(client, json!({"type":"session","base":self.base,"tabId":tab}), Duration::from_secs(60))
-            .await?;
+        let reply = bridge.request(client, self.session(Some(tab)), Duration::from_secs(60)).await?;
         let (seen, output) = Self::output(reply)?;
         if seen != tab {
             bail!("처음 확인한 카드매출 탭이 아닙니다");
@@ -199,7 +212,7 @@ impl Extension {
         Ok(output)
     }
 
-    pub async fn run(&mut self, requests: &[FetchRequest], finish: bool) -> Result<JobOutput> {
+    pub async fn run(&mut self, requests: &[FetchRequest], verify: bool, finish: bool) -> Result<JobOutput> {
         let bridge = self.bridge.clone().ok_or(NOT_CONNECTED)?;
         if self.pinned.is_none() {
             if !requests.is_empty() {
@@ -207,8 +220,7 @@ impl Extension {
             }
             let clients = bridge.clients.lock().unwrap().clone();
             for client in clients {
-                match bridge.request(&client, json!({"type":"session","base":self.base}), Duration::from_secs(60)).await
-                {
+                match bridge.request(&client, self.session(None), Duration::from_secs(60)).await {
                     Ok(v) if v["type"] == "session" => {
                         let (tab, output) = Self::output(v)?;
                         if !finish {
@@ -231,9 +243,9 @@ impl Extension {
             bail!(NO_TAB);
         }
         let (client, tab, identity) = self.pinned.as_ref().unwrap();
-        let mut output = self.check_tab(&bridge, client, *tab, identity).await?;
         let mut results = Vec::new();
         for req in requests {
+            tokio::time::sleep(self.gap).await;
             let msg = json!({"type": "fetch", "base": self.base, "tabId": tab, "url": req.url, "headers": req.headers});
             let v = bridge.request(client, msg, Duration::from_secs(180)).await?;
             match v["type"].as_str() {
@@ -253,7 +265,11 @@ impl Extension {
                 status: v["status"].as_u64().unwrap_or(0) as u16,
                 content_type: v["contentType"].as_str().unwrap_or_default().to_string(),
             });
-            self.check_tab(&bridge, client, *tab, identity).await?;
+        }
+        let mut output = JobOutput::default();
+        if verify {
+            tokio::time::sleep(self.gap).await;
+            output = self.check_tab(&bridge, client, *tab, identity).await?;
         }
         output.results = results;
         Ok(output)
@@ -268,8 +284,8 @@ mod tests {
     async fn login_and_connection_problems_carry_their_kind() {
         use crate::browser::trouble;
         let run = async |bridge: Option<Arc<Bridge>>| {
-            let mut site = Extension { base: "https://x".into(), bridge, pinned: None };
-            let e = site.run(&[], false).await.err().unwrap();
+            let mut site = Extension { base: "https://x".into(), bridge, pinned: None, gap: Duration::ZERO };
+            let e = site.run(&[], true, false).await.err().unwrap();
             trouble(&e.context("덧붙인 설명"))
         };
         assert_eq!(run(None).await, Some(Trouble::NotConnected));
@@ -304,6 +320,7 @@ mod tests {
             browser: BrowserKind::Extension,
             companies: vec![],
         };
+        let gap = Duration::ZERO;
         for stop in [true, false] {
             let (tx, mut rx) = mpsc::unbounded_channel::<(Value, oneshot::Sender<Value>)>();
             let bridge = Arc::new(Bridge::default());
@@ -329,7 +346,7 @@ mod tests {
                 queried
             });
             let browser =
-                Browser::Extension(Extension { base: job.site_url.clone(), bridge: Some(bridge), pinned: None });
+                Browser::Extension(Extension { base: job.site_url.clone(), bridge: Some(bridge), pinned: None, gap });
             let out = fetch_using(browser, &job, &|_| {}, job.to.last_day()).await;
             let queried = worker.await.unwrap();
             if stop {
@@ -351,11 +368,9 @@ mod tests {
         for (phase, member, group, tab) in [
             (1, None, "G", 7),
             (2, Some("B"), "G", 7),
-            (3, Some("A"), "H", 7),
-            (4, Some("A"), "G", 8),
-            (5, Some("B"), "G", 7),
-            (6, None, "G", 7),
-            (6, Some("B"), "G", 7),
+            (2, Some("A"), "H", 7),
+            (2, Some("A"), "G", 8),
+            (2, None, "G", 7),
             (0, Some("A"), "G", 7),
         ] {
             let (tx, mut rx) = mpsc::unbounded_channel::<(Value, oneshot::Sender<Value>)>();
@@ -363,9 +378,12 @@ mod tests {
             bridge.clients.lock().unwrap().push(Client { id: 1, browser: Default::default(), tx });
             let worker = tokio::spawn(async move {
                 let mut n = 0;
+                let mut seen = vec![];
                 while let Some((msg, tx)) = rx.recv().await {
+                    seen.push((msg["type"].as_str().unwrap().to_owned(), std::time::Instant::now()));
                     let reply = if msg["type"] == "session" {
                         n += 1;
+                        assert_eq!(msg["gapMs"], 20);
                         if n > 1 {
                             assert_eq!(msg["tabId"], 7);
                         }
@@ -390,7 +408,9 @@ mod tests {
                     };
                     tx.send(reply).unwrap();
                 }
+                seen
             });
+            let gap = Duration::from_millis(20);
             let directory = tempfile::tempdir().unwrap();
             let out = directory.path().join("카드매입내역_G_2026-01.xlsx");
             std::fs::write(&out, b"previous").unwrap();
@@ -404,9 +424,14 @@ mod tests {
                 companies: vec![],
             };
             let browser =
-                Browser::Extension(Extension { base: job.site_url.clone(), bridge: Some(bridge), pinned: None });
+                Browser::Extension(Extension { base: job.site_url.clone(), bridge: Some(bridge), pinned: None, gap });
             let result = fetch_using(browser, &job, &|_| {}, month.last_day()).await;
-            worker.await.unwrap();
+            let seen = worker.await.unwrap();
+            assert!(seen.windows(2).all(|w| w[1].1 - w[0].1 >= gap), "{seen:?}");
+            if phase != 1 {
+                let kinds: Vec<_> = seen.iter().map(|(kind, _)| kind.as_str()).collect();
+                assert_eq!(kinds, ["session", "fetch", "fetch", "fetch", "session"]);
+            }
             if phase == 0 {
                 let saved = result.unwrap();
                 assert_eq!(saved.rows, 2);
