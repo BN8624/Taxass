@@ -213,3 +213,17 @@ test("manual export requires a fresh query for the confirmed portal pair and per
   p.switchStore();assert.equal(p.click("btnExcel"),false);assert.equal(p.guard(),"pending");
   assert.equal(p.click("inq_btn"),false);assert.equal(p.save(),"pending");assert.equal(p.downloads(),1);
 });
+
+test("manual zero is confirmed only by a successful fresh query for the confirmed store and period",()=>{
+  const p=setup({manual:true});
+  assert.equal(p.guard(),"pending");
+  p.fields.str_dt.value="2026-01-01";p.fields.end_dt.value="2026-01-31";
+  assert.equal(p.guard(),"pending");
+  p.click("inq_btn");assert.equal(p.guard(),"pending");
+  p.finish(false);assert.equal(p.guard(),"pending");
+  p.click("inq_btn");p.finish(true);assert.equal(p.guard(),"manual-empty");
+  p.click("inq_btn");assert.equal(p.guard(),"pending");
+  p.finish(true,{COMMON_HEAD:{ERROR:false},LIST:null,TOTAL_CNT:0});assert.equal(p.guard(),"pending");
+  p.click("inq_btn");p.finish(true);p.fields.end_dt.value="2026-02-28";assert.equal(p.guard(),"pending");
+  p.fields.end_dt.value="2026-01-31";p.switchStore();assert.equal(p.guard(),"pending");
+});

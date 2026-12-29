@@ -615,6 +615,9 @@ impl App {
                     portal.enter(Phase::Download, 180);
                     portal.eval(&self.proxy, "save", "")?;
                 }
+                "manual-empty" if portal.phase == Phase::Manual => {
+                    return self.complete_segment(event_loop, Status::Empty);
+                }
                 "pending" if portal.phase == Phase::Download => {
                     portal.disarm();
                     portal.enter(Phase::Manual, 180);
@@ -820,6 +823,7 @@ impl App {
         let index = self.portal_index().context("활성 조회 구간이 없습니다.")?;
         let mut state = self.state.clone();
         let done = status.done();
+        let empty = matches!(status, Status::Empty);
         let segment = &mut state.job.as_mut().unwrap().segments[index];
         segment.status = status;
         segment.source_digest = digest;
@@ -831,7 +835,11 @@ impl App {
         if manual {
             self.show();
             if done {
-                self.say("조회 파일을 확인했습니다.");
+                self.say(if empty {
+                    "조회한 기간에 결제내역이 없음을 확인했습니다."
+                } else {
+                    "조회 파일을 확인했습니다."
+                });
             } else {
                 self.warn("조회 구간을 저장하지 못했습니다. 진행 상태를 확인해 주세요.");
             }

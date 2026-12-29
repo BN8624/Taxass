@@ -262,7 +262,9 @@
     if (access() === "login") return "login";
     if (access() !== "report") return "pending";
     if (!manual || !same(manual.binding,binding) || manual.from !== from || manual.to !== to)
-      manual = {binding,from,to,requested:false};
+      { manual = {binding,from,to,requested:false}; clearSearch(); }
+    // 사용자가 이 매장·기간으로 새로 누른 조회가 성공했고 결과가 없을 때만 empty다.
+    if (result() === "empty") return "manual-empty";
     if (manual.requested) { manual.requested = false; return result() === "ready" ? "manual-download" : "pending"; }
     return "pending";
   }
