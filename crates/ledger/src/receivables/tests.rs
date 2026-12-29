@@ -274,6 +274,13 @@ fn received_ledger_splits_opening_by_vendor_and_ignores_later_settlements() -> a
     assert_eq!((gap.date, gap.debit, gap.credit), (request.start, 10, 0));
     let posting = &report.unassigned[1].transaction;
     assert_eq!((posting.date, posting.memo.as_str(), posting.debit, posting.credit), (day(30), "미지정 매출", 80, 0));
+    let sheet = ledger.worksheet_from_index(0)?;
+    sheet.write_row(7, 0, ["2026-01-02", "수금", "003", "KB카드", "", "50", "0"])?;
+    ledger.save(&files[1])?;
+    let error = review_direct(&files, &request, "12000", &[]).err().unwrap().to_string();
+    assert!(error.contains("[000002] 국민카드 전표 0건 · 초기이월 있음"), "{error}");
+    assert!(error.contains("[000003] KB카드 전표 1건 (01-02 ~ 01-02)"), "{error}");
+    assert!(error.contains("원장 다시 받기") && !error.contains("삼성카드"), "{error}");
     request.company_code = "999".into();
     assert!(review_direct(&files, &request, "12000", &[]).is_err());
     for f in files {

@@ -146,8 +146,15 @@ fn fixtures() -> PathBuf {
 fn matches_original_end_to_end() {
     let dir = fixtures();
     let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(dir.join("cases.json")).unwrap()).unwrap();
-    let expected: Vec<Expected> = serde_json::from_slice(&std::fs::read(dir.join("expected.json")).unwrap()).unwrap();
+    let mut expected: Vec<Expected> =
+        serde_json::from_slice(&std::fs::read(dir.join("expected.json")).unwrap()).unwrap();
     assert_eq!(cases.len(), expected.len());
+    // 원본은 한 달도 `12~12월`로 적었다. 고정 자료는 그대로 두고 여기서만 `12월`로 읽는다.
+    for text in expected.iter_mut().flat_map(|e| e.logs.iter_mut().chain(&mut e.alerts)) {
+        for m in 1..=12 {
+            *text = text.replace(&format!(" {m}~{m}월"), &format!(" {m}월"));
+        }
+    }
 
     for (c, e) in cases.iter().zip(&expected) {
         assert_eq!(c.name, e.name);

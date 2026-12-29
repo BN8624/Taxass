@@ -138,14 +138,15 @@ pub struct PeriodSummary {
     pub max: i64,
 }
 
+/// 한 달이면 `12월`, 여러 달이면 `1~3월`
+fn month_range(start: u32, end: u32) -> String {
+    if start == end { format!("{start}월") } else { format!("{start}~{end}월") }
+}
+
 impl PeriodSummary {
     /// 예: `1~3월: 목표 1,000,000원 · 합계 1,000,000원 · 25건 · 한 건 32,000~48,000원`
     pub fn describe(&self) -> String {
-        let months = if self.start_month == self.end_month {
-            format!("{}월", self.start_month)
-        } else {
-            format!("{}~{}월", self.start_month, self.end_month)
-        };
+        let months = month_range(self.start_month, self.end_month);
         let check = if self.sum == self.target { "" } else { " ⚠️ 목표와 다름" };
         format!(
             "{months}: 목표 {}원 · 합계 {}원 · {}건 · 한 건 {}~{}원{check}",
@@ -386,8 +387,8 @@ fn process(
             .collect();
         if members.is_empty() {
             return Err(format!(
-                "{}~{}월에 배분할 원본 날짜가 없습니다. 부분 결과는 생성하지 않습니다.",
-                period.start_month, period.end_month
+                "{}에 배분할 원본 날짜가 없습니다. 부분 결과는 생성하지 않습니다.",
+                month_range(period.start_month, period.end_month)
             ));
         }
         for &i in &members {
@@ -423,9 +424,8 @@ fn process(
             result.reason
         ));
         logs.push(format!(
-            "✅ {}~{}월: {}원 평균±30% 분배 완료!",
-            period.start_month,
-            period.end_month,
+            "✅ {}: {}원 평균±30% 분배 완료!",
+            month_range(period.start_month, period.end_month),
             group(period.amount)
         ));
     }

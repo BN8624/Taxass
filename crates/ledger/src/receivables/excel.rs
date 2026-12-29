@@ -328,16 +328,11 @@ pub fn review_direct(
     for row in &input.unassigned {
         count_money(&mut total, &[row.transaction.debit, row.transaction.credit])?;
     }
+    split_vendors(&input.vendors)?;
     let mut books = Books::new();
     let mut order = vec![];
     for vendor in input.vendors {
         let name = canonical(&vendor.name)?;
-        ensure!(
-            name != "거래처명 없음" && !books.contains_key(&name),
-            "거래처명 누락 또는 동명 거래처가 있습니다. {} [{}]",
-            name,
-            vendor.code
-        );
         let book = books.entry(name.clone()).or_default();
         let (mut debit, mut credit) = (0, 0);
         count_money(&mut total, &[vendor.opening])?;
@@ -359,6 +354,39 @@ pub fn review_direct(
     bought.check()?;
     let company = Some(request.company.clone());
     Ok(super::Review { company, cards, unassigned: input.unassigned, ledgers, purchases: bought })
+}
+
+/// 카드사 하나가 코드 여러 개로 나뉘면 합치거나 나눠 대조하지 않고 고칠 코드를 알린다(사용자 2026-12-30,
+/// "대부분 코드가 잘못 들어간거라 안내만 해주면 돼").
+fn split_vendors(vendors: &[crate::model::Vendor]) -> Result<()> {
+    let mut names = BTreeMap::<String, Vec<&crate::model::Vendor>>::new();
+    for vendor in vendors {
+        names.entry(canonical(&vendor.name)?).or_default().push(vendor);
+    }
+    let line = |v: &crate::model::Vendor| {
+        let mut text = format!("· [{}] {} 전표 {}건", v.code, v.name, v.transactions.len());
+        let days = v.transactions.iter().map(|t| t.date);
+        if let (Some(first), Some(last)) = (days.clone().min(), days.max()) {
+            text.push_str(&format!(" ({} ~ {})", first.format("%m-%d"), last.format("%m-%d")));
+        }
+        if v.opening != 0 {
+            text.push_str(" · 초기이월 있음");
+        }
+        text
+    };
+    if let Some(unnamed) = names.get("거래처명 없음") {
+        bail!(
+            "거래처명이 없는 코드가 있어 대조하지 않았습니다.\n{}\n위하고에서 거래처를 확인해 고친 뒤 '원장 다시 받기'를 누르세요.",
+            unnamed.iter().map(|v| line(v)).collect::<Vec<_>>().join("\n")
+        );
+    }
+    let split = names.values().filter(|v| v.len() > 1).flatten().map(|v| line(v)).collect::<Vec<_>>();
+    ensure!(
+        split.is_empty(),
+        "같은 카드사가 거래처 코드 여러 개로 나뉘어 있어 대조하지 않았습니다. 코드가 잘못 들어간 전표가 있는지 확인하세요.\n{}\n위하고에서 전표와 초기이월의 거래처 코드를 하나로 고친 뒤 '원장 다시 받기'를 누르세요.",
+        split.join("\n")
+    );
+    Ok(())
 }
 
 fn partner_books(partners: &Path, period: &Period, origin: &mut Origin) -> Result<(Books, Vec<String>, i64, u64)> {

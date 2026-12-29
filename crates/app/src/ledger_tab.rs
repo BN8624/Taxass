@@ -545,16 +545,7 @@ impl LedgerTab {
                 ))
                 .color(style::MUTED),
             );
-            for name in &review.file_names {
-                egui::Frame::new()
-                    .fill(Color32::WHITE)
-                    .stroke(egui::Stroke::new(1.0, style::LINE))
-                    .corner_radius(6.0)
-                    .inner_margin(egui::Margin::symmetric(10, 4))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(name).size(13.0));
-                    });
-            }
+            review.file_names.iter().for_each(|name| file_chip(ui, name));
         });
         if report.needs_company_confirmation() {
             ui.strong(format!("아래 데이터 탭에는 회사명이 없습니다. {} 자료가 맞는지 확인하세요.", report.company));
@@ -1096,9 +1087,60 @@ fn open_with_default_app(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("인쇄 화면을 열 수 없습니다: {e}"))
 }
 
+/// 줄바꿈 배치 안의 `Frame`은 다음 줄로 넘어가지 않고 남은 폭에 글자를 접어 세로로 길어진다. 폭을 먼저 재서 넘긴다.
+fn file_chip(ui: &mut egui::Ui, name: &str) {
+    let text = egui::WidgetText::from(RichText::new(name).size(13.0));
+    let wide = Some(egui::TextWrapMode::Extend);
+    let galley = text.into_galley(ui, wide, f32::INFINITY, egui::TextStyle::Body);
+    if galley.size().x + 22.0 > ui.available_size_before_wrap().x {
+        ui.end_row();
+    }
+    egui::Frame::new()
+        .fill(Color32::WHITE)
+        .stroke(egui::Stroke::new(1.0, style::LINE))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(10, 4))
+        .show(ui, |ui| ui.add(egui::Label::new(galley).wrap_mode(egui::TextWrapMode::Extend)));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_file_names_move_to_the_next_row_instead_of_folding() {
+        let names = [
+            "가상문화교육원 가상지점(가상일)-계정별원장-20260101-20261231.xlsx",
+            "가상문화교육원 가상지점(가상일)-거래처별초기이월-20260101-20261231.xlsx",
+        ];
+        for width in [640., 900., 1300.] {
+            let ctx = egui::Context::default();
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.)));
+            let mut height = 0.;
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
+                height = ui
+                    .horizontal_wrapped(|ui| {
+                        ui.label("가상문화교육원 가상지점(가상일) · 2026-12-31 기준 · 잔액 0원 제외 1건");
+                        names.iter().for_each(|n| file_chip(ui, n));
+                    })
+                    .response
+                    .rect
+                    .height();
+            });
+            out.textures_delta.clear();
+            assert!(height < 100., "폭 {width}: 높이 {height}");
+            let mut rows = vec![];
+            for s in &out.shapes {
+                if let egui::Shape::Text(t) = &s.shape
+                    && t.galley.job.text.ends_with(".xlsx")
+                {
+                    rows.push(t.galley.rows.len());
+                    assert!(t.pos.x + t.galley.size().x <= width, "폭 {width}");
+                }
+            }
+            assert_eq!(rows, [1, 1], "폭 {width}");
+        }
+    }
 
     #[test]
     fn won_puts_commas_and_keeps_the_sign() {
