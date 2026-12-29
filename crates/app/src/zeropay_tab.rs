@@ -522,6 +522,7 @@ fn job_ui(
             } else {
                 match &segment.status {
                     Status::Queued => "대기",
+                    file if file.uncounted() => "다운로드 완료 · 파일 건수 미대조",
                     Status::File(_) => "다운로드 완료",
                     Status::Empty => "내역 없음",
                     Status::Login(_) => "로그인 필요",

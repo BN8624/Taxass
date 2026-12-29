@@ -194,6 +194,11 @@ impl Status {
     pub fn done(&self) -> bool {
         matches!(self, Self::File(_) | Self::Empty)
     }
+
+    /// 사이트에서 직접 내려받은 파일. 자동 조회(.json)와 달리 사이트의 건수와 대조하지 않았다. [ZERO-D05]
+    pub fn uncounted(&self) -> bool {
+        matches!(self, Self::File(path) if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xls")))
+    }
 }
 
 /// 업체·작업 상태는 `doc`에, 받은 파일과 업체별 브라우저 자료는 `root` 폴더에 둔다.

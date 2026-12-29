@@ -415,7 +415,11 @@ pub fn merge_checked(job: &Job, businesses: Option<&BTreeMap<uuid::Uuid, String>
         coverage.write_string(
             row,
             3,
-            if matches!(&segment.status, Status::Empty) { "내역 없음" } else { "다운로드 완료" },
+            match &segment.status {
+                Status::Empty => "내역 없음",
+                file if file.uncounted() => "다운로드 완료 · 파일 건수 미대조",
+                _ => "다운로드 완료",
+            },
         )?;
         if matches!(&segment.status, Status::File(_)) {
             let refunds = format!("환불 {}건 제외", excluded_refunds[i]);
@@ -536,7 +540,13 @@ mod tests {
             results.push(["결제내역", "조회 범위"].map(|name| book.worksheet_range(name).unwrap()));
         }
         assert_eq!(results[0][0][(1, 7)], Data::Float(14500.0));
-        assert_eq!(results[0], results[1]);
+        assert_eq!(results[0][0], results[1][0]);
+        let [manual, direct] = [&results[0][1], &results[1][1]];
+        assert_eq!(
+            [&manual[(1, 3)], &direct[(1, 3)]].map(|c| c.to_string()),
+            ["다운로드 완료 · 파일 건수 미대조", "다운로드 완료"]
+        );
+        assert_eq!(manual[(1, 4)], direct[(1, 4)]);
         assert!(validate_period(&json, Period { from: period.from, to: "2026-05-31".parse()? }).is_err());
         let mut short = value;
         short["rows"].as_array_mut().unwrap().pop();
@@ -789,6 +799,9 @@ mod tests {
         let rows = book.worksheet_range("결제내역")?;
         assert_eq!(rows.height(), 2);
         assert_eq!(rows[(1, 2)], Data::Float(1000.0));
+        let coverage = book.worksheet_range("조회 범위")?;
+        assert_eq!(coverage[(1, 3)], Data::String("다운로드 완료 · 파일 건수 미대조".into()));
+        assert!(!Status::File("1-a.json".into()).uncounted(), "자동 조회는 건수를 대조한다");
         fs::write(&source, format!("<html>{guide}{}{}</html>", table(1000), table(2000)))?;
         assert!(validate_period(&source, period).is_err());
         witness(&mut job, 0, &source)?;
