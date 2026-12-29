@@ -391,6 +391,23 @@ fn an_unlinked_book_is_asked_about_once_and_never_joined_by_its_name_alone() {
     assert!(t.error.contains("업체코드를 읽지 못했습니다"));
 }
 #[test]
+fn a_wrong_link_is_cut_from_the_saved_list_without_touching_the_book() {
+    let mut t = tab();
+    t.open_book(employee("001"), 2023).unwrap();
+    t.open_book(employee("002"), 2024).unwrap();
+    let version = t.db.as_mut().unwrap().load(employee("001"), 2024, true, false).unwrap().version();
+    t.view = View::Db;
+    let count = |t: &mut PayrollTab| texts_at(t, 1400.).iter().filter(|s| *s == "연결 끊기").count();
+    assert_eq!(count(&mut t), 1, "연결된 업체의 첫 줄에만 보인다");
+    ANSWER.with(|a| a.set(false));
+    t.unlink(&employee("001"), "1000001").unwrap();
+    assert_eq!(count(&mut t), 1);
+    ANSWER.with(|a| a.set(true));
+    t.unlink(&employee("001"), "1000001").unwrap();
+    assert_eq!(count(&mut t), 0);
+    assert!(t.db.as_mut().unwrap().load(employee("001"), 2024, true, false).unwrap().version() == version);
+}
+#[test]
 fn files_of_a_renamed_company_go_into_its_linked_book() {
     let mut t = tab();
     let dir = std::env::temp_dir().join(format!("taxass-renamed-{}", std::process::id()));

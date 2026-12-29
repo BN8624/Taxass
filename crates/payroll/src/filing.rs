@@ -1306,6 +1306,12 @@ impl Store {
             .map_err(db_error)
     }
 
+    /// 장부의 자료는 그대로 둔다. 다음에 받을 때 다시 묻는다.
+    pub fn unlink(&self, code: &str) -> Result<()> {
+        self.0.execute("DELETE FROM wehago WHERE code=?1", params![code]).map_err(db_error)?;
+        Ok(())
+    }
+
     /// 이미 다른 상대와 연결된 장부나 위하고 업체는 바꾸지 않는다.
     pub fn link(&mut self, code: &str, company: &str) -> Result<()> {
         if company.is_empty() || !company.bytes().all(|b| b.is_ascii_digit()) {

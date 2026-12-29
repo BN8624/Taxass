@@ -561,6 +561,10 @@ fn a_book_and_a_wehago_company_are_linked_one_to_one_until_the_book_is_gone() {
     }
     assert_eq!(db.linked().unwrap(), [("A".to_string(), "1000001".to_string())].into());
     assert!(db.load(company("A"), 2024, true, false).unwrap().version() == before.version(), "장부는 바뀌지 않는다");
+    db.unlink("A").unwrap();
+    assert!(db.linked().unwrap().is_empty());
+    assert!(db.load(company("A"), 2024, true, false).unwrap().version() == before.version(), "끊어도 장부는 그대로다");
+    db.link("A", "1000001").unwrap();
     db.delete("A", 2023).unwrap();
     assert_eq!(db.linked().unwrap().len(), 1);
     db.delete("A", 2024).unwrap();

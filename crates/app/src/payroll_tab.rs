@@ -145,6 +145,8 @@ pub struct PayrollTab {
     show_setup: bool,
     db_unlocked: bool,
     db_rows: Option<Vec<Entry>>,
+    /// `db_rows`와 함께 읽는 위하고 업체 연결 [PAY-D33]
+    db_links: std::collections::BTreeMap<String, String>,
     semiannual: bool,
     deferred: bool,
     /// 일용직을 급여 귀속월에 맞춰 신고 [PAY-D19]
@@ -197,6 +199,7 @@ impl Default for PayrollTab {
             show_setup: false,
             db_unlocked: false,
             db_rows: None,
+            db_links: Default::default(),
             semiannual: true,
             deferred: false,
             employer: String::new(),
@@ -767,8 +770,8 @@ impl PayrollTab {
 
     fn db_ui(&mut self, ui: &mut egui::Ui) {
         if self.db_rows.is_none() {
-            match self.db.as_ref().map(Store::books) {
-                Some(Ok(rows)) => self.db_rows = Some(rows),
+            match self.db.as_ref().map(|db| db.books().and_then(|rows| Ok((rows, db.linked()?)))) {
+                Some(Ok((rows, links))) => (self.db_rows, self.db_links) = (Some(rows), links),
                 Some(Err(e)) => {
                     ui.colored_label(style::ERROR, e);
                     return;
@@ -778,12 +781,12 @@ impl PayrollTab {
         }
         ui.horizontal_wrapped(|ui| {
             if self.db_unlocked {
-                ui.colored_label(style::ERROR, "잠금 해제됨 · 장부를 삭제할 수 있습니다.");
+                ui.colored_label(style::ERROR, "잠금 해제됨 · 장부를 삭제하거나 위하고 업체 연결을 끊을 수 있습니다.");
                 if ui.button("잠그기").clicked() {
                     self.db_unlocked = false;
                 }
             } else {
-                ui.label("잠김 · 삭제하려면 잠금을 해제하세요.");
+                ui.label("잠김 · 삭제하거나 연결을 끊으려면 잠금을 해제하세요.");
                 if ui.button("잠금 해제").clicked() {
                     self.db_unlocked = true;
                 }
@@ -795,13 +798,14 @@ impl PayrollTab {
             return;
         }
         let mut remove = None;
+        let mut unlink = None;
         egui::ScrollArea::vertical().id_salt("payroll_db").show(ui, |ui| {
             egui::Grid::new("payroll_books").striped(true).spacing([18., 6.]).show(ui, |ui| {
                 for h in ["코드", "업체명", "연도", "마감", "마지막 작업", ""] {
                     ui.strong(h);
                 }
                 ui.end_row();
-                for e in &rows {
+                for (i, e) in rows.iter().enumerate() {
                     ui.label(&e.office.code);
                     ui.label(&e.office.name);
                     ui.label(format!("{}년", e.year));
@@ -818,6 +822,14 @@ impl PayrollTab {
                     if ui.add_enabled(self.db_unlocked, egui::Button::new("삭제")).clicked() {
                         remove = Some(e.clone());
                     }
+                    // 연결은 연도가 아니라 업체마다 하나라 첫 줄에만 둔다.
+                    let first = i == 0 || rows[i - 1].office.code != e.office.code;
+                    if let Some(code) = self.db_links.get(&e.office.code).filter(|_| first) {
+                        let button = ui.add_enabled(self.db_unlocked, egui::Button::new("연결 끊기"));
+                        if button.on_hover_text(format!("위하고 업체코드 {code}")).clicked() {
+                            unlink = Some((e.office.clone(), code.clone()));
+                        }
+                    }
                     ui.end_row();
                 }
             });
@@ -826,6 +838,27 @@ impl PayrollTab {
             let r = self.delete_book(&e);
             self.notify(r);
         }
+        if let Some((office, code)) = unlink {
+            let r = self.unlink(&office, &code);
+            self.notify(r);
+        }
+    }
+
+    fn unlink(&mut self, office: &Office, company_code: &str) -> Result<(), String> {
+        if self.is_busy() {
+            return Err("위하고 받기가 끝난 뒤 연결을 끊으세요.".into());
+        }
+        let text = format!(
+            "[{}] {} 장부와 위하고 업체코드 {company_code}의 연결을 끊습니다.\n장부의 자료는 그대로이고, 다음에 받을 때 다시 묻습니다.\n다른 업체의 자료를 이미 받았다면 그 자료는 남아 있으니 다시 받아야 합니다.\n\n연결을 끊을까요?",
+            office.code, office.name
+        );
+        if !confirm("위하고 업체 연결 끊기", text) {
+            return Ok(());
+        }
+        self.db.as_ref().ok_or("장부를 여세요.")?.unlink(&office.code)?;
+        self.db_rows = None;
+        self.status = format!("{} 장부의 위하고 업체 연결을 끊었습니다.", office.name);
+        Ok(())
     }
 
     fn delete_book(&mut self, e: &Entry) -> Result<(), String> {
