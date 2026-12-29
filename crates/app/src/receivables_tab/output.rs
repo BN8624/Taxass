@@ -29,7 +29,7 @@ impl Output {
         &mut self,
         ui: &mut Ui,
         cards: &[&Card],
-        owner: Option<&str>,
+        [owner, account]: [Option<&str>; 2],
         month: NaiveDate,
         sources: impl Iterator<Item = &'a Path>,
         read: [&ledger::Sources; 2],
@@ -49,7 +49,7 @@ impl Output {
                 return;
             }
             let name = owner.unwrap_or("엑셀 원장");
-            let title = format!("카드미수금 · {name} · {} 말  (원)", month.format("%Y년 %m월"));
+            let title = title(name, account, month);
             let run = || -> Result<()> {
                 if printing {
                     if rfd::MessageDialog::new()
@@ -124,6 +124,12 @@ fn save(path: &Path, exists: bool, bytes: &[u8], read: [&ledger::Sources; 2]) ->
 
 fn error(text: &str) {
     rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("카드미수금").set_description(text).show();
+}
+
+/// account는 원장과 이름이 다른 매입내역 계정이다. 같으면 None.
+fn title(name: &str, account: Option<&str>, month: NaiveDate) -> String {
+    let account = account.map(|a| format!(" (매입내역 {a})")).unwrap_or_default();
+    format!("카드미수금 · {name}{account} · {} 말  (원)", month.format("%Y년 %m월"))
 }
 
 fn workbook(cards: &[&Card], title: &str) -> Result<Vec<u8>> {
@@ -273,6 +279,16 @@ fn workbook(cards: &[&Card], title: &str) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     use std::io::{Cursor, Read};
+
+    #[test]
+    fn the_title_names_a_differently_named_account() {
+        let month = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        assert_eq!(title("가상상사", None, month), "카드미수금 · 가상상사 · 2026년 11월 말  (원)");
+        assert_eq!(
+            title("가상상사", Some("가상물산"), month),
+            "카드미수금 · 가상상사 (매입내역 가상물산) · 2026년 11월 말  (원)"
+        );
+    }
 
     #[test]
     fn nothing_is_saved_when_a_source_changed_after_the_comparison() -> Result<()> {

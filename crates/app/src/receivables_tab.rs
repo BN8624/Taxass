@@ -258,6 +258,7 @@ impl Tab {
             let owner = owner.map(str::to_owned);
             let partner = partner.map(|p| p.to_owned());
             let by_ledger = self.payout.is_none();
+            let account = self.payout.as_ref().and_then(|p| p.other_account()).map(|(_, account)| account);
             let missing_note = self.payout.as_ref().and_then(|p| p.missing_note());
             let none = ledger::Sources::default();
             let original = self.payout.as_ref().is_some_and(|p| p.uses_original());
@@ -304,7 +305,14 @@ impl Tab {
                                 .chain(&self.purchases)
                                 .map(|p| p.as_path())
                                 .chain(partner.as_deref());
-                            self.output.buttons(ui, &cards, owner.as_deref(), month, sources, read);
+                            self.output.buttons(
+                                ui,
+                                &cards,
+                                [owner.as_deref(), account.as_deref()],
+                                month,
+                                sources,
+                                read,
+                            );
                         });
                         if let Some(c) = selected.and_then(|i| cards.get(i)) {
                             ui.add_space(12.);
@@ -345,6 +353,7 @@ impl Tab {
         let company = self.received.as_ref().map(|d| (d.request.company_code.clone(), d.request.company.clone()));
         let mut panel = payout::Panel::new(source, date.unwrap_or_else(latest), company);
         panel.groups = self.groups.clone();
+        panel.partner_name = self.owner.clone();
         let net = self.unassigned.iter().map(|r| r.transaction.debit - r.transaction.credit).sum();
         panel.unassigned = (!self.unassigned.is_empty()).then_some(net);
         self.payout = Some(panel);

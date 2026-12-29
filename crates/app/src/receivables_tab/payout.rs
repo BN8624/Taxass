@@ -178,7 +178,7 @@ pub(super) struct Panel {
     balances: Option<Balances>,
     partner: Option<PathBuf>,
     pub(super) source: ledger::Sources,
-    partner_name: Option<String>,
+    pub(super) partner_name: Option<String>,
     company: Option<(String, String)>,
     month: NaiveDate,
     accounts: Vec<(String, String)>,
@@ -270,6 +270,21 @@ impl Panel {
     pub(super) fn missing_note(&self) -> Option<String> {
         let data = self.data.as_ref().filter(|d| !d.missing.is_empty() && !(d.manual && self.confirmed))?;
         Some(format!("{} 매입내역이 없습니다. 자동 수집을 먼저 하세요.", day_ranges(&data.missing)))
+    }
+
+    /// 엑셀 원장의 업체명과 고른 계정의 이름이 다르면 (원장, 계정). 위하고에서 받은 원장은 `연결 저장`으로 확인한다.
+    /// 원장에 업체명이 없으면 견줄 수 없어 None이다.
+    pub(super) fn other_account(&self) -> Option<(String, String)> {
+        let owner = self.partner_name.as_ref().filter(|_| self.company.is_none())?;
+        let (id, label) = self.accounts.iter().find(|(id, _)| id == &self.id)?;
+        // 계정 표시는 `이름 · 회원 ID · 그룹 코드`(cardsales `Account::display`)이거나 `이름 · 엑셀`이다.
+        let tail = if id.starts_with("manual:") { 1 } else { 2 };
+        let name = label.rsplitn(tail + 1, " · ").nth(tail).unwrap_or(label);
+        let plain = |s: &str| {
+            let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+            s.replace("주식회사", "").replace("(주)", "").replace('㈜', "")
+        };
+        (plain(owner) != plain(name)).then(|| (owner.clone(), name.to_string()))
     }
 
     pub(super) fn uses_original(&self) -> bool {
@@ -513,6 +528,12 @@ impl Panel {
                 }
             }
         });
+        if let Some((owner, account)) = self.other_account() {
+            ui.colored_label(
+                style::ERROR,
+                format!("원장은 {owner}, 매입내역 계정은 {account}입니다. 같은 업체인지 확인하세요."),
+            );
+        }
         ui.horizontal_wrapped(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.label).desired_width(170.).hint_text("엑셀 전용 업체명"));
             if ui.add_enabled(!self.label.trim().is_empty(), egui::Button::new("엑셀 전용 업체 등록")).clicked()
@@ -697,6 +718,27 @@ mod tests {
         assert_eq!(updated[0].scheduled, cards[0].scheduled);
         Ok(())
     }
+    #[test]
+    fn an_excel_ledger_names_a_differently_named_account() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("cards.sqlite3");
+        let db = Archive::open(&path)?;
+        db.register("a", "가상 상사 · user1 · G1")?;
+        db.register("b", "가상물산 · user2 · G2")?;
+        db.register("manual:c", "(주)가상상사 · 엑셀")?;
+        let mut panel = Panel::with_database(path, Some(vec![]), "2026-11-01".parse()?, None);
+        panel.partner_name = Some("주식회사가상상사".into());
+        for (id, other) in [("", None), ("a", None), ("manual:c", None), ("b", Some("가상물산"))] {
+            panel.id = id.into();
+            assert_eq!(panel.other_account().map(|(_, name)| name).as_deref(), other, "{id}");
+        }
+        panel.company = Some(("0001".into(), "가상상사".into()));
+        assert!(panel.other_account().is_none(), "위하고에서 받은 원장은 연결 저장으로 확인한다");
+        (panel.company, panel.partner_name) = (None, None);
+        assert!(panel.other_account().is_none());
+        Ok(())
+    }
+
     #[test]
     fn linked_company_reopens_purchases_without_network_and_new_selection_clears_result() -> Result<()> {
         let folder = tempfile::tempdir()?;
