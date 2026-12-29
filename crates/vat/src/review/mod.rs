@@ -23,6 +23,9 @@ use workbook::Summary;
 pub struct Identity {
     pub workbook_name: String,
     pub workbook_validation: String,
+    /// 결과 엑셀 `검산` 시트의 `확인 필요` 줄(항목, 설명)
+    #[serde(default)]
+    pub workbook_alerts: Vec<(String, String)>,
     pub return_name: String,
     pub period: String,
     pub dates: String,
@@ -192,6 +195,7 @@ fn reconcile(s: &Summary, r: Return) -> Preview {
         identity: Identity {
             workbook_name: s.name.clone(),
             workbook_validation: s.validation.clone(),
+            workbook_alerts: s.alerts.clone(),
             return_name: r.name,
             period: s.period.label(),
             dates: format!("{} ~ {}", r.start, r.end),

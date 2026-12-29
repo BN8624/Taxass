@@ -13,6 +13,7 @@ type Val = Result<Decimal, String>;
 pub(super) struct Summary {
     pub name: String,
     pub validation: String,
+    pub alerts: Vec<(String, String)>,
     pub period: Period,
     pub start: NaiveDate,
     pub end: NaiveDate,
@@ -256,12 +257,18 @@ pub(super) fn read(bytes: &[u8]) -> Result<Summary, String> {
         .and_then(|d| d.checked_add_months(chrono::Months::new(1)))
         .and_then(|d| d.pred_opt())
         .ok_or("기간 오류")?;
-    let validation = match book.worksheet_range("검산").ok().as_ref().map(|s| string(s, (0, 0))) {
+    let checks = book.worksheet_range("검산").ok();
+    let alerts = checks.iter().flat_map(|s| {
+        let rows = (0..=s.end().map_or(0, |e| e.0)).filter(|r| string(s, (*r, 1)) == "확인 필요");
+        rows.map(|r| (string(s, (r, 0)).to_string(), string(s, (r, 5)).to_string()))
+    });
+    let alerts = alerts.collect();
+    let validation = match checks.as_ref().map(|s| string(s, (0, 0))) {
         Some("검산 결과 · 완료") => "완료",
         Some("검산 결과 · 실패") => "실패",
         _ => "미확인",
     };
-    Ok(Summary { name, period, start, end, amounts, validation: validation.into() })
+    Ok(Summary { name, period, start, end, amounts, validation: validation.into(), alerts })
 }
 
 #[cfg(test)]
@@ -293,6 +300,25 @@ mod tests {
             split_note: String::new(),
         };
         process_transactions(&[sale], &CompanySettings::basic("가상상사", "기본").unwrap(), None).unwrap()
+    }
+
+    #[test]
+    fn checks_left_open_in_the_workbook_reach_the_review() {
+        let mut result = large_card_sales();
+        let open = |r: &crate::ProcessingResult| read(&crate::workbook_bytes(r).unwrap()).unwrap().alerts;
+        assert!(open(&result).is_empty());
+        for (check, status) in [("위하고 월계 대조", "확인 필요"), ("무거래 월", "확인함")] {
+            let row = crate::core::CheckRow {
+                check: check.into(),
+                status,
+                expected: crate::core::CheckValue::Empty,
+                actual: crate::core::CheckValue::Empty,
+                difference: crate::core::CheckValue::Empty,
+                detail: "가상 설명".into(),
+            };
+            result.validation.insert(0, row);
+        }
+        assert_eq!(open(&result), [("위하고 월계 대조".to_string(), "가상 설명".to_string())]);
     }
 
     /// 저장한 파일의 녹색 칸에 사용자가 숫자를 넣은 것처럼 만든다.

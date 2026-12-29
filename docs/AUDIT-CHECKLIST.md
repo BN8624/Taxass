@@ -86,7 +86,7 @@
 | 급여-C6-01 | 서버 응답의 합계 키 없음·null, 사원 교체·중복 | 재조회 안내(그 달 미반영). 0원·순서 변경은 통과 | 같음 | 로그 | ext `서버 급여: 필수 합계 누락` |
 | 급여-C6-02 | 연말정산 세목 상세와 합계 다름 | 막힘 | 같음 | 창 | `audit_mismatched_annual_settlement_total_rejects_source` |
 | 급여-C6-03 | 사업·기타소득 파일에 연간소득계 줄이 없음 | 집계하되 결과 안내에 확인 사항(건수·합계). 일용직은 원래 합계 줄이 없어 안내 없음 | 같음 | 파일 | `income_file_without_its_total_line_asks_for_a_check` |
-| 급여-C6-04 | 저장된 신고서의 목록·총합계(A99) 금액 칸이 없음, 같은 신고서 안에 같은 코드가 두 번 | 막힘. 0원과 상세 빈칸은 통과. 총합계가 null·빈칸이면 소계(A10)가 있을 때만 막음(실제 0원 응답 모양 `미확인`) | 같음 | 로그 | ext `급여 신고서: 총합계 금액이 없거나` |
+| 급여-C6-04 | 저장된 신고서의 목록·총합계(A99) 금액이 없거나 null·빈칸, 같은 신고서 안에 같은 코드가 두 번 | 막힘. 숫자 0과 상세 빈칸은 통과(위하고는 0원을 숫자 0으로 보냄, 2026-12-29 1곳 4건 확인) | 같음 | 로그 | ext `급여 신고서: 총합계 금액이 없거나` |
 | 급여-C6-05 | 월별 예수 전표 없이 연말정산·퇴직·이자배당 세금만 있는 원장, 그 일부만 있는 원장, 장부에 자료가 없는 연간 세금 | 있는 칸은 비교, 없는 칸은 `원장 없음`(0원으로 비교 안 함), 장부에 없으면 `확인할 것` | 같음 | 창 | `yearly_taxes_are_compared_even_without_monthly_postings` |
 | 급여-C7-01 | 지급일이 일련번호·날짜 글자 | 같은 날짜 | 같음 | 파일 | `pay_dates` |
 | 급여-C7-02 | 귀속년월이 날짜형 칸(일련번호, 1904 기준 포함) | 같은 연월 | 같음 | 파일 | `year_months_from_date_cells`(함수만). 시험 없음: 급여대장 파일 |
@@ -140,6 +140,7 @@
 | 부가세-C9-02 | 결과 뒤 업체 설정 파일 손상 | 막힘 | 같음 | 창 | `unreadable_settings_do_not_allow_export_of_cached_result` |
 | 부가세-C9-03 | 신고서 대조 창(`PDF로 대조`)에 엑셀·PDF를 끌어다 놓음(함께, 하나씩, 다른 형식) | 두 파일이 모이면 바로 읽고, 다른 형식은 빨간 안내 | 같음 | 창 | `files_dropped_on_the_open_dialog_are_compared` |
 | 부가세-C10-01 | 위하고 월계와 다르거나 맞춰 보지 못한 매입매출장으로 처리한 뒤 과세기간을 바꾸거나 저장하거나 다시 처리 | 화면 경고가 다시 받거나 다른 파일을 고를 때까지 남고, 결과 엑셀 검산 시트 첫 줄에 `확인 필요`로 남음 | 같음 | 파일·창 | `unmatched_totals_stay_on_screen_and_in_the_saved_workbook` |
+| 부가세-C10-02 | 금액은 모두 같지만 결과 엑셀의 `검산`에 `확인 필요`가 남은 자료로 신고서 대조 | `비교한 금액은 모두 같습니다`와 확인할 항목을 따로 보임. 검산이 끝난 것처럼 적지 않음 | 같음 | 창 | `equal_amounts_do_not_hide_a_source_that_still_needs_checking`, `checks_left_open_in_the_workbook_reach_the_review` |
 | 부가세-신고-01 | 신고서: 다른 업체 | 막힘 | 같음 | 창 | `wrong_company_blocks_even_when_all_amounts_match`, `shipped_worker_accepts_real_files_and_rejects_wrong_company` |
 | 부가세-신고-02 | 신고서: 다른 기간, 예정·확정 체크 없음, 회전 | 막힘 | 같음 | 창 | `wrong_period_unchecked_kind_and_rotation_are_blocked` |
 | 부가세-신고-03 | 신고서: 본지 중복, 글자 없음 | 막힘 | 같음 | 창 | `duplicate_body_and_missing_text_are_blocked` |
@@ -185,6 +186,7 @@
 | 카드-C2-05 | 여러 달을 한 번에 사이트 수집 | 계정 확인은 구간마다 한 번, 요청 사이는 3초씩 쉼. 거절되면 다시 시도하지 않음 | 같음 | 로그 | `changed_or_unidentified_batch_never_replaces_the_monthly_export`, ext `카드매출은 시작 시 접속하지 않고`, ext `카드매출: 에고라이트도 같은` |
 | 카드-C3-01 | 무거래 문구가 표의 유일한 행 | 0건, 기존 파일 보존 | 같음 | 파일 | `empty_result_and_wrong_pages`, `empty_export_preserves_previous_file` |
 | 카드-C3-02 | 무거래 문구와 거래 행이 함께 | 막힘 | 같음 | 로그 | 시험 없음 |
+| 카드-C3-03 | 재수집 때 전에 받은 거래가 사라짐 | 파일 이름에 `확인필요`, 화면에 날짜. 업로드 양식인 엑셀 안은 그대로 | 같음 | 창·파일 | `a_collection_that_lost_trades_is_marked_in_the_file_name_and_the_note_only` |
 | 카드-C4-01 | 다른 달 행, 같은 날 중복 | 막힘 | 같음 | 로그 | `daily_query_rejects_another_month_or_duplicated_day` |
 | 카드-C4-02 | 31일 달 | 빠짐·중복 없이 조회 | 같음 | 파일 | `month_with_31_purchase_days_has_no_unqueried_or_repeated_date`(조회 날짜만). 시험 없음: 최종 출력 |
 | 카드-C4-03 | 다음 쪽이 남음 | 막힘 | 같음 | 로그 | `announced_next_page_is_not_a_complete_summary` |
@@ -248,6 +250,7 @@
 | 건별-06 | 여러 연도 섞임, 날짜 못 읽는 행 | 최빈 연도만 남기고 제외 건수·제외율을 로그에 | 같음 | 로그 | `matches_original_end_to_end`(로그까지 비교), `mode_year_boundaries`. 시험 없음: 최빈 연도가 동률 |
 | 건별-07 | 자료 시트 둘 | 자료 표 둘은 차단. 자료와 안내는 순서와 무관하게 통과 | 같음 | 창 | `only_one_data_sheet_is_used_regardless_of_guide_position` |
 | 건별-08 | 저장 창이 열린 사이 원본 교체 | 저장 선택 후 원본이 바뀌면 기존 출력 보존·저장 차단 | 같음 | 창 | `replacing_source_while_save_dialog_is_open_preserves_existing_target` |
+| 건별-09 | 금액 칸에 음수·소수·글자, 15자리 넘는 숫자 | 적은 글을 그대로 두고 빨갛게 보이며 실행을 막음. 쓰지 않는 칸은 보지 않음 | 같음 | 창 | `a_text_that_is_not_an_amount_blocks_the_run_only_where_it_is_used`, `amounts_stop_at_fifteen_digits` |
 
 ## 확장 공통 — `crates/payroll/extension`, `payroll_link`
 

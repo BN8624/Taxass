@@ -8,11 +8,22 @@ use eframe::egui::{
 /// 금액 칸이 받는 최대 자릿수(999조 원). 이보다 길면 정수로 읽을 수 없거나 합계가 넘칠 수 있다.
 const MAX_DIGITS: usize = 15;
 
-/// 숫자만 남기고(앞 15자리까지) 세 자리마다 쉼표를 넣는다. 빈 값은 빈 값으로 둔다.
+/// 금액으로 받을 수 없는 까닭. 음수·소수·글자를 지워 다른 금액으로 만들지 않고 알린다.
+pub fn amount_error(text: &str) -> Option<&'static str> {
+    if text.trim().chars().any(|c| !c.is_ascii_digit() && c != ',') {
+        return Some("숫자와 쉼표만 쓸 수 있습니다");
+    }
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    (digits.trim_start_matches('0').len() > MAX_DIGITS).then_some("15자리까지만 쓸 수 있습니다")
+}
+
+/// 세 자리마다 쉼표를 넣는다. 빈 값은 빈 값으로, 금액이 아닌 글은 적은 그대로 둔다.
 pub fn format_amount(raw: &str) -> String {
+    if amount_error(raw).is_some() {
+        return raw.to_string();
+    }
     let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
     let digits = digits.trim_start_matches('0');
-    let digits = &digits[..digits.len().min(MAX_DIGITS)];
     if digits.is_empty() {
         return if raw.chars().any(|c| c == '0') { "0".into() } else { String::new() };
     }
@@ -26,13 +37,40 @@ pub fn format_amount(raw: &str) -> String {
     out
 }
 
-/// 쉼표를 뺀 정수 값. 비었거나 숫자가 아니면 0.
+/// 쉼표를 뺀 정수 값. 비었거나 금액이 아니면 0. 금액이 아닌 글은 부르는 쪽이 `amount_error`로 먼저 막는다.
 pub fn amount_value(text: &str) -> i64 {
+    if amount_error(text).is_some() {
+        return 0;
+    }
     text.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0)
 }
 
-/// 쉼표가 자동으로 붙는 오른쪽 정렬 금액 칸.
+/// 금액 칸 아래에 까닭을 한 줄로 적는다. 여러 칸이 틀려도 같은 말은 한 번만 적는다.
+pub fn amount_note<'a>(ui: &mut egui::Ui, texts: impl IntoIterator<Item = &'a str>) {
+    let whys: std::collections::BTreeSet<_> = texts.into_iter().filter_map(amount_error).collect();
+    for why in whys {
+        ui.label(egui::RichText::new(why).small().color(crate::style::ERROR));
+    }
+}
+
+/// 쉼표가 자동으로 붙는 오른쪽 정렬 금액 칸. 금액이 아닌 글은 그대로 두고 빨갛게 보인다.
 pub fn amount_edit(ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32) -> egui::Response {
+    ui.scope(|ui| {
+        if amount_error(text).is_some() {
+            let red = egui::Stroke::new(1.0, crate::style::ERROR);
+            let visuals = ui.visuals_mut();
+            visuals.override_text_color = Some(crate::style::ERROR);
+            visuals.selection.stroke = red;
+            for state in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active] {
+                state.bg_stroke = red;
+            }
+        }
+        amount_field(ui, text, hint, width)
+    })
+    .inner
+}
+
+fn amount_field(ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32) -> egui::Response {
     let mut out = TextEdit::singleline(text).hint_text(hint).align(Align2::RIGHT_CENTER).desired_width(width).show(ui);
     let response = out.response.response;
     if response.changed() {
@@ -217,7 +255,11 @@ mod tests {
         assert_eq!(format_amount(""), "");
         assert_eq!(format_amount("0"), "0");
         assert_eq!(format_amount("1234567"), "1,234,567");
-        assert_eq!(format_amount("1,2a34"), "1,234");
+        for bad in ["1,2a34", "-1,000", "1,000.50", "1,000원", "(500)"] {
+            assert_eq!((format_amount(bad).as_str(), amount_value(bad)), (bad, 0));
+            assert!(amount_error(bad).is_some());
+        }
+        assert!(["", "0", "1,000", "10,00", " 1000 "].iter().all(|ok| amount_error(ok).is_none()));
         assert_eq!(format_amount("0012"), "12");
         assert_eq!(amount_value("12,000,000"), 12_000_000);
         assert_eq!(amount_value(""), 0);
@@ -272,9 +314,10 @@ mod tests {
 
     #[test]
     fn amounts_stop_at_fifteen_digits() {
-        // 더 긴 숫자를 붙여 넣어도 15자리(999조)까지만 받아, 값이 0이 되거나 합계가 넘치지 않게 한다.
+        // 15자리(999조)를 넘는 숫자는 잘라 다른 금액으로 만들지 않고 막는다.
+        assert_eq!(amount_value("123456789012345"), 123_456_789_012_345);
         let long = "1234567890123456789";
-        assert_eq!(format_amount(long), "123,456,789,012,345");
-        assert_eq!(amount_value(&format_amount(long)), 123_456_789_012_345);
+        assert_eq!((format_amount(long).as_str(), amount_value(long)), (long, 0));
+        assert!(amount_error(long).unwrap().contains("15자리"));
     }
 }

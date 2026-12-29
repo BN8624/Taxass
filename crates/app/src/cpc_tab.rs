@@ -11,7 +11,7 @@ use eframe::egui::{self, Color32, RichText};
 
 use crate::cpc_presets::{Preset, PresetStore};
 use crate::style;
-use crate::widgets::{self, Notice, amount_edit, amount_value, digits_edit};
+use crate::widgets::{self, Notice, amount_edit, amount_error, amount_note, amount_value, digits_edit};
 
 const EXCEL_EXTENSIONS: [&str; 3] = ["xlsx", "xlsm", "xls"];
 /// 기록 줄에서 문제를 뜻하는 표시(원본 그대로)
@@ -304,7 +304,29 @@ impl CpcTab {
         Some((self.company.clone(), self.request(self.file.as_deref()?)))
     }
 
+    /// 지금 쓰는 금액 칸 가운데 금액이 아닌 글이 있는지. 고르지 않은 구분의 칸은 계산에 쓰지 않으므로 보지 않는다.
+    fn bad_amount(&self) -> bool {
+        let mut used: Vec<&String> = match self.tab {
+            Tab::Term => [&self.term1, &self.term2]
+                .into_iter()
+                .flat_map(|t| match t.mode {
+                    TermMode::Off => vec![],
+                    TermMode::Split => vec![&t.preliminary, &t.final_],
+                    TermMode::Whole => vec![&t.whole],
+                })
+                .collect(),
+            Tab::Month => self.months.iter().collect(),
+        };
+        if !self.unit_250_active() {
+            used.extend([&self.min_amount, &self.max_amount]);
+        }
+        used.into_iter().any(|text| amount_error(text).is_some())
+    }
+
     fn start(&mut self, ctx: &egui::Context) {
+        if self.bad_amount() {
+            return;
+        }
         let Some(source) = self.file.clone() else {
             self.notice = Notice::bad("원본 엑셀 파일을 선택해 주세요.");
             return;
@@ -564,6 +586,7 @@ impl CpcTab {
                                 amount_edit(ui, &mut self.months[i], "0", field);
                             }
                         });
+                        amount_note(ui, [pair * 2, pair * 2 + 1].map(|i| self.months[i].as_str()));
                     }
                 }
             }
@@ -592,6 +615,9 @@ impl CpcTab {
                 ui.add_enabled_ui(!fixed, |ui| amount_edit(ui, &mut self.max_amount, "예: 350,000", 180.0));
                 ui.end_row();
             });
+            if !fixed {
+                amount_note(ui, [self.min_amount.as_str(), &self.max_amount]);
+            }
             ui.horizontal(|ui| {
                 ui.label("계정");
                 digits_edit(ui, &mut self.base_account, 52.0);
@@ -623,8 +649,12 @@ impl CpcTab {
         } else {
             let run =
                 egui::Button::new(RichText::new("실행").strong().size(16.0).color(Color32::WHITE)).fill(style::ACCENT);
-            if ui.add_sized(size, run).clicked() {
+            let bad = self.bad_amount();
+            if ui.add_enabled_ui(!bad, |ui| ui.add_sized(size, run).clicked()).inner {
                 self.start(ctx);
+            }
+            if bad {
+                ui.label(RichText::new("빨간 금액 칸을 고치면 실행할 수 있습니다.").small().color(style::MUTED));
             }
         }
     }
@@ -691,11 +721,42 @@ fn amount_row(ui: &mut egui::Ui, label: &str, text: &mut String) {
         ui.add_sized([44.0, 24.0], egui::Label::new(RichText::new(label).small().color(style::MUTED)));
         amount_edit(ui, text, "0", ui.available_width());
     });
+    amount_note(ui, [text.as_str()]);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_that_is_not_an_amount_blocks_the_run_only_where_it_is_used() {
+        let ctx = egui::Context::default();
+        let seen = |tab: &mut CpcTab| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200., 1400.))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| tab.ui(ui));
+            out.textures_delta.clear();
+            format!("{:?}", out.shapes)
+        };
+        let mut tab = CpcTab::blank();
+        tab.tab = Tab::Month;
+        tab.months[0] = "1,000,000".into();
+        assert!(!tab.bad_amount() && !seen(&mut tab).contains("빨간 금액 칸"));
+        tab.months[1] = "-1,000".into();
+        let text = seen(&mut tab);
+        assert!(text.contains("-1,000") && text.contains("숫자와 쉼표만") && text.contains("빨간 금액 칸"));
+        tab.start(&ctx);
+        assert!(tab.bad_amount() && tab.job.is_none() && tab.notice.is_none());
+        tab.tab = Tab::Term;
+        assert!(!tab.bad_amount());
+        tab.min_amount = "1,000.50".into();
+        assert!(tab.bad_amount());
+        (tab.tab, tab.taxable, tab.unit_250) = (Tab::Month, false, true);
+        tab.months[1].clear();
+        assert!(!tab.bad_amount(), "250원 모드는 최소·최대금액을 쓰지 않는다");
+    }
 
     #[test]
     fn each_term_mode_keeps_its_own_amounts_like_the_original() {

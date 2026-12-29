@@ -430,7 +430,7 @@ impl CardTab {
                     id: None,
                     company: None,
                 };
-                FetchOutput { account, path, rows }
+                FetchOutput { account, path, rows, attention: None }
             }))
         }));
     }
@@ -476,6 +476,10 @@ impl CardTab {
         self.poll();
         if let Some(Err(e)) = &self.last {
             crate::widgets::strip(ui, Some(false), e, None);
+            ui.add_space(6.0);
+        }
+        if let Some(Ok(FetchOutput { attention: Some(note), .. })) = &self.last {
+            crate::widgets::strip(ui, Some(false), note, None);
             ui.add_space(6.0);
         }
         ui.label(
@@ -834,11 +838,12 @@ impl CardTab {
             ui.horizontal(|ui| {
                 let what = if o.rows > 0 { format!("{}건", o.rows) } else { "매입 없음".to_string() };
                 let name = o.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                ui.add(
-                    egui::Label::new(RichText::new(format!("✔ {} · {what}", o.account.label())).color(style::OK))
-                        .truncate(),
-                )
-                .on_hover_text(&name);
+                let line = if o.attention.is_some() {
+                    RichText::new(format!("{}_확인필요 · {what}", o.account.label())).color(style::ERROR)
+                } else {
+                    RichText::new(format!("✔ {} · {what}", o.account.label())).color(style::OK)
+                };
+                ui.add(egui::Label::new(line).truncate()).on_hover_text(&name);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("열기").on_hover_text(o.path.display().to_string()).clicked() {
                         open_path(&o.path);
@@ -1028,8 +1033,11 @@ mod tests {
         let (tx, rx) = channel();
         (tab.rx, tab.collecting) = (Some(rx), false);
         let account = Account { group: "가상상사".into(), group_code: String::new(), id: None, company: None };
-        tx.send(Event::Fetched(Ok(FetchOutput { account, path: "x.xlsx".into(), rows: 1 }))).unwrap();
+        let attention = Some("확인 필요 · 가상 안내".to_string());
+        tx.send(Event::Fetched(Ok(FetchOutput { account, path: "x.xlsx".into(), rows: 1, attention }))).unwrap();
         tab.poll();
+        let shown = texts(&mut tab);
+        assert!(shown.contains("확인 필요 · 가상 안내") && shown.contains("가상상사_확인필요 · 1건"));
         assert!(matches!(tab.login, LoginState::Unknown) && tab.history.len() == 1);
         assert_eq!(tab.received, Some(received));
         tab.forget_failed_run();

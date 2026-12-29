@@ -514,7 +514,11 @@ fn show_report(ui: &mut egui::Ui, report: &Report) {
     }
     let missing = report.rows.iter().filter(|r| r.difference().is_none()).count();
     let diff = report.rows.iter().filter(|r| r.difference().is_some_and(|d| d != 0)).count();
+    let settled = id.workbook_validation == "완료" && id.workbook_alerts.is_empty();
     match diff + missing {
+        0 if report.outside.is_empty() && !settled => {
+            widgets::strip(ui, Some(true), "비교한 금액은 모두 같습니다.", None)
+        }
         0 if report.outside.is_empty() => widgets::strip(ui, Some(true), "신고서와 결과의 금액이 모두 같습니다.", None),
         0 => widgets::strip(ui, None, "비교한 금액은 모두 같습니다. 별도로 확인할 항목이 있습니다.", None),
         n => {
@@ -522,6 +526,9 @@ fn show_report(ui: &mut egui::Ui, report: &Report) {
             widgets::strip(ui, Some(false), &text, None)
         }
     };
+    for (check, detail) in &id.workbook_alerts {
+        widgets::strip(ui, Some(false), &format!("{check} 확인 필요 · {detail}"), None);
+    }
     ui.label(format!(
         "대조 {}개 · 금액 차이 {}개 · 비교 불가 {}개 · 별도 검토 {}개",
         report.rows.len(),
@@ -658,6 +665,33 @@ mod tests {
     #[test]
     fn differences_show_their_sign_and_commas() {
         assert_eq!([signed(-1_234_567), signed(7), signed(1_000)], ["-1,234,567", "+7", "+1,000"]);
+    }
+
+    #[test]
+    fn equal_amounts_do_not_hide_a_source_that_still_needs_checking() {
+        let p = vat::review::prepare_bytes(
+            include_bytes!("../../vat/tests/review-fixtures/finalized.xlsx"),
+            include_bytes!("../../vat/tests/review-fixtures/one-won.pdf"),
+        )
+        .unwrap();
+        let mut report = p.confirm();
+        for row in &mut report.rows {
+            row.workbook = Ok(0);
+            row.pdf = Ok(0);
+        }
+        report.outside.clear();
+        report.identity.workbook_validation = "완료".into();
+        let ctx = egui::Context::default();
+        let seen = |report: &Report| {
+            let mut out = ctx.run_ui(Default::default(), |ui| show_report(ui, report));
+            out.textures_delta.clear();
+            format!("{:?}", out.shapes)
+        };
+        assert!(seen(&report).contains("신고서와 결과의 금액이 모두 같습니다."));
+        report.identity.workbook_alerts = vec![("위하고 월계 대조".into(), "합계와 비교하세요.".into())];
+        let text = seen(&report);
+        assert!(text.contains("비교한 금액은 모두 같습니다.") && !text.contains("신고서와 결과의 금액이 모두"));
+        assert!(text.contains("위하고 월계 대조 확인 필요 · 합계와 비교하세요."));
     }
 
     // [VAT-D06]

@@ -5,7 +5,7 @@ use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, Result, bail};
 
-use crate::archive::Archive;
+use crate::archive::{Archive, Summary};
 use crate::browser::{Browser, BrowserKind, FetchRequest, FetchResult, REQUEST_GAP};
 use crate::credentials::Company;
 use crate::deposit::{self, Deposit};
@@ -56,6 +56,8 @@ pub struct FetchOutput {
     pub account: Account,
     pub path: PathBuf,
     pub rows: usize,
+    /// 재수집 때 사라진 거래가 남은 날짜가 있으면 화면에 보일 안내
+    pub attention: Option<String>,
 }
 
 /// 아이디에 맞는 상호 이름 (대소문자 무시).
@@ -83,7 +85,26 @@ pub fn export_saved(job: &FetchJob, database: &Path, id: &str, log: &dyn Fn(Stri
         "저장분"
     };
     let account = Account { group: format!("{label}_{suffix}"), group_code: String::new(), id: None, company: None };
-    export(job, account, &saved.records, &ranges, log)
+    let mut out = export(job, account, &saved.records, &ranges, &[], log)?;
+    out.attention = lost_note(&lost_days(&saved));
+    Ok(out)
+}
+
+fn lost_days(saved: &Summary) -> Vec<chrono::NaiveDate> {
+    saved.unresolved.iter().map(|(day, _)| *day).collect()
+}
+
+fn lost_note(days: &[chrono::NaiveDate]) -> Option<String> {
+    let mut list = days.iter().take(5).map(|d| d.format("%-m/%-d").to_string()).collect::<Vec<_>>().join(", ");
+    if days.len() > 5 {
+        list += " 등";
+    }
+    (!days.is_empty()).then(|| {
+        format!(
+            "확인 필요 · 전에 받은 거래가 사라진 날짜가 {}일 있습니다({list}). 이전 자료와 비교한 뒤 카드미수금의 지급예정일 대조에서 확인 완료를 누르세요.",
+            days.len()
+        )
+    })
 }
 
 pub struct SyncOptions<'a> {
@@ -111,9 +132,9 @@ fn saved_through(db: &Archive, id: &str, ranges: &[MonthRange]) -> Result<Option
 }
 
 pub async fn fetch(job: &FetchJob, options: SyncOptions<'_>, log: &(dyn Fn(String) + Sync)) -> Result<FetchOutput> {
-    let (account, all, ranges) =
+    let (account, saved, ranges) =
         collect(Browser::new(job.browser, &job.site_url), job, options, log, yesterday()?).await?;
-    export(job, account, &all, &ranges, log)
+    export(job, account, &saved.records, &ranges, &lost_days(&saved), log)
 }
 
 pub async fn collect_only(job: &FetchJob, options: SyncOptions<'_>, log: &(dyn Fn(String) + Sync)) -> Result<Account> {
@@ -133,8 +154,8 @@ pub(crate) async fn fetch_using(
 ) -> Result<FetchOutput> {
     let path = job.out.join("test.sqlite3");
     let options = SyncOptions { database: &path, expected: None, full: false, seen: &OnceLock::new() };
-    let (account, all, ranges) = collect(browser, job, options, log, yesterday).await?;
-    export(job, account, &all, &ranges, log)
+    let (account, saved, ranges) = collect(browser, job, options, log, yesterday).await?;
+    export(job, account, &saved.records, &ranges, &lost_days(&saved), log)
 }
 
 async fn collect(
@@ -143,7 +164,7 @@ async fn collect(
     options: SyncOptions<'_>,
     log: &(dyn Fn(String) + Sync),
     yesterday: chrono::NaiveDate,
-) -> Result<(Account, Vec<sheet::Record>, Vec<MonthRange>)> {
+) -> Result<(Account, Summary, Vec<MonthRange>)> {
     let ranges = month_ranges(job.from, job.to, yesterday)?;
     let work = tempfile::tempdir()?;
     let (account, group) = sign_in(&mut browser, job, options.expected, log).await?;
@@ -172,12 +193,9 @@ async fn collect(
         bail!("자동 수집이 완료되지 않았습니다.");
     }
     if !saved.unresolved.is_empty() {
-        log(format!(
-            "기존 거래가 사라진 날짜가 있습니다. 확인 필요 {:?}",
-            saved.unresolved.iter().map(|(day, _)| *day).collect::<Vec<_>>()
-        ));
+        log(format!("기존 거래가 사라진 날짜가 있습니다. 확인 필요 {:?}", lost_days(&saved)));
     }
-    Ok((account, saved.records, ranges))
+    Ok((account, saved, ranges))
 }
 
 /// 브라우저에 로그인돼 있는 계정을 확인하고 고정한다 (로그인은 사용자가 미리 해 둔다).
@@ -224,7 +242,7 @@ impl Deposits {
         rows.sort_by_key(|d| d.date);
         std::fs::create_dir_all(out)?;
         let path = deposit::write(&output_path(out, "입금", self.account.label(), &ranges), &rows)?;
-        Ok(FetchOutput { account: self.account.clone(), path, rows: rows.len() })
+        Ok(FetchOutput { account: self.account.clone(), path, rows: rows.len(), attention: None })
     }
 }
 
@@ -414,10 +432,13 @@ fn export(
     account: Account,
     all: &[sheet::Record],
     ranges: &[MonthRange],
+    lost: &[chrono::NaiveDate],
     log: &dyn Fn(String),
 ) -> Result<FetchOutput> {
     std::fs::create_dir_all(&job.out)?;
-    let path = output_path(&job.out, "매입", account.label(), ranges);
+    // 업로드 양식은 바꾸지 않고 파일 이름과 화면에만 알린다.
+    let label = if lost.is_empty() { account.label().to_string() } else { format!("{}_확인필요", account.label()) };
+    let path = output_path(&job.out, "매입", &label, ranges);
     let path = sheet::write_xlsx(&path, all)?;
     let held = all.iter().filter(|r| matches!(r.approval_no, sheet::Approval::Held { .. })).count();
     if held != 0 {
@@ -425,7 +446,7 @@ fn export(
             "승인번호 {held}건은 표시 서식을 확인할 수 없어 비워 두었습니다. '승인번호 확인' 시트를 확인하세요."
         ));
     }
-    Ok(FetchOutput { account, path, rows: all.len() })
+    Ok(FetchOutput { account, path, rows: all.len(), attention: lost_note(lost) })
 }
 
 fn term_windows(ranges: &[MonthRange]) -> Vec<(usize, chrono::NaiveDate, chrono::NaiveDate)> {
@@ -502,6 +523,39 @@ fn safe_file_part(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_collection_that_lost_trades_is_marked_in_the_file_name_and_the_note_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = sheet::parse_upload(include_bytes!("../tests/fixtures/synthetic-dates.xls")).unwrap();
+        let month = Month { year: 2026, month: 1 };
+        let job = FetchJob {
+            from: month,
+            to: month,
+            out: dir.path().into(),
+            site_url: String::new(),
+            browser: crate::browser::BrowserKind::Extension,
+            companies: vec![],
+        };
+        let ranges = month_ranges(month, month, "2026-12-01".parse().unwrap()).unwrap();
+        let run = |lost: &[chrono::NaiveDate]| {
+            let account =
+                Account { group: "가상상사".into(), group_code: "1".into(), id: Some("a".into()), company: None };
+            export(&job, account, &rows, &ranges, lost, &|_| {}).unwrap()
+        };
+        let clean = run(&[]);
+        let marked = run(&["2026-01-10".parse().unwrap()]);
+        let name = |o: &FetchOutput| o.path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(clean.attention.is_none() && !name(&clean).contains("확인필요"));
+        assert!(name(&marked).contains("가상상사_확인필요_"));
+        assert!(marked.attention.as_ref().unwrap().contains("1일 있습니다(1/10)"));
+        assert_eq!(marked.account.label(), "가상상사");
+        let read = |o: &FetchOutput| {
+            let mut book: calamine::Xlsx<_> = calamine::open_workbook(&o.path).unwrap();
+            calamine::Reader::worksheets(&mut book)
+        };
+        assert_eq!(read(&clean), read(&marked));
+    }
 
     #[test]
     fn saved_only_export_marks_partial_data_and_never_uses_a_browser() {
