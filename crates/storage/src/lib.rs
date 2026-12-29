@@ -159,7 +159,7 @@ fn fill(new: &Path, sources: &Sources) -> Result<()> {
 }
 
 fn sound(c: &Connection) -> Result<()> {
-    let state: String = c.query_row("PRAGMA quick_check", [], |r| r.get(0)).map_err(db_error)?;
+    let state: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0)).map_err(db_error)?;
     if state == "ok" { Ok(()) } else { Err(format!("저장 파일이 손상되었습니다: {state}")) }
 }
 
@@ -333,7 +333,7 @@ fn finish_restore(path: &Path) -> Result<()> {
         return Ok(());
     }
     // 바꿔 넣은 뒤에 알면 지금 자료를 잃는다.
-    if !confirmed(&next).unwrap_or(false) {
+    if !confirmed(&next).unwrap_or(false) || open(&next).and_then(|c| sound(&c)).is_err() {
         discard(&next);
         return Err(
             "되돌릴 사본을 읽을 수 없어 되돌리지 않았습니다. 지금 자료는 그대로입니다. Taxass를 다시 켜 주세요.".into(),
@@ -614,6 +614,34 @@ mod tests {
             .unwrap()
             .filter(|f| f.as_ref().unwrap().path().to_string_lossy().contains("restore"));
         assert_eq!(left.count(), 0);
+    }
+
+    #[test]
+    fn a_waiting_copy_damaged_later_never_replaces_the_current_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("taxass.sqlite3");
+        build(&path, &old_files(dir.path())).unwrap();
+        let fill = "CREATE TABLE big(a TEXT);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2000)
+             INSERT INTO big SELECT printf('%0200d',i) FROM n;";
+        open(&path).unwrap().execute_batch(fill).unwrap();
+        backup_file(&path, "2026-01-01").unwrap();
+        let old = backups_in(&backup_dir(&path)).unwrap().remove(0);
+        let now = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap().and_hms_opt(1, 2, 3).unwrap();
+        prepare_restore_file(&path, &old, now).unwrap();
+        let next = with_suffix(&path, RESTORE);
+        let mut bytes = std::fs::read(&next).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle..middle + 40_960].fill(0xAB);
+        std::fs::write(&next, bytes).unwrap();
+        assert!(confirmed(&next).unwrap(), "상태 표시만 보면 정상이다");
+        let current = std::fs::read(&path).unwrap();
+        assert!(finish_restore(&path).unwrap_err().contains("그대로"));
+        assert_eq!(std::fs::read(&path).unwrap(), current);
+        let kept = backups_in(&backup_dir(&path)).unwrap();
+        assert!(kept.len() == 2 && kept.iter().all(|b| sound(&open(&b.path).unwrap()).is_ok()));
+        assert!(!next.exists());
+        finish_restore(&path).unwrap();
     }
 
     #[test]
