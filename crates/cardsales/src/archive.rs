@@ -278,13 +278,14 @@ impl Archive {
         Ok(out)
     }
 
+    /// 파일의 매입일을 고른 범위 밖까지 모두 저장하고, 저장한 첫 매입일과 끝 매입일을 돌려준다.
     pub fn import(
         &mut self,
         id: &str,
         files: &[PathBuf],
         (start, end): (NaiveDate, NaiveDate),
         company: Option<&(String, String)>,
-    ) -> Result<()> {
+    ) -> Result<Option<(NaiveDate, NaiveDate)>> {
         ensure!(start <= end, "매입일자 범위를 확인하세요.");
         let mut by_day = BTreeMap::<NaiveDate, Vec<Record>>::new();
         for path in files {
@@ -310,7 +311,9 @@ impl Archive {
                 by_day.insert(day, rows);
             }
         }
-        self.store(id, by_day, false, company)
+        let stored = by_day.keys().next().copied().zip(by_day.keys().next_back().copied());
+        self.store(id, by_day, false, company)?;
+        Ok(stored)
     }
 
     #[cfg(test)]

@@ -11,6 +11,8 @@ use crate::widgets::{self, Notice};
 pub struct SettingsTab {
     backups: Vec<Backup>,
     asking: Option<Backup>,
+    last: Option<String>,
+    failure: Option<String>,
     notice: Option<Notice>,
 }
 
@@ -30,9 +32,22 @@ fn note(backup: &Backup, today: NaiveDate) -> String {
     }
 }
 
+/// 마지막 자동 백업의 때. 파일 시각이 이름의 날짜와 다르면(사본을 옮긴 경우 등) 날짜만 적는다.
+fn last_daily(backups: &[Backup], made: impl Fn(&Backup) -> Option<chrono::NaiveDateTime>) -> Option<String> {
+    let backup = backups.iter().filter(|b| b.before_restore.is_none()).max_by_key(|b| b.day)?;
+    let time = made(backup).filter(|at| at.date() == backup.day).map(|at| at.format(" %H:%M").to_string());
+    Some(format!("마지막 자동 백업 · {}{}", day_label(backup.day), time.unwrap_or_default()))
+}
+
+fn modified(backup: &Backup) -> Option<chrono::NaiveDateTime> {
+    let time = std::fs::metadata(&backup.path).ok()?.modified().ok()?;
+    Some(chrono::DateTime::<chrono::Local>::from(time).naive_local())
+}
+
 impl SettingsTab {
     pub fn open(&mut self) {
         (self.asking, self.notice) = (None, None);
+        self.failure = storage::backup_failure();
         match storage::backups() {
             Ok(found) => self.backups = found,
             Err(e) => {
@@ -40,6 +55,7 @@ impl SettingsTab {
                 self.notice = Notice::bad(e);
             }
         }
+        self.last = last_daily(&self.backups, modified);
     }
 
     /// `working`이면 받기·계산이 끝날 때까지 되돌리지 못한다. 다시 켤 준비가 끝났으면 true(이 창을 닫는다).
@@ -55,6 +71,16 @@ impl SettingsTab {
                 let muted = |text: &str| RichText::new(text).color(style::MUTED);
                 ui.label(RichText::new("백업 되돌리기").font(style::bold(18.0)));
                 ui.label(muted("하루에 한 번, 앱을 켤 때 자동으로 백업합니다. 최근 10개를 남깁니다."));
+                if let Some(reason) = &self.failure {
+                    let text = format!(
+                        "오늘 자동 백업을 하지 못했습니다. 디스크 공간을 확인한 뒤 Taxass를 다시 켜면 다시 백업합니다. ({reason})"
+                    );
+                    ui.label(RichText::new(text).color(style::ERROR));
+                }
+                if let Some(last) = &self.last {
+                    let color = if self.failure.is_some() { style::MUTED } else { style::OK };
+                    ui.label(RichText::new(last).color(color));
+                }
                 if working {
                     ui.label(RichText::new("받기나 계산이 끝난 뒤에 되돌릴 수 있습니다.").color(style::ERROR));
                 }
@@ -144,5 +170,16 @@ mod tests {
         assert_eq!(note(&backup(30, None), day(30)), "오늘");
         assert_eq!(note(&backup(24, None), day(30)), "6일 전");
         assert_eq!(note(&backup(29, time), day(30)), "1일 전 14:05 되돌리기 직전");
+    }
+
+    #[test]
+    fn the_last_daily_backup_shows_its_time_only_when_the_file_agrees() {
+        let day = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        let backup = |d, before_restore| Backup { path: Default::default(), day: day(d), before_restore };
+        let all = [backup(30, chrono::NaiveTime::from_hms_opt(14, 5, 9)), backup(29, None), backup(28, None)];
+        let shown = |d| last_daily(&all, |_| day(d).and_hms_opt(9, 2, 0)).unwrap();
+        assert_eq!(shown(29), "마지막 자동 백업 · 2026-12-29 (화) 09:02");
+        assert_eq!(shown(30), "마지막 자동 백업 · 2026-12-29 (화)");
+        assert_eq!(last_daily(&all[..1], |_| None), None);
     }
 }

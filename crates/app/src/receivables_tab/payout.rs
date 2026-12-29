@@ -12,6 +12,7 @@ use ledger::receivables::{self, Cancel, Card, Purchase, Status};
 use std::path::{Path, PathBuf};
 
 pub(super) type Balances = Vec<(String, i64)>;
+type Span = (NaiveDate, NaiveDate);
 
 pub(super) fn bounds(month: NaiveDate, today: NaiveDate) -> Result<(NaiveDate, NaiveDate)> {
     let first = month.with_day(1).unwrap();
@@ -26,13 +27,11 @@ pub(super) fn read(
     month: NaiveDate,
     files: &[PathBuf],
     company: Option<&(String, String)>,
-) -> Result<Summary> {
+) -> Result<(Summary, Option<Span>)> {
     let (first, last) = bounds(month, chrono::Local::now().date_naive())?;
     let mut archive = Archive::open(db)?;
-    if !files.is_empty() {
-        archive.import(id, files, (first, last), company)?;
-    }
-    archive.summary(id, first, last)
+    let stored = if files.is_empty() { None } else { archive.import(id, files, (first, last), company)? };
+    Ok((archive.summary(id, first, last)?, stored.filter(|&(from, to)| from < first || last < to)))
 }
 
 pub(super) fn collect(db: &Path, id: Option<&str>, date: NaiveDate, full: bool) -> Result<String> {
@@ -170,7 +169,7 @@ use crate::{paths::database, style, widgets};
 use eframe::egui::{self, Ui};
 use std::thread::JoinHandle;
 
-type Work = JoinHandle<Result<(String, Summary)>>;
+type Work = JoinHandle<Result<(String, Summary, Option<Span>)>>;
 
 pub(super) struct Panel {
     pub(super) groups: super::Groups,
@@ -191,6 +190,8 @@ pub(super) struct Panel {
     label: String,
     task: Option<Work>,
     data: Option<Summary>,
+    /// 이번에 넣은 엑셀이 대조 기간 밖까지 저장됐으면 그 매입일 범위.
+    stored: Option<Span>,
     error: String,
     confirmed: bool,
     full: bool,
@@ -234,6 +235,7 @@ impl Panel {
             linked: None,
             task: None,
             data: None,
+            stored: None,
             error: String::new(),
             confirmed: false,
             full: false,
@@ -270,6 +272,11 @@ impl Panel {
         )
     }
 
+    fn stored_note(&self) -> Option<String> {
+        let (from, to) = self.stored?;
+        Some(format!("넣은 엑셀의 매입일자 {from} ~ {to} 자료를 모두 저장했습니다. 이번 대조에는 위 기간만 씁니다."))
+    }
+
     /// 대조 결과 위에 보일 매입내역 누락 안내.
     pub(super) fn missing_note(&self) -> Option<String> {
         let data = self.data.as_ref().filter(|d| !d.missing.is_empty() && !(d.manual && self.confirmed))?;
@@ -303,6 +310,7 @@ impl Panel {
         self.result = None;
         self.selected = None;
         self.data = None;
+        self.stored = None;
         self.error.clear();
         self.confirmed = false;
         self.kept = None;
@@ -368,8 +376,8 @@ impl Panel {
                 let account = collect(&path, (!id.is_empty()).then_some(id.as_str()), month, full)?;
                 id = account;
             }
-            let summary = read(&path, &id, month, &files, company.as_ref())?;
-            Ok((id, summary))
+            let (summary, stored) = read(&path, &id, month, &files, company.as_ref())?;
+            Ok((id, summary, stored))
         }));
     }
 
@@ -381,7 +389,7 @@ impl Panel {
                 self.error = format!("{e:#}");
             }
             match result {
-                Ok((id, data)) => {
+                Ok((id, data, stored)) => {
                     if let Some(kept) = self.kept.take().filter(|k| k.id == id && k.data == data) {
                         self.confirmed = kept.confirmed;
                         self.result = Some(kept.result);
@@ -389,6 +397,7 @@ impl Panel {
                     }
                     self.id = id;
                     self.data = Some(data);
+                    self.stored = stored;
                 }
                 Err(e) => self.error = format!("{e:#} · 저장 자료를 다시 불러오거나 엑셀로 보충하세요."),
             }
@@ -615,6 +624,9 @@ impl Panel {
         if let Ok((start, end)) = bounds(self.month, chrono::Local::now().date_naive()) {
             ui.small(format!("매입일자 {start} ~ {end} · 해당 월 거래 중 월말 이후 지급예정분만 집계합니다."));
         }
+        if let Some(note) = self.stored_note() {
+            ui.label(note);
+        }
         if self.id.is_empty() {
             ui.small("자동 수집은 카드매출에 로그인된 계정으로 진행합니다. 엑셀을 올리려면 계정을 선택하거나 엑셀 전용 업체를 등록하세요.");
         }
@@ -698,7 +710,7 @@ mod tests {
         drop(db);
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cardsales/tests/fixtures/synthetic-dates.xls");
         let month = "2026-01-01".parse()?;
-        let summary = read(&path, "A", month, &[file], None)?;
+        let summary = read(&path, "A", month, &[file], None)?.0;
         let rows = summary
             .records
             .iter()
@@ -712,7 +724,7 @@ mod tests {
         let (excluded, stored) = compare(month, &rows, &summary, true, false, true, &Default::default())?;
         assert!(stored.contains("거래처 미지정"));
         assert!(excluded.iter().all(|c| c.status != receivables::Status::Matched));
-        assert_eq!(read(&path, "A", month, &[], None)?.records, summary.records);
+        assert_eq!(read(&path, "A", month, &[], None)?.0.records, summary.records);
         let mut panel = Panel::with_database(path, Some(rows), month, None);
         panel.id = "A".into();
         panel.data = Some(summary.clone());
@@ -927,7 +939,7 @@ mod tests {
             let direct = receivables::review(&account, &partners, std::slice::from_ref(&file), month)?.remove(0);
             let db = at(&format!("{name}.sqlite3"));
             Archive::open(&db)?.register("manual:a", "가상상사 · 엑셀")?;
-            let data = read(&db, "manual:a", month, &[file], None)?;
+            let data = read(&db, "manual:a", month, &[file], None)?.0;
             let balances = receivables::partner_ledger(&partners, month)?.balances;
             let stored = compare(month, &balances, &data, true, false, false, &Default::default())?.0.remove(0);
             Ok([direct, stored])
@@ -963,6 +975,62 @@ mod tests {
         let card = bare(&[sale, cancel, unpaid])?;
         assert_eq!((card.status, card.late_cancels.len()), (Status::Check, 0));
         assert_eq!(bare(&[sale, unpaid])?.status, Status::Matched);
+        Ok(())
+    }
+
+    #[test]
+    fn a_wider_file_is_stored_whole_and_says_so_once() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("cards.sqlite3");
+        Archive::open(&path)?.register("manual:a", "가상상사 · 엑셀")?;
+        let month: NaiveDate = "2026-01-01".parse()?;
+        let save = |days: &[&str]| -> Result<PathBuf> {
+            let file = folder.path().join("매입.xlsx");
+            let mut book = rust_xlsxwriter::Workbook::new();
+            let sheet = book.add_worksheet();
+            sheet.write_row(
+                0,
+                0,
+                [
+                    "거래일자",
+                    "매입일자",
+                    "승인번호",
+                    "카드사",
+                    "카드번호",
+                    "카드종류",
+                    "매입금액",
+                    "수수료합계(B)",
+                    "지급금액(A-B-C)",
+                    "지급예정일",
+                ],
+            )?;
+            for (i, day) in days.iter().enumerate() {
+                let row = [day, day, &"1", &"비씨카드", &"1111", &"신용", &"100", &"0", &"100", day];
+                sheet.write_row(i as u32 + 1, 0, row.map(|v| *v))?;
+            }
+            book.save(&file)?;
+            Ok(file)
+        };
+        let mut panel = Panel::with_database(path.clone(), None, month, None);
+        panel.id = "manual:a".into();
+        let mut load = |files: Vec<PathBuf>| {
+            panel.load(files, false);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while panel.busy() {
+                assert!(std::time::Instant::now() < until);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                panel.settle();
+            }
+            assert_eq!(panel.error, "");
+            (panel.stored_note(), panel.data.as_ref().unwrap().records.len())
+        };
+        assert_eq!(load(vec![save(&["2026-01-01", "2026-02-28"])?]), (None, 2), "기간 안이면 알리지 않는다");
+        let (note, used) = load(vec![save(&["2025-12-15", "2026-01-05", "2026-03-02"])?]);
+        assert!(note.unwrap().contains("2025-12-15 ~ 2026-03-02"));
+        assert_eq!(used, 3);
+        assert_eq!(load(vec![]), (None, 3), "저장 자료를 다시 쓸 때는 알리지 않는다");
+        let march = Archive::open(&path)?.summary("manual:a", "2026-03-01".parse()?, "2026-03-31".parse()?)?;
+        assert_eq!(march.records.len(), 1);
         Ok(())
     }
 

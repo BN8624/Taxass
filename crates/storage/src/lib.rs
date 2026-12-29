@@ -8,7 +8,7 @@
 //! 멈춘다. `NEVER` 망가진 파일을 예전 자료로 덮지 않는다.
 
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use rusqlite::types::{Value, ValueRef};
@@ -23,6 +23,7 @@ const KEEP_BEFORE: usize = 3;
 const RESTORE: &str = ".restore";
 
 static SHARED: RwLock<Option<PathBuf>> = RwLock::new(None);
+static FAILED: Mutex<Option<String>> = Mutex::new(None);
 
 /// 옮겨 올 예전 파일들. 문서는 후보 가운데 처음 있는 파일을 쓴다.
 #[derive(Default)]
@@ -256,7 +257,14 @@ fn backups_in(dir: &Path) -> Result<Vec<Backup>> {
 
 /// 하루에 한 번 `backup` 폴더에 온전한 사본을 만들고 최근 것만 남긴다. 만들었으면 true.
 pub fn backup(today: &str) -> Result<bool> {
-    backup_file(&path()?, today)
+    let made = path().and_then(|path| backup_file(&path, today));
+    *FAILED.lock().unwrap() = made.as_ref().err().cloned();
+    made
+}
+
+/// 이번에 켠 뒤의 자동 백업이 실패한 이유.
+pub fn backup_failure() -> Option<String> {
+    FAILED.lock().unwrap().clone()
 }
 
 fn backup_file(path: &Path, today: &str) -> Result<bool> {
@@ -282,7 +290,7 @@ fn backup_file(path: &Path, today: &str) -> Result<bool> {
     }
     made?;
     let (before, daily): (Vec<Backup>, Vec<Backup>) =
-        backups_in(&dir)?.into_iter().partition(|b| b.before_restore.is_some());
+        backups_in(&dir).unwrap_or_default().into_iter().partition(|b| b.before_restore.is_some());
     for old in daily.iter().skip(KEEP_BACKUPS).chain(before.iter().skip(KEEP_BEFORE)) {
         let _ = std::fs::remove_file(&old.path);
     }
@@ -514,6 +522,13 @@ mod tests {
         assert_eq!(doc.read_text().unwrap().unwrap(), "새 버전에서 고침");
         attach(&path).unwrap();
         assert_eq!(super::path().unwrap(), path);
+        std::fs::write(path.with_file_name("backup"), "폴더가 아님").unwrap();
+        assert!(backup("2026-01-01").is_err());
+        assert!(backup_failure().unwrap().contains("백업 폴더"));
+        std::fs::remove_file(path.with_file_name("backup")).unwrap();
+        assert!(backup("2026-01-01").unwrap());
+        assert_eq!(backup_failure(), None);
+        std::fs::remove_dir_all(path.with_file_name("backup")).unwrap();
         // 확인하기 전에 만든 사본으로 되돌려도 예전 파일로 덮지 않는다.
         write(&open(&path).unwrap(), CONFIRMED, b"0").unwrap();
         backup_file(&path, "2026-01-01").unwrap();
