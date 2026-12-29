@@ -1273,7 +1273,7 @@
   // 일용직 지급명세서(제출집계표). 인사환경설정이 '일괄'인 업체는 일용직급여일괄입력(SWSA0113)에, 아닌 업체는
   // 일용근로소득지급명세(SWSA0108)의 '2. 조회'에 자료가 있다. 두 표는 열이 같다.
   // 설정값을 읽는 대신 일괄 쪽을 먼저 묻고 비었으면 지급명세 쪽을 묻는다. 2021년까지는 지급명세 화면의 조회 값(str_1)이
-  // 확인되지 않아 서버로 묻지 않는다. 일괄 쪽 결과가 비고 지급명세 자료를 확인하지 못하면 화면으로 받는다.
+  // 확인되지 않아 서버로 묻지 않는다. 두 표가 모두 비면 자료 없음이고(viaServer), 오류이거나 2021년 이전이 비면 화면으로 받는다.
   async function dailyRows(keys, year, from, to) {
     const ask = async (path, form) => list((await wehago(keys, path, {
       ty_order: "1", emp_sort: "1", dm_fndbegin: year + from, dm_fndend: year + to,
@@ -1394,9 +1394,10 @@
   async function viaServer(ctx, label, direct, screen) {
     try {
       const done = await direct(ctx);
-      if (done || !elsewhere(ctx)) return done ?? (await screen(ctx));
-      // direct가 null을 주는 것은 일용직뿐이고, 2022년부터는 두 표를 모두 물은 뒤다.
+      if (done) return done;
+      // direct가 null을 주는 것은 일용직뿐이고, 2022년부터는 두 표가 모두 오류 없이 비었다고 답한 뒤다.
       if (Number(ctx.year) > 2021) return NONE;
+      if (!elsewhere(ctx)) return screen(ctx);
       throw noScreen(ctx, "2021년 이전 지급명세는 확인하지 못합니다");
     } catch (e) {
       if (!(e instanceof ApiError) || stopped) throw e;

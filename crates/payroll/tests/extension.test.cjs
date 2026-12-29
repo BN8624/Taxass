@@ -1059,7 +1059,7 @@ test("서버 자료 엑셀은 위하고처럼 글자는 글자 칸, 금액은 �
       "글자:연간소득계", "글자:(소득자 : 5 (건수 : 6)) / (소득자 : 1 (건수 : 1))", "글자:7,800,000", "글자:1,195,000", "글자:119,500", "글자:3,600", "숫자:420000", undefined]);
 });
 
-test("서버 자료가 없으면 파일을 만들지 않고, 일용직은 일괄입력 자료가 없을 때 화면으로 받는다", async () => {
+test("서버 자료가 없으면 화면을 옮기거나 파일을 만들지 않고 자료 없음으로 끝낸다", async () => {
   const b = await browser2024();
   const empty = { "/smarta/swsa0113/payment/": { grp3: [] }, "/smarta/swsa0108/submission/": { grp3: [] }, "/smarta/swym0102/": [], "/smarta/swbu0103/tab1/": { tab1_up: [], tab1_down: [] },
     [OTHER]: NOTHING, "/smarta/swre0103/retire/": { grp1: [], grp2: [], grp3: false }, [INTEREST]: NOTHING };
@@ -1068,8 +1068,8 @@ test("서버 자료가 없으면 파일을 만들지 않고, 일용직은 일괄
   b.env.window.direct.screens(async (kind) => { screens.push(kind); return { state: "got", text: "화면에서 받음" }; });
   const got = [];
   for (const [key] of YEARLY) got.push((await b.env.window.direct.yearly[key](year2024())).state);
-  assert.deepEqual(got, ["got", ...Array(5).fill("none")]);
-  assert.deepEqual(screens, ["일용직"]);
+  assert.deepEqual(got, Array(6).fill("none"));
+  assert.deepEqual(screens, []);
   assert.deepEqual(s.saved, []);
 });
 
