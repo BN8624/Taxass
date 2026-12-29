@@ -312,12 +312,17 @@ impl PayrollTab {
                 books.fiscal = Some((got.gisu, got.start));
                 books.opening = Some(got.opening);
                 let b = self.selected()?;
+                let (version, year) = (b.version(), b.ledger().year);
                 self.db.as_ref().ok_or("장부를 여세요.")?.save_tax_books(&b.office().code, b.ledger().year, &books)?;
                 self.tax = Some(books);
                 self.preview = None;
                 self.fetch.wait = None;
                 self.fetch.tax.running = false;
                 self.fetch.log.push(("원장을 저장했습니다.".into(), false));
+                // 급여 자료와 함께 받았으면 이미 보이는 받은 결과 줄을 그대로 둔다. [PAY-D34]
+                if self.fetch.target.is_none() || self.received_text().is_none() {
+                    self.received = Some((version, format!("원장을 받았습니다 · {year}년")));
+                }
             }
             Event::Failed(why) => return Err(why),
             _ => {}

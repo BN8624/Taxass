@@ -1168,6 +1168,21 @@ impl PayrollTab {
                 }
             }
         });
+        if let Some(why) = self.tax_needs_book() {
+            ui.label(RichText::new(why).color(style::MUTED));
+        }
+    }
+
+    /// 원장만 골랐는데 장부가 없어 `받기`를 누를 수 없는 까닭 [PAY-D34]
+    fn tax_needs_book(&self) -> Option<&'static str> {
+        if !self.tax_on || self.book.is_some() || self.chosen.contains(&true) || !self.queued.sheets.is_empty() {
+            return None;
+        }
+        Some(if self.offices.is_empty() {
+            "원장만 받으려면 급여 자료를 먼저 받아 장부를 만드세요."
+        } else {
+            "원장만 받으려면 위의 ‘저장한 업체 열기’에서 장부를 먼저 여세요."
+        })
     }
 
     fn receiving_ui(&mut self, ui: &mut egui::Ui) {

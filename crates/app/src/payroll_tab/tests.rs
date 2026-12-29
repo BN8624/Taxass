@@ -1377,6 +1377,22 @@ fn daily_book() -> (PayrollTab, Vec<payroll::tax::Line>) {
 }
 
 #[test]
+fn ledger_only_without_a_book_says_why_receive_is_off() {
+    let mut t = tab();
+    t.book = None;
+    t.chosen = [false; 6];
+    t.tax_on = true;
+    t.offices.clear();
+    assert!(t.tax_needs_book().unwrap().contains("급여 자료를 먼저"));
+    t.offices = vec![employee("001")];
+    let why = "원장만 받으려면 위의 ‘저장한 업체 열기’에서 장부를 먼저 여세요.";
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s == why), "{seen:?}");
+    t.chosen[0] = true;
+    assert!(t.tax_needs_book().is_none());
+}
+
+#[test]
 fn the_ledger_follows_the_payroll_receive_and_never_touches_the_book() {
     let (mut t, mut lines) = daily_book();
     let version = t.selected().unwrap().version();
@@ -1402,8 +1418,16 @@ fn the_ledger_follows_the_payroll_receive_and_never_touches_the_book() {
     };
     event(&mut t, vec![Event::Started, tax_book(lines.clone()), done(vec![], &[], &[])]);
     assert!(!t.is_busy() && t.error.is_empty(), "{}", t.error);
+    assert_eq!(t.received_text(), Some("원장을 받았습니다 · 2024년"));
     let seen = texts(&mut t);
     assert!(seen.iter().any(|s| s == "원장: 13기 1~9월 · 14기 10~12월"), "{seen:?}");
+    assert!(seen.iter().any(|s| s == "원장을 받았습니다 · 2024년"), "{seen:?}");
+    let all = Some((version.clone(), "✓ 7가지".to_string()));
+    t.received = all.clone();
+    t.fetch = Fetch { wait: Some(Wait::ledger()), target: Some((version.clone(), t.period)), ..Fetch::default() };
+    t.fetch.tax.running = true;
+    poll(&mut t, vec![tax_book(lines.clone()), done(vec![], &[], &[])]);
+    assert_eq!(t.received, all, "함께 받은 급여 결과 줄은 그대로 둔다");
     t.view = View::Summary;
     t.render().unwrap();
     let seen = texts(&mut t);
