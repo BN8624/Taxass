@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 use crate::browser::{LOGIN_URL, Mode, Phase, Portal, REPORT_URL};
 use crate::reply::Reply;
 use crate::report;
-use crate::state::{Job, Login, Period, PortalKey, Shop, State, Status, Store, open_folder};
+use crate::state::{Job, Login, Period, PortalKey, Shop, State, Status, Store, open_folder, twins};
 use crate::{Action, Choice, Model, ShopView, Update};
 
 pub enum Event {
@@ -150,6 +150,17 @@ fn start() -> Result<()> {
     });
 }
 
+fn refuse_twins<'a>(shops: impl IntoIterator<Item = &'a Shop>) -> Result<()> {
+    if let Some((a, b)) = twins(shops) {
+        anyhow::bail!(
+            "'{}'과(와) '{}'은(는) 같은 제로페이 매장입니다. 함께 받으면 거래가 두 번 들어가 받지 않습니다. 둘 중 하나만 골라 ‘자료 받기’를 누르세요. 등록한 업체와 받은 파일은 그대로 있습니다.",
+            a.name,
+            b.name
+        );
+    }
+    Ok(())
+}
+
 impl App {
     fn busy(&self) -> bool {
         self.running || self.merging || self.portal.is_some()
@@ -190,7 +201,7 @@ impl App {
             from: job.as_ref().map_or(today, |j| j.period.from).format("%Y-%m").to_string(),
             to: job.as_ref().map_or(today, |j| j.period.to).format("%Y-%m").to_string(),
             folder: self.folder.clone(),
-            can_start: !self.busy() && job.as_ref().is_none_or(|j| j.output.is_some()),
+            can_start: !self.busy() && (job.as_ref().is_none_or(|j| j.output.is_some()) || self.job_twins().is_err()),
             job: job.clone(),
             message: self.message.clone(),
             trouble: self.trouble,
@@ -311,12 +322,15 @@ impl App {
             }
             Action::Start { shops, start_month, end_month } => {
                 ensure!(
-                    !self.busy() && self.state.job.as_ref().is_none_or(|job| job.output.is_some()),
+                    !self.busy()
+                        && (self.state.job.as_ref().is_none_or(|job| job.output.is_some())
+                            || self.job_twins().is_err()),
                     "진행 중인 작업이 있습니다."
                 );
                 let selected: Vec<_> =
                     self.state.shops.iter().filter(|shop| shops.contains(&shop.id)).cloned().collect();
                 ensure!(!selected.is_empty(), "업체를 하나 이상 선택해 주세요.");
+                refuse_twins(&selected)?;
                 let period = Period::from_months(&start_month, &end_month)?;
                 std::fs::create_dir_all(&self.folder)?;
                 let mut state = self.state.clone();
@@ -419,6 +433,7 @@ impl App {
         if !self.running {
             return Ok(());
         }
+        self.job_twins()?;
         let job = self.state.job.as_ref().context("진행 중인 작업이 없습니다.")?;
         if let Some((index, shop_id)) = job
             .segments
@@ -672,6 +687,12 @@ impl App {
         Ok(())
     }
 
+    /// 받는 작업에 같은 매장이 두 번 있는지. 있으면 이 작업은 끝낼 수 없어 새 작업을 시작할 수 있게 한다. [ZERO-D06]
+    fn job_twins(&self) -> Result<()> {
+        let Some(job) = &self.state.job else { return Ok(()) };
+        refuse_twins(self.state.shops.iter().filter(|shop| job.segments.iter().any(|s| s.shop_id == shop.id)))
+    }
+
     /// 매장 연결을 저장하고 받기나 등록을 잇는다.
     fn bind(&mut self, key: PortalKey) -> Result<()> {
         let portal = self.portal.as_mut().context("제로페이 창이 닫혔습니다.")?;
@@ -683,6 +704,12 @@ impl App {
         let first = saved.portal_key.is_none();
         saved.portal_key = Some(key);
         let register = matches!(portal.mode, Mode::Register { .. });
+        // 새로 등록하는 매장만 막는다. 이미 등록된 업체는 연결을 적어 두어야 받을 때 겹침을 안다.
+        if !self.state.shops.iter().any(|s| s.id == saved.id)
+            && let Some((other, _)) = self.state.shops.iter().find_map(|s| twins([s, &saved]))
+        {
+            anyhow::bail!("이미 '{}'(으)로 등록한 제로페이 매장이라 다시 등록하지 않았습니다.", other.name);
+        }
         if register && let Some(login) = portal.captured.take() {
             saved.secret = Some(login.protect()?);
         }
@@ -713,6 +740,9 @@ impl App {
                 }
             }
             self.save(state)?;
+            if !register {
+                self.job_twins()?;
+            }
         }
         if register {
             self.close_portal();

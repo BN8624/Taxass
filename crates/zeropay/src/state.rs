@@ -46,6 +46,15 @@ impl Shop {
     }
 }
 
+/// 같은 포털 매장을 다른 이름으로 등록한 두 업체. 함께 받으면 거래가 두 번 들어간다. [ZERO-D06]
+pub fn twins<'a>(shops: impl IntoIterator<Item = &'a Shop>) -> Option<(&'a Shop, &'a Shop)> {
+    let mut seen = std::collections::BTreeMap::new();
+    shops.into_iter().find_map(|shop| {
+        let key = shop.portal_key.as_ref()?;
+        seen.insert((key.business.trim(), key.store.trim()), shop).map(|first| (first, shop))
+    })
+}
+
 #[derive(Serialize, Deserialize, Zeroize)]
 #[zeroize(drop)]
 pub struct Login {
@@ -303,6 +312,27 @@ mod tests {
         }
         assert!(periods.iter().all(|p| p.to < p.from.checked_add_months(Months::new(3)).unwrap()));
         assert!(Period { from: date("2026-02-01"), to: date("2026-01-01") }.split().is_err());
+    }
+
+    #[test]
+    fn only_the_same_portal_store_is_a_twin() {
+        let shop = |name: &str, key: Option<(&str, &str)>| Shop {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            secret: None,
+            portal_key: key.map(|(business, store)| PortalKey { business: business.into(), store: store.into() }),
+        };
+        let shops = [
+            shop("본점", Some(("1", "S1"))),
+            shop("지점", Some(("1", "S2"))),
+            shop("다른 사업장", Some(("2", "S1"))),
+            shop("연결 전", None),
+            shop("연결 전 둘", None),
+        ];
+        assert!(twins(&shops).is_none());
+        let again = shop("본점 다시", Some(("1", "S1")));
+        let (a, b) = twins(shops.iter().chain([&again])).unwrap();
+        assert_eq!((a.name.as_str(), b.name.as_str()), ("본점", "본점 다시"));
     }
 
     /// [ZERO-D04]
