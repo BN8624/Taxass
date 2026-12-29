@@ -170,7 +170,29 @@ impl Ledger {
                 Some(format!("{} {} · {reasons}", e.code, e.name))
             })
             .chain(self.exit_mismatches())
+            .chain(self.split_codes())
             .collect()
+    }
+
+    /// 앞의 0만 다른 사원코드로 이름이 같고 같은 달에 함께 나오지 않는 두 사람. 이어서 일한 동명이인일 수 있어
+    /// 합치지 않고 알리기만 한다. [PAY-D35]
+    fn split_codes(&self) -> Vec<String> {
+        let plain = |s: &str| s.split_whitespace().collect::<String>();
+        let mut out = vec![];
+        for (i, a) in self.employees.iter().enumerate() {
+            for b in &self.employees[i + 1..] {
+                if crate::ledger::same_code(&a.code, &b.code)
+                    && plain(&a.name) == plain(&b.name)
+                    && a.months.iter().zip(&b.months).all(|(x, y)| x.is_none() || y.is_none())
+                {
+                    out.push(format!(
+                        "{}·{} {} · 이름이 같고 사원코드는 앞의 0만 다름 → 두 명으로 집계해 인원과 퇴사 추정(B열·G~J열)이 틀릴 수 있음. 같은 사람인지 확인하세요. 같은 사람이면 급여대장을 위하고에서 다시 받으세요(마감한 달은 수정·재마감으로만 바꿉니다). 다른 사람이면 그대로 두세요",
+                        a.code, b.code, a.name
+                    ));
+                }
+            }
+        }
+        out
     }
 
     /// 중도퇴사자 목록과 급여대장으로 추정한 퇴사가 다른 사원. 목록을 넣지 않았으면 없다.

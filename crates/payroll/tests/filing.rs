@@ -623,6 +623,32 @@ fn notes(b: &Book) -> String {
 }
 
 #[test]
+fn codes_differing_only_in_leading_zeros_are_reported_and_never_merged() {
+    let run = |code: &str, name: &str, both: bool| {
+        let (mut db, mut b) = setup(false);
+        let mut feb = mock(MONTHLY, 2, 1000);
+        let row = feb.rows.get_mut(&3).unwrap();
+        (row[0].1, row[1].1) = (code.into(), name.into());
+        if both {
+            let mut first = mock(MONTHLY, 2, 1000).rows.remove(&3).unwrap();
+            first[2].1 = "0".into();
+            first[3].1 = "0".into();
+            first[4].1 = "0".into();
+            let total = feb.rows.remove(&4).unwrap();
+            feb.rows.insert(4, first);
+            feb.rows.insert(5, total);
+        }
+        import(&mut db, &mut b, First, &[mock(MONTHLY, 1, 1000), feb], &[], &[]);
+        (b.ledger().employees.len(), notes(&b).contains("앞의 0만 다름"))
+    };
+    assert_eq!(run("1", "가상직원", false), (2, true));
+    assert_eq!(run("01", "가상직원", false), (1, false));
+    assert_eq!(run("1", "다른직원", false), (2, false));
+    assert_eq!(run("2", "가상직원", false), (2, false));
+    assert_eq!(run("1", "가상직원", true), (2, false), "같은 달에 함께 있으면 다른 사람이다");
+}
+
+#[test]
 fn with_an_exit_list_an_unlisted_leaver_is_unpaid_leave_not_an_exit() {
     // 02는 6월(환급 -40) 이후 대장에서 빠졌지만 명단에는 01만 있다(12월 퇴사).
     let (_db, b) = year_with(6, -40, Some(&[["01", "가상갑", ""]]));
