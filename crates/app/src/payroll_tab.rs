@@ -617,13 +617,23 @@ impl PayrollTab {
         ui.add_space(4.0);
     }
 
+    /// 받기와 신고서 조회의 소식 처리. 화면이 보이지 않아도 부른다. [EXT-D14]
+    pub fn tick(&mut self) {
+        self.poll_fetch();
+        if self.return_check.is_busy()
+            && let Some(b) = &self.book
+            && let Some(w) = &self.wehago
+        {
+            self.return_check.fetch(w, b, &self.employer);
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         if let Err(e) = self.init_db() {
             ui.colored_label(style::ERROR, e);
             return;
         }
         let wehago = self.wehago().clone();
-        self.poll_fetch();
         self.poll_print();
         self.ask_ui(ui.ctx());
         let busy = self.fetch.wait.is_some();

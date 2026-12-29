@@ -814,6 +814,18 @@ impl VatTab {
         crate::shell::tabs(ui, &mut self.view, &[(View::Work, "자료 받기·처리"), (View::Result, "결과 요약")]);
     }
 
+    /// 받기와 신고서 조회의 소식 처리. 화면이 보이지 않아도 부른다. [EXT-D14]
+    pub fn tick(&mut self, ctx: &egui::Context) {
+        if self.fetch.wait.is_some() {
+            self.poll_fetch(ctx);
+        }
+        if self.review.is_busy()
+            && let Some(w) = &self.wehago
+        {
+            self.review.tick(ctx, w);
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if !self.review.open

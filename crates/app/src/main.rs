@@ -179,11 +179,23 @@ const TASKBAR_ROOM: f32 = 56.0;
 const MIN_HEIGHT: f32 = 600.0;
 
 impl eframe::App for Taxass {
+    /// `ui`는 창이 최소화되거나 가려지면 돌지 않고, 화면마다의 `ui`는 그 메뉴가 열려 있을 때만 돈다.
+    /// 받은 자료의 저장과 다음 단계는 여기서 해야 멈추지 않는다. [EXT-D14]
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.zeropay.poll(ctx);
+        self.payroll.tick();
+        self.vat.tick(ctx);
+        self.ledger.tick(ctx);
+        self.receivables.tick();
+        if self.payroll.is_busy() || self.vat.is_busy() || self.ledger.is_busy() || self.receivables.is_busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if !self.placed {
             self.place_window(ui.ctx());
         }
-        self.zeropay.poll(ui.ctx());
         self.confirm_close_ui(ui.ctx());
         self.update_ui(ui);
         let version = format!("버전 {VERSION}");

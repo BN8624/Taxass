@@ -236,6 +236,11 @@ impl Dialog {
         *self = Self { open: true, ..Self::default() }
     }
 
+    pub fn tick(&mut self, ctx: &egui::Context, w: &Wehago) {
+        self.fetch(ctx, w);
+        self.settle();
+    }
+
     fn fetch(&mut self, ctx: &egui::Context, w: &Wehago) {
         let Some(source) = &self.source else { return };
         if std::mem::take(&mut self.wanted)
@@ -301,8 +306,7 @@ impl Dialog {
         if !self.open {
             return false;
         }
-        self.fetch(ctx, w);
-        self.settle();
+        self.tick(ctx, w);
         self.take_files(ctx, ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect()));
         if let State::Loading(rx) = &self.state {
             match rx.try_recv() {

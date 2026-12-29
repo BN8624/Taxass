@@ -192,6 +192,16 @@ pub(super) struct Panel {
     full: bool,
     online: bool,
     preview: crate::card_tab::Preview,
+    /// 다른 메뉴에 다녀오기 전의 결과. 다시 읽은 자료가 같으면 되돌린다.
+    kept: Option<Kept>,
+}
+
+struct Kept {
+    id: String,
+    data: Summary,
+    confirmed: bool,
+    result: super::Report,
+    selected: Option<usize>,
 }
 
 impl Panel {
@@ -225,6 +235,7 @@ impl Panel {
             full: false,
             online: false,
             preview: Default::default(),
+            kept: None,
             result: None,
             unassigned: None,
             selected: None,
@@ -275,6 +286,7 @@ impl Panel {
         self.data = None;
         self.error.clear();
         self.confirmed = false;
+        self.kept = None;
     }
 
     pub(super) fn resume(&mut self) {
@@ -288,8 +300,16 @@ impl Panel {
         } else if self.company.is_some() && self.linked.as_ref() != Some(&self.id) {
             self.invalidate();
             self.id.clear();
-        } else if self.data.is_some() {
+        } else if let Some(data) = self.data.take() {
+            let kept = self.result.take().map(|result| Kept {
+                id: self.id.clone(),
+                data,
+                confirmed: self.confirmed,
+                result,
+                selected: self.selected,
+            });
             self.load(vec![], false);
+            self.kept = kept;
         }
     }
 
@@ -332,7 +352,7 @@ impl Panel {
         }));
     }
 
-    fn poll(&mut self, ui: &mut Ui) {
+    pub(super) fn settle(&mut self) {
         if self.task.as_ref().is_some_and(JoinHandle::is_finished) {
             let result =
                 self.task.take().unwrap().join().unwrap_or_else(|_| Err(anyhow::anyhow!("수집 작업이 중단됐습니다.")));
@@ -341,12 +361,21 @@ impl Panel {
             }
             match result {
                 Ok((id, data)) => {
+                    if let Some(kept) = self.kept.take().filter(|k| k.id == id && k.data == data) {
+                        self.confirmed = kept.confirmed;
+                        self.result = Some(kept.result);
+                        self.selected = kept.selected;
+                    }
                     self.id = id;
                     self.data = Some(data);
                 }
                 Err(e) => self.error = format!("{e:#} · 저장 자료를 다시 불러오거나 엑셀로 보충하세요."),
             }
         }
+    }
+
+    pub fn inputs(&mut self, ui: &mut Ui, previous: &[PathBuf]) -> bool {
+        self.settle();
         if self.busy() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
             ui.horizontal(|ui| {
@@ -354,10 +383,6 @@ impl Panel {
                 ui.label("매입내역을 확인하고 있습니다.");
             });
         }
-    }
-
-    pub fn inputs(&mut self, ui: &mut Ui, previous: &[PathBuf]) -> bool {
-        self.poll(ui);
         let mut receive = false;
         ui.add_enabled_ui(!self.busy(), |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -409,23 +434,7 @@ impl Panel {
                 if ui.button("거래처원장 선택").clicked()
                     && let Some(file) = super::dialog().pick_file()
                 {
-                    self.invalidate();
-                    self.company = None;
-                    self.groups = Default::default();
-                    self.unassigned = None;
-                    self.linked = None;
-                    self.id.clear();
-                    self.balances = None;
-                    self.partner = None;
-                    match receivables::partner_ledger(&file, self.month) {
-                        Ok(rows) => {
-                            self.partner_name = rows.company;
-                            self.balances = Some(rows.balances);
-                            self.partner = Some(file);
-                            self.source = rows.source;
-                        }
-                        Err(e) => self.error = format!("{e:#}"),
-                    }
+                    self.choose_partner(file);
                 }
             });
             if !receive {
@@ -440,6 +449,38 @@ impl Panel {
             ui.colored_label(style::ERROR, &self.error);
         }
         receive
+    }
+
+    pub(super) fn choose_partner(&mut self, file: PathBuf) {
+        self.invalidate();
+        self.company = None;
+        self.groups = Default::default();
+        self.unassigned = None;
+        self.linked = None;
+        self.id.clear();
+        self.balances = None;
+        self.partner = None;
+        match receivables::partner_ledger(&file, self.month) {
+            Ok(rows) => {
+                self.partner_name = rows.company;
+                self.balances = Some(rows.balances);
+                self.partner = Some(file);
+                self.source = rows.source;
+            }
+            Err(e) => self.error = format!("{e:#}"),
+        }
+    }
+
+    /// 고른 계정에 매입내역을 넣는다. 단추를 누를 수 없는 때는 끌어다 놓아도 받지 않는다.
+    pub(super) fn upload(&mut self, files: Vec<PathBuf>) -> Result<()> {
+        ensure!(!self.id.is_empty(), "매입내역을 넣을 계정을 먼저 고르세요.");
+        ensure!(self.is_linked(), "‘연결 저장’을 누른 뒤 매입내역을 놓으세요.");
+        self.load(files, false);
+        Ok(())
+    }
+
+    fn is_linked(&self) -> bool {
+        self.company.is_none() || self.linked.as_ref() == Some(&self.id)
     }
 
     fn accounts_ui(&mut self, ui: &mut Ui) {
@@ -495,7 +536,7 @@ impl Panel {
     }
 
     fn actions(&mut self, ui: &mut Ui, previous: &[PathBuf]) {
-        let linked = self.company.is_none() || self.linked.as_ref() == Some(&self.id);
+        let linked = self.is_linked();
         ui.horizontal_wrapped(|ui| {
             let known = !self.id.is_empty();
             if ui.add_enabled(known && linked, egui::Button::new("엑셀 업로드")).clicked()
@@ -684,7 +725,24 @@ mod tests {
         panel.result = Some(Ok(vec![]));
         panel.resume();
         assert!(panel.busy() && panel.data.is_none() && panel.result.is_none());
-        panel.task.take().unwrap().join().unwrap()?;
+        // 다시 읽은 자료가 같으면 결과가 돌아오고, 다르면 버린다.
+        let wait = |panel: &mut Panel| {
+            while panel.busy() {
+                assert!(std::time::Instant::now() < until);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                panel.settle();
+            }
+        };
+        wait(&mut panel);
+        assert!(matches!(&panel.result, Some(Ok(cards)) if cards.is_empty()));
+        panel.data.as_mut().unwrap().records.pop();
+        panel.resume();
+        wait(&mut panel);
+        assert!(panel.result.is_none() && panel.data.as_ref().unwrap().records.len() == 2);
+        assert!(panel.upload(vec![]).is_ok());
+        wait(&mut panel);
+        panel.id.clear();
+        assert!(panel.upload(vec![]).is_err(), "계정을 고르지 않으면 받지 않는다");
         let renamed = Panel::with_database(path.clone(), None, month, Some(("0001".into(), "새 업체".into())));
         assert!(renamed.id.is_empty() && !renamed.busy());
         let other = Panel::with_database(path, None, month, Some(("0002".into(), "다른 업체".into())));

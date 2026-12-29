@@ -6,7 +6,7 @@ mod excel;
 mod lag;
 #[cfg(test)]
 mod tests;
-pub use excel::{compare_payouts, partner_balances, partner_ledger, review, review_direct, review_files};
+pub use excel::{Kind, compare_payouts, kind, partner_balances, partner_ledger, review, review_direct, review_files};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Status {

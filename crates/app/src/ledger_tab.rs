@@ -377,10 +377,14 @@ impl LedgerTab {
         }
     }
 
+    /// 받기와 대조의 소식 처리. 화면이 보이지 않아도 부른다. [EXT-D14]
+    pub fn tick(&mut self, ctx: &egui::Context) {
+        self.poll();
+        self.poll_fetch(ctx);
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        self.poll();
-        self.poll_fetch(&ctx);
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !dropped.is_empty() && self.review.as_ref().is_none_or(|r| r.vendor.is_none()) {
             self.take_files(dropped);

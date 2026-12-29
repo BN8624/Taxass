@@ -257,7 +257,7 @@ impl Dialog {
         self.marks = Some(Marks { version, employer: employer.into(), each });
     }
 
-    fn fetch(&mut self, w: &Wehago, book: &Book, employer: &str) {
+    pub(super) fn fetch(&mut self, w: &Wehago, book: &Book, employer: &str) {
         let (office, year) = (&book.office().name, book.ledger().year);
         if std::mem::take(&mut self.wanted) {
             self.owner = Some((book.office().code.clone(), year));

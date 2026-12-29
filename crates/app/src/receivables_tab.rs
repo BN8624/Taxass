@@ -80,6 +80,8 @@ pub struct Tab {
     ledgers: ledger::Sources,
     bought: ledger::Sources,
     selected: Option<usize>,
+    /// 끌어다 놓은 파일을 받지 못한 까닭
+    dropped: String,
 }
 
 fn dialog() -> rfd::FileDialog {
@@ -93,8 +95,15 @@ impl Tab {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut Ui) {
+    /// 받기와 대조의 소식 처리. 화면이 보이지 않아도 부른다. [EXT-D14]
+    pub fn tick(&mut self) {
+        if self.is_busy() {
+            self.dropped.clear();
+        }
         self.output.poll();
+        if let Some(panel) = &mut self.payout {
+            panel.settle();
+        }
         if self.task.as_ref().is_some_and(JoinHandle::is_finished) {
             self.result = Some(
                 self.task
@@ -124,6 +133,64 @@ impl Tab {
                 Err(e) => self.result = Some(Err(e)),
             }
         }
+    }
+
+    /// 끌어다 놓은 파일을 열 이름으로 가려 지금 고른 방법의 자리에 넣는다. 방법은 바꾸지 않는다.
+    fn drop_files(&mut self, files: Vec<PathBuf>) {
+        if files.is_empty() || self.is_busy() {
+            return;
+        }
+        self.dropped = match self.place(files) {
+            Ok(()) => String::new(),
+            Err(e) => format!("{e:#}"),
+        };
+    }
+
+    fn place(&mut self, files: Vec<PathBuf>) -> anyhow::Result<()> {
+        use receivables::Kind;
+        anyhow::ensure!(
+            self.payout.is_some() || self.manual,
+            "엑셀은 ‘엑셀 직접 업로드’나 ‘지급예정일 대조’를 고른 뒤 놓으세요."
+        );
+        let (mut account, mut partners, mut purchases) = (vec![], vec![], vec![]);
+        for file in files {
+            match receivables::kind(&file)? {
+                Kind::Account => account.push(file),
+                Kind::Partners => partners.push(file),
+                Kind::Purchases => purchases.push(file),
+            }
+        }
+        anyhow::ensure!(account.len() < 2 && partners.len() < 2, "계정별원장과 거래처원장은 하나씩만 놓으세요.");
+        if let Some(panel) = &mut self.payout {
+            anyhow::ensure!(account.is_empty(), "지급예정일 대조에는 거래처원장과 매입내역만 놓으세요.");
+            anyhow::ensure!(
+                partners.is_empty() || purchases.is_empty(),
+                "거래처원장을 먼저 놓고 계정을 고른 뒤 매입내역을 놓으세요."
+            );
+            if let Some(file) = partners.pop() {
+                panel.choose_partner(file);
+            } else {
+                panel.upload(purchases)?;
+            }
+            return Ok(());
+        }
+        if !account.is_empty() || !partners.is_empty() {
+            self.groups = Default::default();
+        }
+        self.account = account.pop().or(self.account.take());
+        self.partners = partners.pop().or(self.partners.take());
+        for file in purchases {
+            if !self.purchases.contains(&file) {
+                self.purchases.push(file);
+            }
+        }
+        self.result = None;
+        self.selected = None;
+        Ok(())
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui) {
+        self.drop_files(ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect()));
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             section(ui, "마감월과 원장", |ui| {
                 ui.add_enabled_ui(!self.is_busy(), |ui| {
@@ -136,6 +203,7 @@ impl Tab {
                                     self.groups = panel.groups;
                                     self.selected = None;
                                 }
+                                self.dropped.clear();
                                 if self.manual != manual {
                                     self.reset_source();
                                     self.manual = manual;
@@ -165,6 +233,9 @@ impl Tab {
                     ui.add_enabled_ui(self.task.is_none(), |ui| self.inputs(ui));
                 } else {
                     ui.add_enabled_ui(self.task.is_none(), |ui| self.direct_ui(ui));
+                }
+                if !self.dropped.is_empty() {
+                    ui.colored_label(style::ERROR, &self.dropped);
                 }
                 if self.task.is_some() {
                     ui.horizontal(|ui| {
@@ -264,6 +335,7 @@ impl Tab {
 
     fn open_payout(&mut self) {
         self.return_to_payout = false;
+        self.dropped.clear();
         let source = self
             .result
             .as_ref()
@@ -734,6 +806,40 @@ mod tests {
         tab.refresh_company();
         assert!(tab.received.is_none() && tab.result.is_none() && tab.selected.is_none());
         assert!(tab.purchases.is_empty() && tab.unassigned.is_empty() && !tab.receiving());
+    }
+
+    #[test]
+    fn dropped_workbooks_go_to_the_slot_their_columns_name() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let file = |name: &str, headers: [&str; 5]| -> anyhow::Result<PathBuf> {
+            let path = folder.path().join(name);
+            let mut book = rust_xlsxwriter::Workbook::new();
+            book.add_worksheet().write_row(1, 0, headers)?;
+            book.save(&path)?;
+            Ok(path)
+        };
+        let account = file("a.xlsx", ["일자", "적요", "거래처", "차변", "대변"])?;
+        let partners = file("b.xlsx", ["거래처", "전기(월)이월", "차변", "대변", "잔액"])?;
+        let bought = file("c.xlsx", ["거래일자", "카드사", "승인번호", "지급금액(A-B-C)", "지급예정일"])?;
+        let other = file("d.xlsx", ["사번", "성명", "급여", "소득세", "지방세"])?;
+
+        let mut tab = Tab::default();
+        tab.drop_files(vec![account.clone()]);
+        assert!(!tab.manual && tab.account.is_none() && tab.dropped.contains("엑셀 직접 업로드"));
+
+        tab.manual = true;
+        tab.result = Some(Ok(vec![]));
+        tab.drop_files(vec![bought.clone(), partners.clone(), account.clone()]);
+        assert!(tab.dropped.is_empty() && tab.result.is_none());
+        assert_eq!((&tab.account, &tab.partners), (&Some(account.clone()), &Some(partners.clone())));
+        assert_eq!(tab.purchases, std::slice::from_ref(&bought));
+        // 하나라도 받을 수 없으면 아무것도 바꾸지 않는다.
+        tab.drop_files(vec![partners.clone(), other]);
+        assert!(tab.dropped.contains("d.xlsx"));
+        tab.drop_files(vec![account.clone(), account.clone()]);
+        assert!(tab.dropped.contains("하나씩만"));
+        assert_eq!((&tab.account, &tab.purchases), (&Some(account.clone()), &vec![bought.clone()]));
+        Ok(())
     }
 
     #[test]

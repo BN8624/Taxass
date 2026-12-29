@@ -10,7 +10,10 @@ fn frame(tab: &mut LedgerTab, ctx: &egui::Context, events: Vec<Event>) -> Vec<(S
         screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1100., 800.))),
         ..Default::default()
     };
-    let mut out = ctx.run_ui(input, |ui| tab.ui(ui));
+    let mut out = ctx.run_ui(input, |ui| {
+        tab.tick(ui.ctx());
+        tab.ui(ui)
+    });
     out.textures_delta.clear();
     fn collect(shape: &Shape, hits: &mut Vec<(String, Pos2)>) {
         match shape {
