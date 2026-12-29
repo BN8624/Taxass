@@ -7,7 +7,8 @@ use crate::{
 };
 use chrono::{Datelike, FixedOffset, Months, NaiveDate, Utc};
 use eframe::egui::{self, Color32, RichText, Ui};
-use ledger::receivables::{self, Card, Daily, Status};
+use ledger::model::Unassigned;
+use ledger::receivables::{self, Card, Daily, Review, Status};
 use std::{collections::BTreeSet, path::PathBuf, thread::JoinHandle};
 
 fn last_closed(today: NaiveDate) -> NaiveDate {
@@ -31,7 +32,8 @@ pub struct Tab {
     account: Option<PathBuf>,
     partners: Option<PathBuf>,
     purchases: Vec<PathBuf>,
-    task: Option<JoinHandle<Report>>,
+    task: Option<JoinHandle<Result<Review, String>>>,
+    unassigned: Vec<Unassigned>,
     result: Option<Report>,
     selected: Option<usize>,
 }
@@ -50,7 +52,15 @@ impl Tab {
     pub fn ui(&mut self, ui: &mut Ui) {
         if self.task.as_ref().is_some_and(JoinHandle::is_finished) {
             self.result = Some(
-                self.task.take().unwrap().join().unwrap_or_else(|_| Err("원장 처리 중 오류가 발생했습니다.".into())),
+                self.task
+                    .take()
+                    .unwrap()
+                    .join()
+                    .unwrap_or_else(|_| Err("원장 처리 중 오류가 발생했습니다.".into()))
+                    .map(|report| {
+                        self.unassigned = report.unassigned;
+                        report.cards
+                    }),
             );
         }
         if self.return_to_payout && matches!(self.result, Some(Ok(_))) && self.task.is_none() {
@@ -95,7 +105,7 @@ impl Tab {
                     if panel.inputs(ui, &self.purchases) {
                         self.payout = None;
                         self.manual = false;
-                        self.reset_source();
+                        self.refresh_company();
                         self.return_to_payout = true;
                     }
                 } else if self.manual {
@@ -112,6 +122,11 @@ impl Tab {
                 }
             });
             ui.add_space(12.);
+            let separate = !self.unassigned.is_empty() && self.payout.as_ref().is_none_or(|p| p.has_unassigned);
+            if separate {
+                show_unassigned(ui, &self.unassigned);
+                ui.add_space(12.);
+            }
             let (result, selected) = if let Some(panel) = &mut self.payout {
                 (&panel.result, &mut panel.selected)
             } else {
@@ -122,15 +137,19 @@ impl Tab {
                 Some(Err(error)) => {
                     ui.colored_label(style::ERROR, error);
                 }
+                Some(Ok(cards)) if cards.is_empty() => {
+                    ui.label("거래처가 지정된 카드사 내역이 없습니다.");
+                }
                 Some(Ok(cards)) => {
                     section(ui, "거래일별 카드미수금  (원)", |ui| {
                         let count = cards.iter().filter(|c| c.status != Status::Matched).count();
                         ui.label(format!("전체 {}개사   ·   확인 필요 {count}개사", cards.len()));
+                        ui.strong(summary(cards, separate));
                         ui.small("카드사 이름이나 확인 사유를 선택하면 상세 내역이 열립니다.");
                         egui::ScrollArea::horizontal()
                             .id_salt("card-matrix")
                             .show(ui, |ui| matrix(ui, cards, selected));
-                        ui.small("차액 = 미수금 − 원장 잔액. 매입내역을 넣으면 미수금은 지급예정액 기준입니다.");
+                        ui.small("차액 = 거래일별 합계 − 원장 잔액. 매입내역을 넣으면 지급예정액 기준입니다.");
                     });
                     if let Some(c) = selected.and_then(|i| cards.get(i)) {
                         ui.add_space(12.);
@@ -150,7 +169,9 @@ impl Tab {
             .and_then(|cards| cards.iter().map(|c| Some((c.name.clone(), c.balance?))).collect::<Option<Vec<_>>>());
         let date = if self.manual { self.month } else { self.received.as_ref().and_then(|d| d.request.cutoff) };
         let company = self.received.as_ref().map(|d| (d.request.company_code.clone(), d.request.company.clone()));
-        self.payout = Some(payout::Panel::new(source, date.unwrap_or_else(latest), company));
+        let mut panel = payout::Panel::new(source, date.unwrap_or_else(latest), company);
+        panel.has_unassigned = !self.unassigned.is_empty();
+        self.payout = Some(panel);
     }
 
     fn update_inputs(&mut self, date: NaiveDate, files_changed: bool) {
@@ -231,7 +252,9 @@ impl Tab {
                 self.selected = None;
                 let purchases = self.purchases.clone();
                 self.task = Some(std::thread::spawn(move || {
-                    receivables::review(&account, &partners, &purchases, date).map_err(|e| format!("{e:#}"))
+                    receivables::review(&account, &partners, &purchases, date)
+                        .map(|cards| Review { cards, unassigned: vec![] })
+                        .map_err(|e| format!("{e:#}"))
                 }));
             }
         });
@@ -249,6 +272,58 @@ impl Tab {
 
 fn amounts(card: &Card) -> Option<&Daily> {
     card.scheduled.as_ref().or(card.reverse.as_ref()).or(card.forward.as_ref())
+}
+
+fn summary(cards: &[Card], separate: bool) -> String {
+    let balance = cards.iter().map(|c| c.balance).sum::<Option<i64>>();
+    let dated = cards.iter().filter_map(amounts).flat_map(|d| d.values()).sum::<i64>();
+    let label = if separate { "카드사별 원장 잔액 합계 (미지정 제외)" } else { "원장 잔액 합계" };
+    let balance = balance.map_or_else(|| "일부 원장 없음".into(), |v| format!("{}원", won(v)));
+    if cards.iter().all(|c| amounts(c).is_none()) {
+        return format!("{label} {balance}  ·  거래일별 합계 계산 보류");
+    }
+    let date_label = if cards.iter().any(|c| amounts(c).is_none()) {
+        "거래일별 합계 (일부만 계산)"
+    } else {
+        "거래일별 합계"
+    };
+    format!("{label} {balance}  ·  {date_label} {}원", won(dated))
+}
+
+fn show_unassigned(ui: &mut Ui, rows: &[Unassigned]) {
+    let debit = rows.iter().map(|r| r.transaction.debit).sum::<i64>();
+    let credit = rows.iter().map(|r| r.transaction.credit).sum::<i64>();
+    section(ui, "거래처 미지정·이월 차액 별도 확인", |ui| {
+        ui.colored_label(
+            style::ERROR,
+            format!(
+                "{}건 · 차변 {}원 · 대변 {}원 · 잔액 {}원",
+                rows.len(),
+                won(debit),
+                won(credit),
+                won(debit - credit)
+            ),
+        );
+        ui.label("카드사별 대조에서 제외했습니다. 전체 계정 확인을 위해 위하고에서 거래처와 초기이월을 확인하세요.");
+        ui.collapsing("전표 보기", |ui| {
+            egui::ScrollArea::both().id_salt("unassigned").max_height(210.).show(ui, |ui| {
+                egui::Grid::new("unassigned-rows").striped(true).show(ui, |ui| {
+                    for header in ["날짜", "적요", "차변", "대변"] {
+                        ui.strong(header);
+                    }
+                    ui.end_row();
+                    for row in rows {
+                        let t = &row.transaction;
+                        ui.label(t.date.to_string());
+                        ui.label(&t.memo);
+                        number(ui, Some(t.debit), false);
+                        number(ui, Some(t.credit), false);
+                        ui.end_row();
+                    }
+                });
+            });
+        });
+    });
 }
 
 fn reason(status: &Status) -> (&'static str, Color32, Color32) {
@@ -298,20 +373,28 @@ fn matrix(ui: &mut Ui, cards: &[Card], selected: &mut Option<usize>) {
             number(ui, Some(total), false);
             ui.end_row();
         }
-        for (i, label) in ["미수금", "원장 잔액", "차액"].into_iter().enumerate() {
+        for (i, label) in ["원장 잔액", "거래일별 합계", "차액"].into_iter().enumerate() {
             ui.strong(label);
             let mut total = Some(0);
             for c in cards {
                 let sum = amounts(c).map(|a| a.values().sum::<i64>());
                 let value = match i {
-                    0 => sum,
-                    1 => c.balance,
+                    0 => c.balance,
+                    1 => sum,
                     _ => sum.zip(c.balance).map(|(a, b)| a - b),
                 };
-                number(ui, value, i == 2 && value.is_some_and(|v| v != 0));
+                if value.is_none() && i > 0 {
+                    ui.label(if i == 1 { "날짜 확인" } else { "계산 보류" });
+                } else {
+                    number(ui, value, i == 2 && value.is_some_and(|v| v != 0));
+                }
                 total = total.zip(value).map(|(a, b)| a + b);
             }
-            number(ui, total, i == 2 && total.is_some_and(|v| v != 0));
+            if total.is_none() {
+                ui.label(if i == 2 { "계산 보류" } else { "일부만 계산" });
+            } else {
+                number(ui, total, i == 2 && total.is_some_and(|v| v != 0));
+            }
             ui.end_row();
         }
         ui.strong("확인 사유");
@@ -411,10 +494,13 @@ mod tests {
             status: Status::NeedDetails,
         };
         assert!(amounts(&card).is_none());
+        assert!(summary(std::slice::from_ref(&card), false).contains("계산 보류"));
         assert_eq!(reason(&card.status).0, "자료 필요");
         card.status = Status::Difference;
         card.scheduled = Some(Daily::from([(date, 90)]));
         assert_eq!(amounts(&card).unwrap()[&date], 90);
+        let line = summary(std::slice::from_ref(&card), true);
+        assert!(line.contains("미지정 제외") && line.contains("100원") && line.contains("90원"));
         assert_eq!(reason(&card.status).0, "금액 차이");
         let mut tab = Tab {
             manual: true,
@@ -425,6 +511,49 @@ mod tests {
         };
         egui::__run_test_ui(|ui| tab.ui(ui));
         assert_eq!(tab.selected, Some(0));
+    }
+
+    #[test]
+    fn refreshing_company_removes_old_ledger_purchases_and_unassigned_rows() {
+        use ledger::model::{Account, BalanceSide, Location, Transaction};
+        let date = latest();
+        let mut tab = Tab {
+            received: Some(receive::Received {
+                request: ledger::DirectReview {
+                    company: "이전 업체".into(),
+                    company_code: "123".into(),
+                    gisu: 1,
+                    start: date,
+                    end: date,
+                    cutoff: Some(date),
+                },
+                code: "12000".into(),
+                label: "이전 업체".into(),
+                files: vec![],
+                notes: vec![],
+                verified: true,
+            }),
+            unassigned: vec![Unassigned {
+                account: Account { code: "120".into(), name: "미수금".into(), side: BalanceSide::Debit },
+                transaction: Transaction {
+                    date,
+                    memo: "거래처 없음".into(),
+                    debit: 80,
+                    credit: 0,
+                    source: Location { sheet: 0, row: 5 },
+                },
+                name: String::new(),
+                balance: 80,
+            }],
+            result: Some(Ok(vec![])),
+            selected: Some(0),
+            purchases: vec!["old.xls".into()],
+            ..Default::default()
+        };
+        egui::__run_test_ui(|ui| tab.ui(ui));
+        tab.refresh_company();
+        assert!(tab.received.is_none() && tab.result.is_none() && tab.selected.is_none());
+        assert!(tab.purchases.is_empty() && tab.unassigned.is_empty() && !tab.receiving());
     }
 
     #[test]

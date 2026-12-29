@@ -22,14 +22,21 @@ impl Tab {
         self.return_to_payout = false;
         self.receiver = Default::default();
         self.received = None;
+        self.unassigned.clear();
         self.result = None;
         self.selected = None;
         self.purchases.clear();
     }
 
+    pub(super) fn refresh_company(&mut self) {
+        self.reset_source();
+        payroll_link::shared().link.look_again();
+    }
+
     pub(super) fn compare_received(&mut self) {
         let Some(data) = self.received.clone() else { return };
         let purchases = self.purchases.clone();
+        self.unassigned.clear();
         self.result = None;
         self.selected = None;
         self.task = Some(std::thread::spawn(move || {
@@ -56,6 +63,9 @@ impl Tab {
                 if self.purchase_buttons(ui) {
                     self.compare_received();
                 }
+                if ui.button("위하고 업체 다시 조회").clicked() {
+                    self.refresh_company();
+                }
                 if ui.button("원장 다시 받기").clicked() {
                     self.reset_source();
                 }
@@ -75,6 +85,9 @@ impl Tab {
                 }
             });
             return;
+        }
+        if ui.button("위하고 업체 다시 조회").clicked() {
+            self.refresh_company();
         }
         if let Stage::Choose { site, index, end } = &mut self.receiver.stage {
             ui.strong(format!("{} · 제{}기 · 업체코드 {}", site.company, site.gisu, site.company_code));

@@ -264,7 +264,7 @@ pub fn review_direct(
     request: &crate::DirectReview,
     account_code: &str,
     purchases: &[PathBuf],
-) -> Result<Vec<Card>> {
+) -> Result<super::Review> {
     let [first, second] = paths else {
         bail!("계정별원장과 거래처별 초기이월이 모두 필요합니다.")
     };
@@ -287,14 +287,11 @@ pub fn review_direct(
             && input.account_balances.keys().all(|a| a.key() == expected && a.debit_normal()),
         "선택한 미수금 계정과 수신한 원장이 다릅니다."
     );
-    if let Some(row) = input.unassigned.first() {
-        bail!(
-            "{} 거래처 코드가 없는 전표 또는 이월 차액이 있습니다. 위하고에서 거래처를 확인하세요.",
-            row.transaction.date
-        );
-    }
-    ensure!(!input.vendors.is_empty(), "마감일까지 거래처별 자료가 없습니다.");
+    ensure!(!input.vendors.is_empty() || !input.unassigned.is_empty(), "마감일까지 거래처별 자료가 없습니다.");
     let mut total = 0;
+    for row in &input.unassigned {
+        count_money(&mut total, &[row.transaction.debit, row.transaction.credit])?;
+    }
     let mut books = Books::new();
     let mut order = vec![];
     for vendor in input.vendors {
@@ -321,7 +318,8 @@ pub fn review_direct(
         order.push(name);
         book.totals = Some([vendor.opening, debit, credit, vendor.opening + debit - credit]);
     }
-    finish(books, order, end, purchases, total)
+    let cards = finish(books, order, end, purchases, total)?;
+    Ok(super::Review { cards, unassigned: input.unassigned })
 }
 
 fn partner_books(partners: &Path, period: &Period, origin: &mut Origin) -> Result<(Books, Vec<String>, i64, u64)> {

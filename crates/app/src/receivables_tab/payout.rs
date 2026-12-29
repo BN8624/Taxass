@@ -66,6 +66,7 @@ fn compare(
     data: &Summary,
     manual_confirmed: bool,
     manual_ledger: bool,
+    has_unassigned: bool,
 ) -> Result<(Vec<Card>, String)> {
     let rows = data
         .records
@@ -82,9 +83,13 @@ fn compare(
         None
     };
     let mut cards = receivables::compare_payouts(balances, month, rows, warning)?;
-    if manual_ledger {
+    if manual_ledger || has_unassigned {
         for card in &mut cards {
-            card.issues.push("엑셀 원장의 업체와 마감월이 선택한 매입내역과 같은지 확인하세요.".into());
+            card.issues.push(if has_unassigned {
+                "거래처 미지정 전표 또는 이월 차액을 제외한 금액입니다.".into()
+            } else {
+                "엑셀 원장의 업체와 마감월이 선택한 매입내역과 같은지 확인하세요.".into()
+            });
             if card.status == receivables::Status::Matched {
                 card.status = receivables::Status::Check;
             }
@@ -109,6 +114,7 @@ type Work = JoinHandle<Result<(String, Summary)>>;
 pub(super) struct Panel {
     db: PathBuf,
     pub result: Option<super::Report>,
+    pub(super) has_unassigned: bool,
     pub selected: Option<usize>,
     balances: Option<Balances>,
     partner: Option<PathBuf>,
@@ -156,6 +162,7 @@ impl Panel {
             online: false,
             preview: Default::default(),
             result: None,
+            has_unassigned: false,
             selected: None,
         };
         if let Err(e) = p.refresh() {
@@ -210,7 +217,8 @@ impl Panel {
         let ((cards, confirmed), latest) =
             Archive::open(&self.db)?.save_check(&self.id, period, self.company.as_ref(), |fresh| {
                 let confirmed = self.confirmed && self.data.as_ref() == Some(fresh);
-                let (cards, details) = compare(self.month, balances, fresh, confirmed, self.company.is_none())?;
+                let (cards, details) =
+                    compare(self.month, balances, fresh, confirmed, self.company.is_none(), self.has_unassigned)?;
                 Ok(((cards, confirmed), details))
             })?;
         self.data = Some(latest);
@@ -314,6 +322,7 @@ impl Panel {
                 {
                     self.invalidate();
                     self.company = None;
+                    self.has_unassigned = false;
                     self.linked = None;
                     self.id.clear();
                     self.balances = None;
@@ -538,8 +547,11 @@ mod tests {
             .collect::<std::collections::BTreeMap<_, _>>()
             .into_iter()
             .collect::<Vec<_>>();
-        let (cards, _) = compare(month, &rows, &summary, false, true)?;
+        let (cards, _) = compare(month, &rows, &summary, false, true, false)?;
         assert!(cards.iter().all(|c| !c.issues.is_empty()));
+        let (excluded, stored) = compare(month, &rows, &summary, true, false, true)?;
+        assert!(stored.contains("거래처 미지정"));
+        assert!(excluded.iter().all(|c| c.status != receivables::Status::Matched));
         assert_eq!(read(&path, "A", month, &[], None)?.records, summary.records);
         let mut panel = Panel::with_database(path, Some(rows), month, None);
         panel.id = "A".into();

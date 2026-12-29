@@ -239,13 +239,26 @@ fn received_ledger_splits_opening_by_vendor_and_ignores_later_settlements() -> a
         end: "2026-12-31".parse()?,
         cutoff: Some(day(30)),
     };
-    let cards = review_direct(&files, &request, "12000", &[])?;
+    let report = review_direct(&files, &request, "12000", &[])?;
+    assert!(report.unassigned.is_empty());
+    let cards = report.cards;
     assert!(cards.iter().all(|c| c.status == Status::Matched));
     assert_eq!(cards.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["삼성카드", "국민카드"]);
     assert_eq!(cards[0].balance, Some(0));
     assert!(cards.iter().all(|c| c.forward.is_none()));
     assert_eq!(cards[1].reverse, Some(Daily::from([(day(30), 80)])));
     assert!(review_direct(&files, &request, "12100", &[]).is_err());
+    ledger.worksheet_from_index(0)?.write_row(8, 0, ["2026-11-30", "미지정 매출", " ", " ", "80", "", "80"])?;
+    ledger.save(&files[1])?;
+    opening.worksheet_from_index(0)?.write_string(4, 4, "40")?;
+    opening.save(&files[0])?;
+    let report = review_direct(&files, &request, "12000", &[])?;
+    assert_eq!(report.cards.iter().map(|c| c.balance).collect::<Vec<_>>(), [Some(0), Some(-10)]);
+    assert_eq!(report.unassigned.len(), 2);
+    let gap = &report.unassigned[0].transaction;
+    assert_eq!((gap.date, gap.debit, gap.credit), (request.start, 10, 0));
+    let posting = &report.unassigned[1].transaction;
+    assert_eq!((posting.date, posting.memo.as_str(), posting.debit, posting.credit), (day(30), "미지정 매출", 80, 0));
     request.company_code = "999".into();
     assert!(review_direct(&files, &request, "12000", &[]).is_err());
     for f in files {

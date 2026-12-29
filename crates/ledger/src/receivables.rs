@@ -14,6 +14,11 @@ pub enum Status {
     Difference,
 }
 
+pub struct Review {
+    pub cards: Vec<Card>,
+    pub unassigned: Vec<crate::model::Unassigned>,
+}
+
 pub type Daily = BTreeMap<NaiveDate, i64>;
 
 #[derive(Debug)]
