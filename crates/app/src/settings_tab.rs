@@ -80,7 +80,7 @@ impl SettingsTab {
                 ui.separator();
                 ui.add_space(4.0);
                 ui.label(muted("급여 장부, 카드매출 내역, 업체 설정, 제로페이 업체가 모두 그날 상태로 돌아갑니다."));
-                ui.label(muted("받은 엑셀과 저장한 결과 엑셀은 바뀌지 않습니다."));
+                ui.label(muted("직접 저장한 엑셀은 바뀌지 않습니다. 앱이 받아 둔 임시 자료는 다시 켜질 때 지워지니 필요하면 다시 받으세요."));
             });
         });
         self.ask_ui(ui.ctx(), today, working)

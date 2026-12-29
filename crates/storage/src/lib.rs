@@ -74,7 +74,9 @@ pub fn confirm() -> Result<()> {
 fn confirmed(path: &Path) -> Result<bool> {
     match read(&open(path)?, CONFIRMED)?.as_deref() {
         Some(b"1") => Ok(true),
-        Some(_) => Ok(false),
+        Some(b"0") => Ok(false),
+        // 모르는 값을 준비 전으로 보면 예전 자료로 덮는다.
+        Some(_) => Err("저장 자료의 준비 상태를 읽을 수 없습니다.".into()),
         None => Err("Taxass 저장 자료가 아니거나 비어 있습니다.".into()),
     }
 }
@@ -301,8 +303,9 @@ fn prepare_restore_file(path: &Path, backup: &Backup, now: NaiveDateTime) -> Res
         .and_then(|_| {
             let c = open(&copying)?;
             sound(&c)?;
-            match read(&c, CONFIRMED)? {
-                Some(_) => Ok(()),
+            match read(&c, CONFIRMED)?.as_deref() {
+                Some(b"1") => Ok(()),
+                Some(_) => Err("백업의 준비 상태를 읽을 수 없습니다.".into()),
                 None => Err("Taxass 백업이 아닙니다.".into()),
             }
         })
@@ -328,6 +331,13 @@ fn finish_restore(path: &Path) -> Result<()> {
     let next = with_suffix(path, RESTORE);
     if !next.exists() {
         return Ok(());
+    }
+    // 바꿔 넣은 뒤에 알면 지금 자료를 잃는다.
+    if !confirmed(&next).unwrap_or(false) {
+        discard(&next);
+        return Err(
+            "되돌릴 사본을 읽을 수 없어 되돌리지 않았습니다. 지금 자료는 그대로입니다. Taxass를 다시 켜 주세요.".into(),
+        );
     }
     // 앞 실행이 남긴 journal이 되돌린 파일에 섞이지 않게, 먼저 열어 정리하고 남은 것은 지운다.
     let _ = open(path).and_then(|c| read(&c, CONFIRMED));
@@ -510,6 +520,11 @@ mod tests {
         std::fs::copy(path.with_file_name("backup").join("taxass-2026-01-01.sqlite3"), &path).unwrap();
         init(&path, &sources).unwrap();
         assert_eq!(doc.read_text().unwrap().unwrap(), "새 버전에서 고침");
+        for strange in ["", "2", "true"] {
+            write(&open(&path).unwrap(), CONFIRMED, strange.as_bytes()).unwrap();
+            assert!(init(&path, &sources).unwrap_err().contains("준비 상태"));
+            assert_eq!(read(&open(&path).unwrap(), "companies").unwrap().unwrap(), "새 버전에서 고침".as_bytes());
+        }
         for broken in ["", "망가진 파일"] {
             std::fs::write(&path, broken.repeat(200)).unwrap();
             assert!(init(&path, &sources).unwrap_err().contains("backup"));
@@ -586,6 +601,13 @@ mod tests {
             assert!(prepare_restore_file(&path, &old, now).is_err());
             assert_eq!(backups_in(&folder).unwrap().len(), 1);
         }
+        std::fs::remove_file(&bad).unwrap();
+        backup_file(&path, "2026-01-01").unwrap();
+        write(&open(&bad).unwrap(), CONFIRMED, b"2").unwrap();
+        let old = backups_in(&folder).unwrap().remove(0);
+        assert!(prepare_restore_file(&path, &old, now).unwrap_err().contains("준비 상태"));
+        std::fs::copy(&bad, with_suffix(&path, RESTORE)).unwrap();
+        assert!(finish_restore(&path).unwrap_err().contains("그대로"), "바꿔 넣기 전에 다시 본다");
         finish_restore(&path).unwrap();
         assert_eq!(one::<String>(&open(&path).unwrap(), "SELECT name FROM office"), "가상상사");
         let left = std::fs::read_dir(dir.path())
