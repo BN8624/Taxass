@@ -170,7 +170,7 @@ impl Tab {
                 }
             });
             ui.add_space(12.);
-            let separate = !self.unassigned.is_empty() && self.payout.as_ref().is_none_or(|p| p.has_unassigned);
+            let separate = !self.unassigned.is_empty() && self.payout.as_ref().is_none_or(|p| p.unassigned.is_some());
             let (owner, month, partner) = if let Some(panel) = &self.payout {
                 let (owner, month, partner) = panel.output_info();
                 (if panel.uses_original() { self.owner.as_deref() } else { owner }, month, partner)
@@ -181,6 +181,7 @@ impl Tab {
             };
             let owner = owner.map(str::to_owned);
             let partner = partner.map(|p| p.to_owned());
+            let missing_note = self.payout.as_ref().and_then(|p| p.missing_note());
             let (result, selected, groups) = if let Some(panel) = &mut self.payout {
                 (&panel.result, &mut panel.selected, &mut panel.groups)
             } else {
@@ -200,11 +201,17 @@ impl Tab {
                             let count = cards.iter().filter(|c| c.status != Status::Matched).count();
                             ui.label(format!("전체 {}개사   ·   확인 필요 {count}개사", cards.len()));
                             ui.strong(summary(&cards, separate));
+                            if let Some(note) = &missing_note {
+                                ui.colored_label(style::ERROR, note);
+                            }
                             ui.small("카드사 이름이나 확인 사유를 선택하면 상세 내역이 열립니다.");
                             egui::ScrollArea::horizontal()
                                 .id_salt("card-matrix")
                                 .show(ui, |ui| matrix(ui, &cards, selected));
                             ui.small("차액 = 거래일별 합계 − 원장 잔액. 매입내역을 넣으면 지급예정액 기준입니다.");
+                            for line in late_lines(&cards) {
+                                ui.label(line);
+                            }
                             let sources = self
                                 .account
                                 .iter()
@@ -252,7 +259,8 @@ impl Tab {
         let company = self.received.as_ref().map(|d| (d.request.company_code.clone(), d.request.company.clone()));
         let mut panel = payout::Panel::new(source, date.unwrap_or_else(latest), company);
         panel.groups = self.groups.clone();
-        panel.has_unassigned = !self.unassigned.is_empty();
+        let net = self.unassigned.iter().map(|r| r.transaction.debit - r.transaction.credit).sum();
+        panel.unassigned = (!self.unassigned.is_empty()).then_some(net);
         self.payout = Some(panel);
     }
 
@@ -371,6 +379,15 @@ fn summary(cards: &[&Card], separate: bool) -> String {
     format!("{label} {balance}  ·  {date_label} {}원", won(dated))
 }
 
+/// 합계에서 뺀 마감 뒤 취소를 한 줄씩.
+fn late_lines(cards: &[&Card]) -> Vec<String> {
+    let line = |c: &Card, l: &receivables::LateCancel| {
+        let (trade, bought) = (l.trade.format("%m/%d"), l.bought.format("%m/%d"));
+        format!("마감 뒤 취소 · {} {trade} 결제 · {}원 ({bought} 매입)", c.name, won(l.amount))
+    };
+    cards.iter().flat_map(|c| c.late_cancels.iter().map(move |l| line(c, l))).collect()
+}
+
 fn show_others(ui: &mut Ui, others: &[&Card]) -> Option<String> {
     let amount = |balance: Option<i64>| balance.map_or_else(|| "원장 없음".into(), |n| format!("{}원", won(n)));
     let title = if let [c] = others {
@@ -431,6 +448,7 @@ fn reason(status: &Status) -> (&'static str, Color32, Color32) {
     match status {
         Status::Difference => ("금액 차이", style::ERROR, style::ERROR_SOFT),
         Status::NeedDetails => ("자료 필요", style::ACCENT, style::ACCENT_SOFT),
+        Status::MissingPurchases => ("매입내역 부족", style::ACCENT, style::ACCENT_SOFT),
         Status::Check => ("입금 확인", Color32::from_rgb(128, 78, 0), Color32::from_rgb(255, 244, 200)),
         Status::Matched => ("정상", style::MUTED, Color32::TRANSPARENT),
     }
@@ -587,6 +605,7 @@ mod tests {
             &[("기타상사".into(), 900000), ("비씨카드".into(), 0), ("농협카드".into(), 36703)],
             date,
             [("농협카드", date, date + Months::new(1), 36703)],
+            [],
             None,
         )
         .unwrap();
@@ -626,6 +645,7 @@ mod tests {
             reverse: None,
             forward: None,
             scheduled: None,
+            late_cancels: vec![],
             issues: vec!["미확정".into()],
             payments: vec![],
             status: Status::NeedDetails,
@@ -639,6 +659,12 @@ mod tests {
         let line = summary(&[&card], true);
         assert!(line.contains("미지정 제외") && line.contains("100원") && line.contains("90원"));
         assert_eq!(reason(&card.status).0, "금액 차이");
+        card.late_cancels = vec![receivables::LateCancel {
+            trade: "2026-11-22".parse().unwrap(),
+            bought: "2026-12-18".parse().unwrap(),
+            amount: -1500,
+        }];
+        assert_eq!(late_lines(&[&card]), ["마감 뒤 취소 · 가카드 11/22 결제 · -1,500원 (12/18 매입)"]);
         let mut tab = Tab {
             manual: true,
             month: Some(date),

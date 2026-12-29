@@ -381,6 +381,7 @@ pub fn compare_payouts<'a>(
     balances: &[(String, i64)],
     month: NaiveDate,
     purchases: impl IntoIterator<Item = (&'a str, NaiveDate, NaiveDate, i64)>,
+    late: impl IntoIterator<Item = (&'a str, super::LateCancel)>,
     warning: Option<&str>,
 ) -> Result<Vec<Card>> {
     let end = Period::through_month_of(month)?.end;
@@ -398,6 +399,10 @@ pub fn compare_payouts<'a>(
             *amounts.entry(canonical(name)?).or_default().entry(trade).or_default() += net;
         }
     }
+    let mut cancels = BTreeMap::<String, Vec<super::LateCancel>>::new();
+    for (name, cancel) in late {
+        cancels.entry(canonical(name)?).or_default().push(cancel);
+    }
     ensure!(found, "저장된 자료에 선택한 달의 거래가 없습니다.");
     ensure!(!balances.is_empty(), "대조할 원장이 없습니다.");
     let mut order = Vec::new();
@@ -408,7 +413,8 @@ pub fn compare_payouts<'a>(
         ensure!(ledger.insert(name.clone(), *value).is_none(), "중복된 거래처입니다. {name}");
         order.push(name);
     }
-    order.extend(amounts.keys().filter(|name| !ledger.contains_key(*name)).cloned());
+    let known: BTreeSet<_> = amounts.keys().chain(cancels.keys()).cloned().collect();
+    order.extend(known.into_iter().filter(|name| !ledger.contains_key(name)));
     Ok(order
         .into_iter()
         .map(|name| {
@@ -432,6 +438,7 @@ pub fn compare_payouts<'a>(
                 _ => super::Status::Matched,
             };
             Card {
+                late_cancels: cancels.remove(&name).unwrap_or_default(),
                 name,
                 balance,
                 scheduled: Some(daily),

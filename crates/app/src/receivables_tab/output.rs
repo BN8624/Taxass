@@ -286,6 +286,7 @@ mod tests {
                     reverse: Some([(date + chrono::Days::new((i % 3) as u64), v)].into()),
                     forward: None,
                     scheduled: None,
+                    late_cancels: vec![],
                     payments: vec![],
                     issues: vec![],
                     status: Status::Matched,

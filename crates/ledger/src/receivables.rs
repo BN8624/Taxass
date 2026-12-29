@@ -11,6 +11,8 @@ pub enum Status {
     Matched,
     Check,
     NeedDetails,
+    /// 매입내역에 빠진 날이 있어 차액을 원장 차이로 볼 수 없음
+    MissingPurchases,
     Difference,
 }
 
@@ -29,6 +31,14 @@ pub struct Payment {
     pub sources: Vec<(Option<NaiveDate>, i64)>,
 }
 
+/// 월말까지 지급된 매출이 다음 달에 취소된 건. 그 달 잔액에는 없던 일이라 합계에 넣지 않는다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LateCancel {
+    pub trade: NaiveDate,
+    pub bought: NaiveDate,
+    pub amount: i64,
+}
+
 #[derive(Debug)]
 pub struct Card {
     pub name: String,
@@ -37,6 +47,7 @@ pub struct Card {
     pub forward: Option<Daily>,
     pub payments: Vec<Payment>,
     pub scheduled: Option<Daily>,
+    pub late_cancels: Vec<LateCancel>,
     pub issues: Vec<String>,
     pub status: Status,
 }
@@ -161,6 +172,16 @@ impl Book {
         } else {
             Status::Matched
         };
-        Card { name, balance: self.totals.map(|v| v[3]), reverse, forward, payments, scheduled, issues, status }
+        Card {
+            name,
+            balance: self.totals.map(|v| v[3]),
+            reverse,
+            forward,
+            payments,
+            scheduled,
+            late_cancels: vec![],
+            issues,
+            status,
+        }
     }
 }

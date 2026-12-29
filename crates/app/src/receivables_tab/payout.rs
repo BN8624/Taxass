@@ -1,5 +1,6 @@
 use anyhow::{Result, ensure};
 use cardsales::{
+    Approval, Record,
     archive::{Archive, Summary},
     credentials,
     fetch::{self, FetchJob, SyncOptions},
@@ -7,7 +8,7 @@ use cardsales::{
     settings,
 };
 use chrono::{Datelike, Months, NaiveDate};
-use ledger::receivables::{self, Card};
+use ledger::receivables::{self, Card, LateCancel, Status};
 use std::path::{Path, PathBuf};
 
 pub(super) type Balances = Vec<(String, i64)>;
@@ -60,6 +61,46 @@ pub(super) fn collect(db: &Path, id: Option<&str>, date: NaiveDate, full: bool) 
     account.storage_key()
 }
 
+/// 월말 뒤에 매입된 취소이고, 같은 승인번호의 원래 매출이 월말까지 지급됐으면 마감 뒤 취소다.
+/// 원래 매출을 찾지 못하거나 아직 지급 전이면 합계에 그대로 둔다.
+fn late_cancel(row: &Record, rows: &[Record], end: NaiveDate) -> Result<Option<LateCancel>> {
+    let amount = row.payout as i64;
+    let Approval::Known(number) = &row.approval_no else { return Ok(None) };
+    if amount >= 0 || row.purchase_date <= end || number.trim().is_empty() {
+        return Ok(None);
+    }
+    for sale in rows {
+        if sale.payout > 0.
+            && sale.approval_no == row.approval_no
+            && sale.card_no == row.card_no
+            && sale.card_company == row.card_company
+            && sale.trade_date == row.trade_date
+            && sale.pay_date.parse::<NaiveDate>()? <= end
+        {
+            return Ok(Some(LateCancel { trade: row.trade_date.parse()?, bought: row.purchase_date, amount }));
+        }
+    }
+    Ok(None)
+}
+
+/// 이어진 날은 묶어서 적는다. 예: 12/1~12/28, 12/30
+fn day_ranges(days: &[NaiveDate]) -> String {
+    let mut ranges: Vec<(NaiveDate, NaiveDate)> = vec![];
+    for &day in days {
+        match ranges.last_mut() {
+            Some((_, last)) if last.succ_opt() == Some(day) => *last = day,
+            _ => ranges.push((day, day)),
+        }
+    }
+    let text = |d: NaiveDate| format!("{}/{}", d.month(), d.day());
+    let shown = ranges.iter().take(3).map(|&(a, b)| if a == b { text(a) } else { format!("{}~{}", text(a), text(b)) });
+    let mut out = shown.collect::<Vec<_>>().join(", ");
+    if ranges.len() > 3 {
+        out += &format!(" 등 {}일", days.len());
+    }
+    out
+}
+
 fn compare(
     month: NaiveDate,
     balances: &[(String, i64)],
@@ -69,11 +110,18 @@ fn compare(
     has_unassigned: bool,
     groups: &super::Groups,
 ) -> Result<(Vec<Card>, String)> {
-    let rows = data
-        .records
-        .iter()
-        .map(|r| Ok((r.card_company.as_str(), r.trade_date.parse()?, r.pay_date.parse()?, r.payout as i64)))
-        .collect::<Result<Vec<_>>>()?;
+    let first = month.with_day(1).unwrap();
+    let end = (first + Months::new(1)).pred_opt().unwrap();
+    let (mut rows, mut late) = (vec![], vec![]);
+    for r in &data.records {
+        let name = r.card_company.as_str();
+        let trade: NaiveDate = r.trade_date.parse()?;
+        let cancel = if (first..=end).contains(&trade) { late_cancel(r, &data.records, end)? } else { None };
+        match cancel {
+            Some(cancel) => late.push((name, cancel)),
+            None => rows.push((name, trade, r.pay_date.parse()?, r.payout as i64)),
+        }
+    }
     let warning = if !data.unresolved.is_empty() {
         Some("재수집 시 사라진 거래가 있습니다. 변경 기록을 확인하세요.")
     } else if (data.manual || !data.missing.is_empty()) && !manual_confirmed {
@@ -83,7 +131,12 @@ fn compare(
     } else {
         None
     };
-    let mut cards = receivables::compare_payouts(balances, month, rows, warning)?;
+    let mut cards = receivables::compare_payouts(balances, month, rows, late, warning)?;
+    if !data.missing.is_empty() && !manual_confirmed {
+        for card in cards.iter_mut().filter(|c| c.status == Status::Difference && c.balance.is_some()) {
+            card.status = Status::MissingPurchases;
+        }
+    }
     if manual_ledger || has_unassigned {
         for card in &mut cards {
             card.issues.push(if has_unassigned {
@@ -101,7 +154,9 @@ fn compare(
         .filter(|c| groups.issuer(c))
         .map(|c| {
             let amounts = c.scheduled.as_ref().unwrap().iter().map(|(d, v)| (d.to_string(), *v)).collect::<Vec<_>>();
-            serde_json::json!({"name":c.name,"balance":c.balance,"payouts":amounts,"issues":c.issues})
+            let late = c.late_cancels.iter().map(|l| (l.trade.to_string(), l.bought.to_string(), l.amount));
+            let late = late.collect::<Vec<_>>();
+            serde_json::json!({"name":c.name,"balance":c.balance,"payouts":amounts,"late_cancels":late,"issues":c.issues})
         })
         .collect();
     Ok((cards, serde_json::to_string(&details)?))
@@ -117,7 +172,8 @@ pub(super) struct Panel {
     pub(super) groups: super::Groups,
     db: PathBuf,
     pub result: Option<super::Report>,
-    pub(super) has_unassigned: bool,
+    /// 거래처 미지정 전표·이월 차액의 합계. 없으면 None. 합계가 0원이면 잔액에 영향이 없어 판정을 낮추지 않는다.
+    pub(super) unassigned: Option<i64>,
     pub selected: Option<usize>,
     balances: Option<Balances>,
     partner: Option<PathBuf>,
@@ -168,7 +224,7 @@ impl Panel {
             online: false,
             preview: Default::default(),
             result: None,
-            has_unassigned: false,
+            unassigned: None,
             selected: None,
         };
         if let Err(e) = p.refresh() {
@@ -195,6 +251,12 @@ impl Panel {
             self.month,
             self.partner.as_deref(),
         )
+    }
+
+    /// 대조 결과 위에 보일 매입내역 누락 안내.
+    pub(super) fn missing_note(&self) -> Option<String> {
+        let data = self.data.as_ref().filter(|d| !d.missing.is_empty() && !(d.manual && self.confirmed))?;
+        Some(format!("{} 매입내역이 없습니다. 자동 수집을 먼저 하세요.", day_ranges(&data.missing)))
     }
 
     pub(super) fn uses_original(&self) -> bool {
@@ -241,7 +303,7 @@ impl Panel {
                     fresh,
                     confirmed,
                     self.company.is_none(),
-                    self.has_unassigned,
+                    self.unassigned.is_some_and(|net| net != 0),
                     &self.groups,
                 )?;
                 Ok(((cards, confirmed), details))
@@ -348,7 +410,7 @@ impl Panel {
                     self.invalidate();
                     self.company = None;
                     self.groups = Default::default();
-                    self.has_unassigned = false;
+                    self.unassigned = None;
                     self.linked = None;
                     self.id.clear();
                     self.balances = None;
@@ -624,6 +686,60 @@ mod tests {
         assert!(renamed.id.is_empty() && !renamed.busy());
         let other = Panel::with_database(path, None, month, Some(("0002".into(), "다른 업체".into())));
         assert!(other.id.is_empty() && !other.busy());
+        Ok(())
+    }
+
+    #[test]
+    fn late_cancels_and_missing_days_do_not_look_like_ledger_errors() -> Result<()> {
+        let date = |s: &str| s.parse::<NaiveDate>().unwrap();
+        let row = |approval: &str, trade: &str, bought: &str, due: &str, payout: f64| Record {
+            trade_date: trade.into(),
+            purchase_date: date(bought),
+            approval_no: approval.into(),
+            card_company: "비씨카드".into(),
+            card_no: "0000".into(),
+            card_type: String::new(),
+            sales_amount: payout,
+            fee: 0.,
+            payout,
+            pay_date: due.into(),
+        };
+        let sale = row("1", "2026-01-10", "2026-01-11", "2026-01-13", 500.);
+        let cancel = row("1", "2026-01-10", "2026-02-05", "2026-02-07", -500.);
+        let unpaid = row("2", "2026-01-31", "2026-02-01", "2026-02-03", 900.);
+        let mut data = Summary { records: vec![sale, cancel, unpaid], ..Default::default() };
+        let month = date("2026-01-01");
+        let run = |data: &Summary, balance| -> Result<Card> {
+            let balances = [("비씨카드".to_owned(), balance)];
+            Ok(compare(month, &balances, data, false, false, false, &Default::default())?.0.remove(0))
+        };
+        let card = run(&data, 900)?;
+        assert_eq!(card.status, Status::Matched);
+        let expected = LateCancel { trade: date("2026-01-10"), bought: date("2026-02-05"), amount: -500 };
+        assert_eq!(card.late_cancels, [expected]);
+        assert_eq!(run(&data, 800)?.status, Status::Difference);
+
+        data.missing = vec![date("2026-02-01"), date("2026-02-02"), date("2026-02-04")];
+        assert_eq!(run(&data, 800)?.status, Status::MissingPurchases);
+        assert_eq!(run(&data, 900)?.status, Status::Check);
+        assert_eq!(day_ranges(&data.missing), "2/1~2/2, 2/4");
+        data.missing.clear();
+
+        // 원래 매출이 월말 뒤에 지급되거나 승인번호가 다르거나 월말 전에 매입된 취소는 합계에 남는다.
+        for change in [
+            |d: &mut Summary| d.records[0].pay_date = "2026-02-02".into(),
+            |d: &mut Summary| d.records[1].approval_no = "9".into(),
+            |d: &mut Summary| d.records[1].purchase_date = "2026-01-31".parse().unwrap(),
+        ] {
+            let mut data = data.clone();
+            change(&mut data);
+            let card = run(&data, 900)?;
+            assert!(card.late_cancels.is_empty());
+            assert_eq!(
+                card.scheduled.unwrap()[&date("2026-01-10")],
+                if data.records[0].pay_date == "2026-02-02" { 0 } else { -500 }
+            );
+        }
         Ok(())
     }
 
