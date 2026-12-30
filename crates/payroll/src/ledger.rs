@@ -256,6 +256,44 @@ impl Settlement {
     }
 }
 
+/// 위하고 연말정산현황 엑셀의 한 사람
+pub(crate) struct Settled {
+    pub code: String,
+    pub name: String,
+    pub year: i32,
+    pub month: u32,
+    /// 급여총액(현). 비과세와 상여는 뺀 값이라 실제 받은 급여보다 크지 않다.
+    pub gross: i64,
+}
+
+impl Sheet {
+    /// 위하고 연말정산현황 모양의 사람들. 다른 모양이면 비어 있다.
+    pub(crate) fn settled(&self) -> Result<Vec<Settled>, String> {
+        let (no, code) = (self.header(1, "No"), self.header(1, "사원코드"));
+        let (name, month) = (self.header(2, "사원명"), self.header(3, "정산년월"));
+        let gross = self.header(1, "급여총액(현)");
+        if [no, code, name, month, gross].contains(&0) {
+            return Ok(vec![]);
+        }
+        let mut out = vec![];
+        for row in self.rows_after(3) {
+            if self.at(row, no).parse::<u32>().is_err() || self.at(row, code).is_empty() {
+                continue;
+            }
+            let (year, m) = parse_year_month(self.at(row + 2, month).trim(), self.date1904)
+                .ok_or_else(|| self.err(row + 2, "정산년월을 확인하세요."))?;
+            out.push(Settled {
+                code: self.at(row, code).into(),
+                name: self.at(row + 1, name).into(),
+                year,
+                month: m,
+                gross: self.money(row, gross, false)?,
+            });
+        }
+        Ok(out)
+    }
+}
+
 /// 같은 사원코드인지(앞의 0은 보지 않는다)
 pub(crate) fn same_code(a: &str, b: &str) -> bool {
     !a.is_empty() && !b.is_empty() && a.trim_start_matches('0') == b.trim_start_matches('0')

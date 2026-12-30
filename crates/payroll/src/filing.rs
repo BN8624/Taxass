@@ -1,8 +1,9 @@
 //! 로컬 급여 장부. 원본 엑셀, 주민번호, 브라우저 인증 정보는 저장하지 않는다.
 //! 신고기간은 지급 기준, 화면·엑셀의 행은 귀속 기준이다. 두 기준은 여기에서만 변환한다.
 
+use crate::ledger::same_code;
 use crate::source::Row;
-use crate::{Halves, INTEREST, Ledger, MONTHLY, SETTLEMENT, Settlement, Sheet, TYPES};
+use crate::{EXITS, Halves, INTEREST, Ledger, MONTHLY, SETTLEMENT, Settlement, Sheet, TYPES};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -827,6 +828,75 @@ impl Book {
     fn active(&self) -> &Data {
         self.draft.as_ref().map_or(&self.current, |d| &d.data)
     }
+    /// 위하고가 붙인 이름의 연말정산현황 엑셀은 계속근무자와 중도퇴사자의 표가 같다. 정산한 달 뒤에도 급여대장에 있으면
+    /// 전년도 연말정산이고 없으면 중도퇴사자다. 정산하고 바로 그만둔 사람은 급여총액이 올해 받은 급여보다 많으면
+    /// 전년도 1년치이므로 연말정산으로 본다. 가릴 수 없으면 넣지 않는다. 전년도 연말정산으로 바꾼 것이 있으면 true. [PAY-D37]
+    pub fn sort_settlement(&self, sheets: &mut [Sheet]) -> Result<bool> {
+        let l = self.ledger();
+        let mut paid: Vec<(String, String, [Option<i64>; 13])> = vec![];
+        let mut add = |code: &str, name: &str, month: usize, gross: i64| {
+            if code.is_empty() || name.is_empty() {
+                return;
+            }
+            match paid.iter_mut().find(|(c, n, _)| same_code(c, code) && n == name) {
+                Some(p) => p.2[month] = Some(gross),
+                None => {
+                    let mut months = [None; 13];
+                    months[month] = Some(gross);
+                    paid.push((code.into(), name.into(), months));
+                }
+            }
+        };
+        for e in &l.employees {
+            for (m, v) in e.months.iter().enumerate().skip(1) {
+                if let Some(v) = v {
+                    add(&e.code, &e.name, m, v.gross);
+                }
+            }
+        }
+        for s in sheets.iter().filter(|s| s.kind == TYPES[0] && s.payroll_year == l.year) {
+            let (code, name, gross) = (s.header(1, "사원코드"), s.header(1, "사원명"), s.need(2, "지급액계")?);
+            for row in s.rows_after(2).into_iter().filter(|r| !s.at(*r, name).is_empty()) {
+                add(s.at(row, code), s.at(row, name), s.month as usize, s.money(row, gross, false)?);
+            }
+        }
+        let later = |months: &[Option<i64>; 13], m: usize| months[m + 1..].iter().any(Option::is_some);
+        let mut sorted = false;
+        for s in sheets.iter_mut().filter(|s| s.kind == EXITS && s.payroll_year == 0) {
+            let people = s.settled()?;
+            // 전년도 연말정산은 2월까지 정산한다. 그 밖의 달이 있으면 중도퇴사자다.
+            if people.is_empty() || people.iter().any(|p| p.year != l.year || p.month > 2) {
+                continue;
+            }
+            let (mut annual, mut left, mut unknown) = (0, 0, 0);
+            for x in &people {
+                let m = x.month as usize;
+                // 앞 달 급여대장이 빠져 있으면 올해 받은 급여를 몰라 금액으로 가리지 않는다.
+                let whole = (1..=m).all(|k| paid.iter().any(|p| p.2[k].is_some()));
+                match paid.iter().find(|(c, n, _)| same_code(c, &x.code) && *n == x.name) {
+                    Some(p) if later(&p.2, m) || (whole && x.gross > p.2[..=m].iter().flatten().sum()) => annual += 1,
+                    Some(_) if paid.iter().any(|p| later(&p.2, m)) => left += 1,
+                    _ => unknown += 1,
+                }
+            }
+            if left == 0 && annual > unknown {
+                s.kind = SETTLEMENT;
+                s.payroll_year = l.year - 1;
+                s.employer = l.employer.clone();
+                sorted = true;
+            } else if annual > 0 || left <= unknown {
+                return Err(format!(
+                    "‘{}’이 전년도 연말정산현황인지 중도퇴사자 현황인지 급여대장으로 가릴 수 없습니다. 파일 이름을 연말정산현황이면 ‘{name}-연말정산-{}.xlsx’, 중도퇴사자이면 ‘{name}-중도퇴사자-{}.xlsx’로 바꿔 다시 넣으세요.",
+                    s.path.file_name().unwrap_or_default().to_string_lossy(),
+                    l.year - 1,
+                    l.year,
+                    name = safe_name(&l.employer),
+                ));
+            }
+        }
+        Ok(sorted)
+    }
+
     pub fn ledger(&self) -> &Ledger {
         &self.active().ledger
     }

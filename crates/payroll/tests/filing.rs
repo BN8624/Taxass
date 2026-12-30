@@ -908,6 +908,59 @@ fn the_settlement_status_file_names_the_leavers_and_their_months() {
     close(&mut db, &mut b, First);
 }
 
+// 위하고가 붙인 이름으로는 계속근무자와 중도퇴사자를 가릴 수 없어 급여대장과 비교한다. [PAY-D37]
+#[test]
+fn an_unnamed_settlement_status_is_sorted_by_who_is_still_paid() {
+    // 01은 12월까지, 02는 2월까지 급여대장에 있다.
+    let year: Vec<Sheet> = (1..=12).map(|m| salary_month(m, 2, 30)).collect();
+    let unnamed = |people: &[(&str, &str, &str)]| {
+        let mut s = settlement_status(people);
+        (s.path, s.payroll_year, s.employer) = (PathBuf::from("연말정산현황_20260101.xlsx"), 0, String::new());
+        s
+    };
+    let sort = |files: &[Sheet], people: &[(&str, &str, &str)]| {
+        let (mut db, mut b) = setup(false);
+        import(&mut db, &mut b, All, files, &[], &[]);
+        let mut sheets = vec![unnamed(people)];
+        b.sort_settlement(&mut sheets).map(|_| (sheets[0].kind, sheets[0].payroll_year))
+    };
+    let (stay, left) = (("1", "가상갑", "2024-02"), ("02", "가상을", "2024-02"));
+    let gone = ("77", "가상병", "2024-02");
+    assert_eq!(sort(&year, &[stay]).unwrap(), (payroll::SETTLEMENT, 2023));
+    assert_eq!(sort(&year, &[left]).unwrap(), (EXITS, 0));
+    assert_eq!(sort(&year, &[left, gone]).unwrap_err().matches("가릴 수 없습니다").count(), 1);
+    // 3월 이후에 정산한 사람이 있으면 전년도 연말정산이 아니다.
+    assert_eq!(sort(&year, &[("01", "가상갑", "2024-03")]).unwrap(), (EXITS, 0));
+    // 정산하고 바로 그만둔 사람의 급여총액이 올해 받은 급여(4,000원)보다 많으면 전년도 1년치다. 앞 달 대장이 빠지면 금액을 믿지 않는다.
+    let sort_paid = |files: &[Sheet], gross: &str| {
+        let (_, b) = setup(false);
+        let mut s = unnamed(&[stay, left]);
+        s.rows.get_mut(&10).unwrap().iter_mut().find(|(c, _)| *c == 3).unwrap().1 = gross.into();
+        let mut all = files.to_vec();
+        all.push(s);
+        b.sort_settlement(&mut all).map(|_| all.pop().unwrap().kind)
+    };
+    assert_eq!(sort_paid(&year, "4001").unwrap(), payroll::SETTLEMENT);
+    assert!(sort_paid(&year, "4000").is_err() && sort_paid(&year[1..], "4001").is_err());
+    // 섞여 있거나, 코드만 같은 다른 사람이거나, 2월 뒤 급여대장이 없으면 넣지 않고 이름을 알린다.
+    for (files, people) in [
+        (&year[..], vec![stay, left]),
+        (&year[..], vec![("01", "다른사람", "2024-02")]),
+        (&year[..2], vec![stay]),
+        (&[][..], vec![stay]),
+    ] {
+        let e = sort(files, &people).unwrap_err();
+        assert!(e.contains("-연말정산-2023.xlsx") && e.contains("-중도퇴사자-2024.xlsx"), "{e}");
+    }
+    // 이름으로 아는 파일은 그대로 두고, 함께 넣는 급여대장도 본다.
+    let (_, b) = setup(false);
+    let mut together = year.clone();
+    together.push(unnamed(&[stay]));
+    together.push(settlement_status(&[stay]));
+    assert!(b.sort_settlement(&mut together).unwrap());
+    assert_eq!((together[12].kind, together[13].kind), (payroll::SETTLEMENT, EXITS));
+}
+
 #[test]
 fn with_deferred_pay_the_settlement_month_is_one_month_after_the_exit() {
     let (mut db, mut b) = setup(true);

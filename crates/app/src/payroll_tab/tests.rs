@@ -1286,6 +1286,43 @@ fn last_years_settlement_comes_with_the_leavers_and_never_blocks_them() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+// 위하고가 붙인 이름 그대로 넣는 연말정산현황. [PAY-D37]
+#[test]
+fn a_settlement_file_with_the_sites_own_name_goes_in_as_last_years() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("연말정산현황_20260101120000.xlsx");
+    let mut book = rust_xlsxwriter::Workbook::new();
+    let sheet = book.add_worksheet();
+    let rows: [[&str; 7]; 9] = [
+        ["No", "사원코드", "급여총액(현)", "총급여", "제출비과세(현)", "주현소득세", "차감소득세"],
+        ["", "사원명", "", "", "", "", "차감지방소득세"],
+        ["", "정산년월", "", "", "제출비과세(종전+납세)", "", ""],
+        ["1", "101", "9000", "9000", "0", "500", "-100"],
+        ["", "가상일", "", "", "", "", "-10"],
+        ["", "2024-02", "", "", "0", "", ""],
+        ["", "총  계", "9000", "9000", "0", "500", "-100"],
+        ["", "", "", "", "", "", "-10"],
+        ["", "1명", "", "", "0", "", ""],
+    ];
+    for (r, row) in rows.iter().enumerate() {
+        sheet.write_row(r as u32, 0, *row).unwrap();
+    }
+    book.save(&path).unwrap();
+    let mut t = tab();
+    let before = t.selected().unwrap().version();
+    t.import(vec![path.clone()], None);
+    assert!(t.error.contains("가상상사-연말정산-2023.xlsx"), "{}", t.error);
+    assert_eq!((t.selected().unwrap().version(), t.queued.sheets.len()), (before, 1));
+    t.import((1..=12).map(sal).collect(), None);
+    assert!(t.error.is_empty(), "{}", t.error);
+    t.import(vec![path], None);
+    assert!(t.error.is_empty(), "{}", t.error);
+    let l = t.selected().unwrap().ledger();
+    let s = l.settlement.as_ref().unwrap();
+    assert_eq!((s.people, s.pay, s.tax, s.local), (1, 9000, -100, -10));
+    assert!(!l.exits_given);
+}
+
 // [PAY-D20]
 #[test]
 fn the_return_window_compares_without_touching_the_book_or_the_checkbox() {

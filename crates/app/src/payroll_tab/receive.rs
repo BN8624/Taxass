@@ -316,6 +316,13 @@ impl PayrollTab {
         } else {
             ""
         };
+        let mut sheets = self.queued.sheets.clone();
+        let sorted = b.sort_settlement(&mut sheets)?;
+        let extra = if sorted {
+            format!("{extra}\n급여대장과 비교해 전년도 연말정산현황으로 보았습니다.")
+        } else {
+            extra.to_string()
+        };
         let files = self.queued_names();
         if (ask || mapped)
             && !confirm(
@@ -338,8 +345,7 @@ impl PayrollTab {
         let year = self.selected()?.ledger().year;
         let zero = files.sheets.iter().filter(|s| s.zero_pay());
         let zero = zero.map(|s| if s.payroll_year < year { 0 } else { s.month }).collect();
-        let result =
-            self.change(Change::Import(self.period, Batch { files: &files.sheets, mapped, ..Default::default() }));
+        let result = self.change(Change::Import(self.period, Batch { files: &sheets, mapped, ..Default::default() }));
         if result.is_err() {
             self.queued = files;
         } else {
