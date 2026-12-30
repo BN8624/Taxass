@@ -393,6 +393,13 @@ pub(crate) fn green_columns(kind: &str) -> [bool; 2] {
     ]
 }
 
+fn zero_purchase_ref<'a>(form: Form, refs: &'a HashMap<&str, Refs>) -> Option<&'a String> {
+    if form == Form::Classic {
+        return None;
+    }
+    refs.get(EXEMPT)?.get(&("영세".to_string(), "supply".to_string()))
+}
+
 fn render_summary(
     out: &mut Out<'_>,
     top: usize,
@@ -438,8 +445,13 @@ fn render_summary(
             "fixed" => {
                 (f(format!("={}", r(PURCHASE, "고정", "supply"))), f(format!("={}", r(PURCHASE, "고정", "tax"))))
             }
+            // 영세율 매입이 없으면 전에 저장한 결과와 같은 수식이어야 신고서 대조가 읽는다. [VAT-D08]
             "invoice" => {
-                (f(format!("={}", r(PURCHASE, "계", "supply"))), f(format!("=ROUNDDOWN({}*0.1,0)", s("invoice"))))
+                let taxed = r(PURCHASE, "계", "supply");
+                match zero_purchase_ref(result.form, refs) {
+                    Some(zero) => (f(format!("={taxed}+{zero}")), f(format!("=ROUNDDOWN({taxed}*0.1,0)"))),
+                    None => (f(format!("={taxed}")), f(format!("=ROUNDDOWN({}*0.1,0)", s("invoice")))),
+                }
             }
             "card" => {
                 let (block, label) = match result.form {

@@ -213,6 +213,14 @@ pub(super) fn read(bytes: &[u8]) -> Result<Summary, String> {
         }
     }
     let specs = crate::export::summary_rows(&reference, limited);
+    // 영세율 매입을 요약에 넣기 전에 저장한 결과는 (10)·(16)·(18)이 모자라 비교하지 않는다. [VAT-D08]
+    if let Some(i) = specs.iter().position(|(key, _, _)| *key == "invoice") {
+        let at = (3 + i as u32, col + 1);
+        let rule = formula(&rules, at);
+        if rule.split_once('+').is_some_and(|(taxed, _)| formula(&forms, at) == taxed) {
+            return Err("영세율 매입이 요약에서 빠진 예전 결과입니다. 원장에서 집계표를 다시 생성하세요.".into());
+        }
+    }
     let mut green = HashSet::new();
     for (i, (_, _, kind)) in specs.iter().enumerate() {
         for (j, editable) in crate::export::green_columns(kind).into_iter().enumerate() {
@@ -321,6 +329,63 @@ mod tests {
         assert_eq!(open(&result), [("위하고 월계 대조".to_string(), "가상 설명".to_string())]);
     }
 
+    fn with_sheet(bytes: &[u8], edit: impl Fn(&str) -> String) -> Vec<u8> {
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..archive.len() {
+            let mut file = archive.by_index(i).unwrap();
+            let name = file.name().unwrap().to_string();
+            let mut data = Vec::new();
+            file.read_to_end(&mut data).unwrap();
+            if name == "xl/worksheets/sheet1.xml" {
+                data = edit(&String::from_utf8(data).unwrap()).into_bytes();
+            }
+            out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut out, &data).unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn zero_rated_purchase_invoice_adds_supply_but_no_tax() {
+        let buy = |n: u32, kind: &str, supply: i64, tax: i64, code: &str| crate::Transaction {
+            row_id: format!("S:{n}"),
+            source_row: n,
+            division: "매입".into(),
+            supply_amount: supply.into(),
+            tax_amount: tax.into(),
+            total_amount: (supply + tax).into(),
+            original_type: kind.into(),
+            account_code: code.into(),
+            ..large_card_sales().rows[0].t.clone()
+        };
+        let company = CompanySettings::basic("가상상사", "기본").unwrap();
+        let taxed = [buy(1, "과세", 1005, 100, "146"), buy(2, "과세", 1000, 100, "208")];
+        let mut rows = taxed.to_vec();
+        rows.extend([buy(3, "영세", 700, 0, "146"), buy(4, "면세", 5000, 0, "811"), buy(5, "카영", 90, 0, "146")]);
+        let result = process_transactions(&rows, &company, None).unwrap();
+        assert!(result.validation_passed);
+        let bytes = crate::workbook_bytes(&result).unwrap();
+        let review = read(&bytes).unwrap();
+        for (key, label, supply, tax) in [
+            ("general", "일반", 1705, 100),
+            ("fixed", "고정", 1000, 100),
+            ("invoice", "세금계산서 계", 2705, 200),
+            ("purchase", "매입계", 2705, 200),
+        ] {
+            let want = [Decimal::from(supply), Decimal::from(tax)];
+            assert_eq!([result.summary_value(key, false), result.summary_value(key, true)], want, "{label}");
+            assert_eq!(review.amounts[label], want.map(Ok), "{label}");
+        }
+
+        // 영세율 매입을 빼고 저장하던 결과는 비교하지 않고, 영세율이 없는 예전 결과는 그대로 읽는다.
+        let sum = Regex::new(r"<f>([A-Z]+\d+)\+[A-Z]+\d+</f>").unwrap();
+        let old = with_sheet(&bytes, |text| sum.replace_all(text, "<f>$1</f>").into_owned());
+        assert!(read(&old).is_err_and(|e| e.contains("영세율 매입이 요약에서 빠진 예전 결과")));
+        let plain = crate::workbook_bytes(&process_transactions(&taxed, &company, None).unwrap()).unwrap();
+        assert_eq!(read(&plain).unwrap().amounts["일반"], [Ok(Decimal::from(1005)), Ok(Decimal::from(100))]);
+    }
+
     /// 저장한 파일의 녹색 칸에 사용자가 숫자를 넣은 것처럼 만든다.
     fn with_prior_credit(bytes: &[u8], amount: i64) -> Vec<u8> {
         let mut book = Xlsx::new(Cursor::new(bytes)).unwrap();
@@ -332,22 +397,10 @@ mod tests {
         let start = sheet.start().unwrap();
         let at = address((start.0 + r as u32, start.1 + c as u32 + 2));
         let cell = Regex::new(&format!(r#"<c r="{at}"( s="\d+")?/>"#)).unwrap();
-        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        for i in 0..archive.len() {
-            let mut file = archive.by_index(i).unwrap();
-            let name = file.name().unwrap().to_string();
-            let mut data = Vec::new();
-            file.read_to_end(&mut data).unwrap();
-            if name == "xl/worksheets/sheet1.xml" {
-                let text = String::from_utf8(data).unwrap();
-                assert_eq!(cell.find_iter(&text).count(), 1, "{at}");
-                data = cell.replace(&text, format!(r#"<c r="{at}"$1><v>{amount}</v></c>"#)).into_owned().into_bytes();
-            }
-            out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
-            std::io::Write::write_all(&mut out, &data).unwrap();
-        }
-        out.finish().unwrap().into_inner()
+        with_sheet(bytes, |text| {
+            assert_eq!(cell.find_iter(text).count(), 1, "{at}");
+            cell.replace(text, format!(r#"<c r="{at}"$1><v>{amount}</v></c>"#)).into_owned()
+        })
     }
 
     #[test]

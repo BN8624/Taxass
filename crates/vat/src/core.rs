@@ -632,8 +632,14 @@ fn summary(
     let z = Decimal::ZERO;
     let tenth = Decimal::new(1, 1);
     let one_one = Decimal::new(11, 1);
-    let invoice_supply = cell_total(cells, PURCHASE, &sum_labels(PURCHASE, "계"), "supply");
-    let invoice_tax = d0(invoice_supply * tenth);
+    let taxed_supply = cell_total(cells, PURCHASE, &sum_labels(PURCHASE, "계"), "supply");
+    // 영세율 매입 세금계산서는 공급가액만 신고서 (10)에 들고 세액은 0이라 10%를 셈하는 금액에는 넣지 않는다. 원본 모양에는 없다. [VAT-D08]
+    let zero_purchase = match form {
+        Form::Current => cell_total(cells, EXEMPT, &["영세"], "supply"),
+        Form::Classic => z,
+    };
+    let invoice_supply = taxed_supply + zero_purchase;
+    let invoice_tax = d0(taxed_supply * tenth);
     let fixed_supply = cell_total(cells, PURCHASE, &["고정"], "supply");
     let fixed_tax = cell_total(cells, PURCHASE, &["고정"], "tax");
     let card_total = |field: &str| -> Decimal {

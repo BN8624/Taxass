@@ -88,9 +88,12 @@ fn new_form_keeps_every_amount_of_the_original_form() {
             let old = process_classic(&rows, &settings, Some(period)).unwrap();
             let label = new.profile.exempt_label;
             let moved = cell(&new, CARD_EXEMPT, label).1 + cell(&new, CASH_EXEMPT, label).1;
+            // 영세율 매입 공급가액은 새 모양에만 든다. [VAT-D08]
+            let zero = cell(&new, EXEMPT, "영세").1;
             for (a, b) in new.summary.iter().zip(&old.summary) {
                 assert_eq!(a.key, b.key);
-                let more = i64::from(matches!(a.key, "deemed" | "purchase") && new.profile.has_input("의제")) * moved;
+                let more = i64::from(matches!(a.key, "deemed" | "purchase") && new.profile.has_input("의제")) * moved
+                    + i64::from(matches!(a.key, "general" | "invoice" | "purchase")) * zero;
                 assert_eq!(a.supply, b.supply.map(|v| v + Decimal::from(more)), "{industry} {}", a.key);
                 assert_eq!(a.tax, b.tax, "{industry} {}", a.key);
             }
