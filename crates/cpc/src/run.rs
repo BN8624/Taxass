@@ -284,13 +284,11 @@ pub fn prepare_file(req: &Request, path: &Path, cancelled: &dyn Fn() -> bool) ->
     }
 }
 
-/// 목표 달이 모두 같은 해의 조회 범위 안에 온전히 드는지. 마지막 거래일로 판단하지 않는다(거래 없는 달은 정상이다).
-fn covers((from, to): (NaiveDate, NaiveDate), p: &Period) -> bool {
-    (from.year()..=to.year()).any(|y| {
-        let first = NaiveDate::from_ymd_opt(y, p.start_month, 1);
-        let last = NaiveDate::from_ymd_opt(y, p.end_month, 1).and_then(|d| d.checked_add_months(Months::new(1)));
-        first.zip(last).is_some_and(|(a, b)| from <= a && b.pred_opt().is_some_and(|b| b <= to))
-    })
+/// 목표 달이 그 해의 조회 범위 안에 온전히 드는지. 마지막 거래일로 판단하지 않는다(거래 없는 달은 정상이다).
+fn covers((from, to): (NaiveDate, NaiveDate), y: i32, p: &Period) -> bool {
+    let first = NaiveDate::from_ymd_opt(y, p.start_month, 1);
+    let last = NaiveDate::from_ymd_opt(y, p.end_month, 1).and_then(|d| d.checked_add_months(Months::new(1)));
+    first.zip(last).is_some_and(|(a, b)| from <= a && b.pred_opt().is_some_and(|b| b <= to))
 }
 
 fn process(
@@ -311,14 +309,26 @@ fn process(
 
     let covered = req.covered.or(table.period);
     let targets = || req.periods.iter().filter(|p| p.amount > 0);
-    if let Some((from, to)) = covered
-        && let Some(p) = targets().find(|p| !covers((from, to), p))
-    {
-        return Err(format!(
-            "목표 기간 {}이 자료의 조회 범위({from} ~ {to})를 벗어나 계산하지 않습니다. 그 기간까지 조회한 자료로 다시 산출하세요.",
-            month_range(p.start_month, p.end_month)
-        ));
-    }
+    // 조회 범위를 확인한 해와 배분하는 해가 같아야 한다. 목표 기간을 모두 덮는 해가 하나일 때만 그 해로 정한다. [CPC-D02]
+    let covered_year = match covered {
+        None => None,
+        Some((from, to)) => {
+            let years = from.year()..=to.year();
+            if let Some(p) = targets().find(|p| !years.clone().any(|y| covers((from, to), y, p))) {
+                return Err(format!(
+                    "목표 기간 {}이 자료의 조회 범위({from} ~ {to})를 벗어나 계산하지 않습니다. 그 기간까지 조회한 자료로 다시 산출하세요.",
+                    month_range(p.start_month, p.end_month)
+                ));
+            }
+            let whole: Vec<i32> = years.filter(|y| targets().all(|p| covers((from, to), *y, p))).collect();
+            let [year] = whole[..] else {
+                return Err(format!(
+                    "자료의 조회 범위({from} ~ {to})에서 목표 기간의 연도를 하나로 정할 수 없어 계산하지 않습니다. 한 해만 조회한 자료로 다시 산출하세요."
+                ));
+            };
+            Some(year)
+        }
+    };
 
     let order = parse::detect_date_order(table.rows.iter().map(|r| table.cell(r, date_col)));
     logs.push(match order {
@@ -392,15 +402,19 @@ fn process(
             g.date
         ));
     }
-    let mode_year = parse::mode_year(groups.iter().map(|g| g.date));
+    let year = covered_year.or_else(|| parse::mode_year(groups.iter().map(|g| g.date)));
     let before = groups.len();
-    groups.retain(|g| Some(g.date.year()) == mode_year);
+    groups.retain(|g| Some(g.date.year()) == year);
     let excluded = before - groups.len();
     if excluded > 0 {
-        logs.push(format!("⚠️ 최빈 연도({})와 다른 연도 {excluded}건 제외", mode_year.unwrap_or_default()));
+        let basis = if covered_year.is_some() { "목표 연도" } else { "최빈 연도" };
+        logs.push(format!("⚠️ {basis}({})와 다른 연도 {excluded}건 제외", year.unwrap_or_default()));
     }
     if groups.is_empty() {
-        return Err("유효한 데이터 없음".into());
+        return Err(match covered_year {
+            Some(y) => format!("{y}년에 배분할 원본 날짜가 없습니다."),
+            None => "유효한 데이터 없음".into(),
+        });
     }
 
     let mut notes = vec![];

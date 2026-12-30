@@ -421,6 +421,64 @@ mod tests {
         assert!(unknown.notes.iter().any(|n| n.contains("조회 범위 미확인")));
     }
 
+    // [CPC-D02]
+    #[test]
+    fn targets_are_distributed_only_in_the_year_the_period_covers() {
+        let run = |title: &str, dates: &[&str], periods: &[(u32, u32)]| {
+            let mut wb = Workbook::new();
+            let ws = wb.add_worksheet();
+            ws.write_row(0, 0, [title]).unwrap();
+            ws.write_row(1, 0, ["전표일자", "합계"]).unwrap();
+            for (i, date) in dates.iter().enumerate() {
+                ws.write_row(i as u32 + 2, 0, [*date, "200000"]).unwrap();
+            }
+            let table = source_sheet(&wb.save_to_buffer().unwrap()).unwrap();
+            let period = |&(start_month, end_month)| crate::run::Period { start_month, end_month, amount: 100_000 };
+            let req = crate::run::Request {
+                file_name: "a.xlsx".into(),
+                taxable: true,
+                periods: periods.iter().map(period).collect(),
+                covered: None,
+                unit_250: false,
+                unit: 1000,
+                min_amount: 0,
+                max_amount: 0,
+                item: String::new(),
+                tax_code: "17".into(),
+                base_account: String::new(),
+                other_account: String::new(),
+            };
+            let year = |row: &Vec<crate::run::OutCell>| match row[0] {
+                crate::run::OutCell::Int(y) => y,
+                _ => panic!("연도 칸"),
+            };
+            crate::run::run(&req, &table, &|| false)
+                .outcome
+                .map(|out| (out.sum, out.rows.iter().map(year).collect::<std::collections::BTreeSet<_>>()))
+                .map_err(|e| e.message().to_string())
+        };
+        let second = &[(7, 12)][..];
+        // 다른 해의 거래가 더 많아도 조회기간이 덮는 해에만 나눈다.
+        let mixed = &["2025-10-05", "2025-10-20", "2025-11-07", "2026-08-05"][..];
+        assert_eq!(run("조회기간 2025-10-01 ~ 2026-12-31", mixed, second).unwrap(), (100_000, [2026].into()));
+        assert_eq!(
+            run("조회기간 2025-07-01 ~ 2026-10-31", &["2025-08-05", "2026-08-05", "2026-09-05"], second).unwrap(),
+            (100_000, [2025].into())
+        );
+        let one = &["2026-08-05", "2026-09-05"][..];
+        assert_eq!(run("조회기간 2026-01-01 ~ 2026-12-31", one, second).unwrap(), (100_000, [2026].into()));
+        // 덮는 해에 거래가 없으면 다른 해로 옮겨 나누지 않는다.
+        assert!(run("조회기간 2025-10-01 ~ 2026-12-31", &mixed[..3], second).unwrap_err().contains("2026년"));
+        // 덮는 해가 둘이거나, 기간마다 덮는 해가 다르면 계산하지 않는다.
+        for (title, periods) in
+            [("조회기간 2025-01-01 ~ 2026-12-31", second), ("조회기간 2025-10-01 ~ 2026-03-31", &[(1, 3), (10, 12)])]
+        {
+            let why = run(title, &["2025-10-05", "2026-02-05"], periods).unwrap_err();
+            assert!(why.contains("연도를 하나로 정할 수 없어"), "{why}");
+        }
+        assert!(run("조회기간 2025-10-01 ~ 2026-11-30", mixed, second).unwrap_err().contains("벗어나"));
+    }
+
     #[test]
     fn header_names_like_sheetjs() {
         let table = Table::from_grid(vec![
