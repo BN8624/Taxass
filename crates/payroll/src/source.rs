@@ -352,17 +352,22 @@ impl Sheet {
         parse_won(t).ok_or_else(|| self.err(row, &format!("원 단위 금액을 확인하세요 ({}열).", col_name(col))))
     }
 
-    /// 사원만 있고 수당·공제·차인지급액이 모두 0이거나 빈칸인 급여대장. 못 읽은 값이나 빈 지급액계는 0으로 보지 않는다. [EXT-D03]
+    /// 사원만 있고 수당·공제·차인지급액이 모두 0인 급여대장. 집계에 꼭 필요한 제목이 없거나 못 읽은 값이 있으면 아니다.
+    /// 지급액계·소득세·지방소득세는 사람마다 0이라고 적혀 있어야 하고, 나머지 칸과 합계 줄의 세금은 빈칸이어도 된다. [EXT-D03]
     pub fn zero_pay(&self) -> bool {
-        let total = self.header(2, "지급액계");
-        if self.kind != MONTHLY || total == 0 {
+        let [code, name] = ["사원코드", "사원명"].map(|h| self.header(1, h));
+        let [total, income, local] = ["지급액계", "소득세", "지방소득세"].map(|h| self.header(2, h));
+        if self.kind != MONTHLY || [code, name, total, income, local].contains(&0) {
             return false;
         }
         let rows = self.rows_after(2);
+        let written = |r: u32, c: u32| {
+            c == total || ([income, local].contains(&c) && self.at(r, code).replace(' ', "") != "합계")
+        };
         let named = self.rows.get(&2).into_iter().flatten().filter(|(_, v)| !v.trim().is_empty()).map(|(c, _)| *c);
         let columns: Vec<u32> = named.chain([self.header(1, "차인지급액")]).filter(|c| *c > 0).collect();
         !rows.is_empty()
-            && rows.iter().all(|&r| columns.iter().all(|&c| self.money(r, c, c == total).is_ok_and(|v| v == 0)))
+            && rows.iter().all(|&r| columns.iter().all(|&c| self.money(r, c, written(r, c)).is_ok_and(|v| v == 0)))
     }
 
     /// 데이터 행 번호(머리글 `after`행 다음부터)

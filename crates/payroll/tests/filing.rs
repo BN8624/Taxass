@@ -654,18 +654,85 @@ fn a_payroll_with_only_zero_amounts_counts_as_no_pay() {
         let mut s = mock(MONTHLY, 6, 0);
         for row in [3, 4] {
             let cells = s.rows.get_mut(&row).unwrap();
-            (cells[2].1, cells[3].1, cells[4].1) = (total.into(), tax.into(), "".into());
+            (cells[2].1, cells[3].1, cells[4].1) = (total.into(), tax.into(), "0".into());
         }
         s
     };
-    assert!(with("0", "").zero_pay());
-    assert!(!with("0", "-10").zero_pay() && !with("", "").zero_pay() && !with("0", "모름").zero_pay());
+    assert!(with("0", "0").zero_pay());
+    for (total, tax) in [("0", "-10"), ("", "0"), ("0", ""), ("0", "모름"), ("모름", "0"), ("10", "0")] {
+        assert!(!with(total, tax).zero_pay(), "{total:?} {tax:?}");
+    }
+    // 합계 줄의 0은 빈칸으로 오기도 하고, 해당 없는 수당은 비어 있을 수 있다.
+    let mut blank = with("0", "0");
+    let cells = blank.rows.get_mut(&4).unwrap();
+    (cells[3].1, cells[4].1) = ("".into(), "".into());
+    blank.rows.get_mut(&2).unwrap().push((7, "식대".into()));
+    assert!(blank.zero_pay());
+    blank.rows.get_mut(&3).unwrap().push((7, "모름".into()));
+    assert!(!blank.zero_pay(), "나머지 칸도 못 읽은 값은 0이 아니다");
 
     let (mut db, mut b) = setup(false);
     import(&mut db, &mut b, First, &[mock(MONTHLY, 5, 1000), mock(MONTHLY, 6, 1000)], &[], &[]);
-    import(&mut db, &mut b, First, &[with("0", "")], &[], &[]);
+    let put = |db: &mut Store, b: &mut Book, s: Sheet| {
+        db.change(b, Change::Import(First, Batch { files: &[s], mapped: true, ..Default::default() }))
+    };
+    // 필요한 제목이 빠지면 막고 있던 급여를 그대로 둔다. 제목 없는 열의 금액을 0원으로 지나치지 않는다.
+    let before = (b.version(), b.ledger().v[6]);
+    for (row, name) in [(1, "사원명"), (2, "소득세"), (2, "지방소득세")] {
+        for hidden in ["0", "500"] {
+            let mut s = with("0", "0");
+            let at = s.header(row, name);
+            s.rows.get_mut(&row).unwrap().retain(|(c, _)| *c != at);
+            if row == 2 {
+                s.rows.get_mut(&3).unwrap().iter_mut().find(|(c, _)| *c == at).unwrap().1 = hidden.into();
+            }
+            let why = put(&mut db, &mut b, s).unwrap_err();
+            assert!(why.contains(name), "{why}");
+            assert!((b.version(), b.ledger().v[6]) == before && b.status()[0][6] == Status::Data);
+        }
+    }
+    put(&mut db, &mut b, with("0", "0")).unwrap();
     assert_eq!((b.status()[0][5], b.status()[0][6]), (Status::Data, Status::Empty));
     assert_eq!((b.ledger().v[6][2], b.ledger().v[6][3]), (Some(0), Some(0)));
+}
+
+// [EXT-D03]
+#[test]
+fn a_zero_payroll_never_replaces_the_prior_december_or_a_closed_month() {
+    let zero = |year: i32, m: u32| {
+        let mut s = mock(MONTHLY, m, 0);
+        s.payroll_year = year;
+        for row in [3, 4] {
+            let cells = s.rows.get_mut(&row).unwrap();
+            (cells[3].1, cells[4].1) = ("0".into(), "0".into());
+        }
+        s
+    };
+    let put = |db: &mut Store, b: &mut Book, files: &[Sheet]| {
+        db.change(b, Change::Import(All, Batch { files, mapped: true, ..Default::default() }))
+    };
+    let (mut db, mut b) = setup(true);
+    put(&mut db, &mut b, &[zero(2023, 12), mock(MONTHLY, 1, 1000)]).unwrap();
+    assert_eq!((b.status()[0][0], b.status()[0][1]), (Status::Missing, Status::Data), "함께 넣은 달은 그대로 넣는다");
+    assert!(b.missing(All).unwrap().contains(&0) && !b.ledger().has_prior_december());
+
+    let mut prior = mock(MONTHLY, 12, 1000);
+    prior.payroll_year = 2023;
+    put(&mut db, &mut b, &[prior]).unwrap();
+    let kept = b.ledger().v[0];
+    assert!(b.status()[0][0] == Status::Data && kept.contains(&Some(1000)), "{kept:?}");
+    put(&mut db, &mut b, &[zero(2023, 12)]).unwrap();
+    assert!(b.status()[0][0] == Status::Data && b.ledger().v[0] == kept, "있던 전년도 12월을 지우지 않는다");
+
+    // 익월지급 상반기는 전년도 12월부터 5월까지다.
+    let half: Vec<Sheet> = (2..=5).map(|m| mock(MONTHLY, m, 1000)).collect();
+    import(&mut db, &mut b, First, &half, &[], &[1, 2, 3, 4, 5, 6]);
+    close(&mut db, &mut b, First);
+    let closed = (b.version(), b.ledger().v);
+    for s in [zero(2023, 12), zero(2024, 3)] {
+        assert!(put(&mut db, &mut b, &[s]).unwrap_err().contains("마감"));
+        assert!((b.version(), b.ledger().v) == closed && b.status()[0][3] == Status::Data);
+    }
 }
 
 #[test]

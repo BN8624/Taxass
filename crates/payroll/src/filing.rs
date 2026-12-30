@@ -589,8 +589,11 @@ impl Data {
                         "마감·범위 밖·중복 급여가 있습니다. 해당 월을 제외하거나 수정 모드를 선택하세요.".into()
                     );
                 }
-                // 사람이 넣은 0원 대장도 그 달 급여 없음이다. 전년도 12월은 없음으로 단정하지 않는다. [EXT-D03]
-                if m > 0 && s.zero_pay() {
+                // 사람이 넣은 0원 대장도 그 달 급여 없음이다. 전년도 12월은 없음으로 단정하지 않아, 있던 자료나 미입력을 그대로 둔다. [EXT-D03]
+                if s.zero_pay() {
+                    if m == 0 {
+                        continue;
+                    }
                     self.salary.remove(&m);
                     self.status[0][m] = Status::Empty;
                 } else {

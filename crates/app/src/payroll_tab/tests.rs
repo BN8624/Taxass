@@ -906,6 +906,15 @@ fn a_received_payroll_with_only_zero_amounts_is_no_pay() {
     t.manual(false).unwrap();
     assert_eq!(t.selected().unwrap().status()[0][7], Status::Empty);
     assert!(t.zero_pay_text().unwrap().starts_with("7월 급여대장은"), "직접 넣은 파일도 알린다");
+
+    // 직접 넣은 전년도 12월 0원 대장도 받은 것처럼 미입력으로 두고 알린다.
+    let mut t = tab();
+    (t.semiannual, t.deferred) = (true, true);
+    t.open_book(employee("002"), 2024).unwrap();
+    t.queued.sheets = vec![payroll::Sheet::read(&zero("가상상사-202312.xlsx")).unwrap()];
+    t.manual(false).unwrap();
+    assert_eq!(t.selected().unwrap().status()[0][0], Status::Missing);
+    assert!(t.zero_pay_text().unwrap().starts_with("전년도 12월 급여대장은"));
     TODAY.with(|t| t.set(None));
     std::fs::remove_dir_all(dir).unwrap();
 }
