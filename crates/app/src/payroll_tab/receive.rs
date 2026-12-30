@@ -670,6 +670,8 @@ impl PayrollTab {
             prior_daily.clear();
         }
         let daily_none = want_daily && daily_state == Some("none");
+        // 도우미는 전년도·열린 연도·과거데이터로 모두 물어 비었을 때만 none이라 답한다. 사람이 넣어 둔 자료는 지우지 않는다.
+        let empty_prior_daily = daily_none && b.prior_daily_missing(self.period);
         let daily_failed = want_daily && !daily_none && prior_daily.is_empty();
         // 옛 도우미는 답하지 않는다. 못 받아도 나머지는 그대로 반영하고 알리기만 한다. [PAY-D21]
         let want_settlement = self.fetch.settlement;
@@ -786,8 +788,13 @@ impl PayrollTab {
         }
         if daily_none {
             self.fetch.log.push((
-                "위하고에 전년도 12월 일용직이 없거나 금액이 모두 0입니다. 위하고를 전년도로 바꿔 확인하세요. 실제로 없었으면 ‘전년도 12월 일용직 없음으로 확인’을 누르세요.".into(),
-                true,
+                if empty_prior_daily {
+                    "위하고에 전년도 12월 일용직이 없거나 금액이 모두 0이라 없음으로 넣었습니다."
+                } else {
+                    "위하고에 전년도 12월 일용직이 없거나 금액이 모두 0이지만, 장부에 있던 전년도 12월 일용직은 그대로 두었습니다."
+                }
+                .into(),
+                false,
             ));
         }
         if !later.is_empty() {
@@ -799,7 +806,7 @@ impl PayrollTab {
                 false,
             ));
         }
-        if files.is_empty() && empty.is_empty() && types.is_empty() {
+        if files.is_empty() && empty.is_empty() && types.is_empty() && !empty_prior_daily {
             self.retry = retry;
             self.tell_zero_pay(zero);
             if self.retry.is_none() && (!waiting.is_empty() || daily_none) {
@@ -816,9 +823,9 @@ impl PayrollTab {
                 files: &files,
                 empty_pay: &empty,
                 empty_types: &types,
+                empty_prior_daily,
                 mapped: true,
                 both_residences: true,
-                ..Default::default()
             },
         ))?;
         self.tell_zero_pay(zero);

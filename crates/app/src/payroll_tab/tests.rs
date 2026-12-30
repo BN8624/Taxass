@@ -1200,13 +1200,36 @@ fn receiving_daily_pay_that_follows_the_salary_brings_last_december_separately()
     assert!(t.retry.is_none() && !unmet(&t, true).contains("일용직"));
 
     let mut t = run(vec![year.clone()], &[("daily", "got"), ("dailyPrior", "none")]);
-    assert_eq!(state(&t), (Status::Missing, Status::Data));
-    assert!(t.retry.is_none() && unmet(&t, true).contains("전년도 12월 일용직을 확인하세요."));
-    assert!(t.fetch.log.iter().any(|(l, bad)| *bad && l.contains("전년도 12월 일용직")));
-    let seen = texts(&mut t);
-    assert!(seen.iter().any(|s| s == "전년도 12월 일용직 없음으로 확인"), "{seen:?}");
-    t.change(Change::Import(t.period, Batch { empty_prior_daily: true, ..Default::default() })).unwrap();
     assert_eq!(state(&t), (Status::Empty, Status::Data));
+    assert!(t.retry.is_none() && !unmet(&t, true).contains("일용직"));
+    assert!(t.fetch.log.iter().any(|(l, bad)| !*bad && l.contains("전년도 12월 일용직") && l.contains("없음으로")));
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s == "전년도 12월 일용직 없음"), "{seen:?}");
+    assert!(!seen.iter().any(|s| s == "전년도 12월 일용직 없음으로 확인"), "{seen:?}");
+
+    // 올해 일용직도 없는 업체, 올해 일용직만 못 받은 때도 전년도 12월은 없음으로 넣는다.
+    let t = run(vec![], &[("daily", "none"), ("dailyPrior", "none")]);
+    assert_eq!(state(&t), (Status::Empty, Status::Empty));
+    assert!(t.error.is_empty() && t.retry.is_none(), "{}", t.error);
+    let t = run(vec![], &[("daily", "check"), ("dailyPrior", "none")]);
+    assert_eq!(state(&t), (Status::Empty, Status::Missing));
+    assert_eq!(t.retry.as_ref().unwrap().kinds, ["daily"]);
+
+    // 장부에 이미 있는 전년도 12월 일용직은 위하고에 없다고 해도 지우지 않는다.
+    let mut t = run(vec![year.clone(), last.clone()], &[("daily", "got"), ("dailyPrior", "got")]);
+    let v = t.selected().unwrap().ledger().v[0][13..=16].to_vec();
+    t.fetch = Fetch {
+        wait: Some(Wait::page()),
+        kinds: vec!["daily"],
+        target: Some((t.selected().unwrap().version(), t.period)),
+        prior_daily: true,
+        ..Fetch::default()
+    };
+    let results = [("daily", "got"), ("dailyPrior", "none")];
+    poll(&mut t, vec![Event::Started, done(vec![year.clone()], &[], &results)]);
+    assert_eq!(state(&t), (Status::Data, Status::Data));
+    assert_eq!(t.selected().unwrap().ledger().v[0][13..=16], v[..]);
+    assert!(t.fetch.log.iter().any(|(l, _)| l.contains("그대로 두었습니다")));
 
     for results in [&[("daily", "got"), ("dailyPrior", "check")][..], &[("daily", "got")]] {
         let t = run(vec![year.clone()], results);

@@ -76,7 +76,7 @@
 | 급여-C5-01 | 익월지급, 전년 12월 퇴사자 | 다음 해 마감까지 분류 유지(`[PAY-D02]`) | 같음 | 파일 | `audit_rollover_preserves_december_listed_leaver_through_next_close` |
 | 급여-C5-02 | 익월지급인데 전년 12월 대장 없음 | 막힘 | 같음 | 창 | `deferred_pay_needs_prior_december_and_semiannual_filing` |
 | 급여-C5-04 | 익월지급을 위하고에서 받음 | 전년 12월도 함께 받음. 이어받은 이월은 다시 묻지 않고, 비었거나 못 받으면 미입력으로 알림 | 같음 | 파일·로그 | `receiving_deferred_pay_also_brings_the_prior_december`, ext `익월지급이면 전년도 12월 급여대장도` |
-| 급여-C5-05 | 익월지급, 일용직을 급여 귀속월에 맞춰 신고 | 전년 12월~5월·6~11월로 묶고 12월은 따로. 전년 12월 일용직이 없거나 못 받으면 확인 전까지 상반기 마감이 막힘 | 같음 | 파일·창 | `daily_pay_can_follow_the_salary_months_with_last_december_in_the_first_half`, `the_first_half_waits_for_last_december_daily_pay_and_the_next_year_inherits_it`, ext `급여 귀속월에 맞추는 업체는` |
+| 급여-C5-05 | 익월지급, 일용직을 급여 귀속월에 맞춰 신고 | 전년 12월~5월·6~11월로 묶고 12월은 따로. 전년 12월 일용직이 위하고에 없으면 없음으로 넣고, 못 받으면 확인 전까지 상반기 마감이 막힘 | 같음 | 파일·창 | `daily_pay_can_follow_the_salary_months_with_last_december_in_the_first_half`, `the_first_half_waits_for_last_december_daily_pay_and_the_next_year_inherits_it`, ext `급여 귀속월에 맞추는 업체는` |
 | 급여-C5-06 | 월별 신고이면서 익월지급 | 달별 급여는 그대로, 퇴사월만 정산월보다 한 달 앞. 전년 12월 대장은 요구하지 않음 | 같음 | 파일·창 | `monthly_filing_with_next_month_pay_moves_only_the_leavers`, `monthly_filing_can_choose_next_month_pay`, ext `월별 익월지급은` |
 | 급여-C5-12 | 마감한 뒤 귀속월과 다른 달에 지급한 사업·기타소득이 들어와 반기 계의 경계가 바뀜 | 월별 신고이거나 마감한 계의 금액이 그대로면 통과. 마감한 계에서 빠지거나 새로 들 금액이 있으면 막힘 | 같음 | 창 | `income_paid_in_a_later_month_is_accepted_after_a_close_unless_it_changes_the_closed_half` |
 | 급여-C5-07 | 같은 귀속월 정기신고가 지급월별로 둘 | 더해서 한 번 대조. 반기로 보지 않음 | 같음 | 창 | `split_returns_of_one_month_are_added_before_comparing`, ext `같은 귀속월을 두 달에 걸쳐` |
