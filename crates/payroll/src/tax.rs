@@ -474,6 +474,34 @@ impl Placed {
         false
     }
 
+    /// 이자·배당을 줄 때마다 적어 줄이 많은 것. 지급한 달의 남은 예수 줄(없으면 적요에 이자·배당이 있는 줄)을 모두 더해
+    /// 그 달 소득세+지방세와 똑같으면 놓는다. 맞지 않는 달은 그 달만 차이로 남는다.
+    fn payout_months(&mut self, l: &Ledger, books: &Books) -> bool {
+        let keys = [0, 1].map(|t| (Income::Payout, 0, t));
+        if keys.iter().all(|k| self.slots.get(k).is_none_or(|s| s.gap() == 0)) {
+            return false;
+        }
+        for m in 1..=12 {
+            let paid = l.payouts.iter().filter(|p| p.paid.year() == l.year && p.paid.month() == m);
+            let taxes = paid.fold([0; 2], |a, p| [a[0] + p.amounts[1], a[1] + p.amounts[2]]);
+            let all: Vec<usize> = (self.free.iter().copied())
+                .filter(|i| {
+                    let x = &books.lines[*i];
+                    x.account == WITHHELD && self.value[*i] > 0 && x.date.year() == l.year && x.date.month() == m
+                })
+                .collect();
+            let named: Vec<usize> =
+                all.iter().copied().filter(|i| has(&flat(&books.lines[*i].memo), &["이자", "배당"])).collect();
+            let sum = |lines: &Vec<usize>| lines.iter().map(|i| self.value[*i]).sum::<i64>();
+            let hit = [all, named].into_iter().find(|b| !b.is_empty() && sum(b) == taxes[0] + taxes[1]);
+            if let Some(lines) = hit {
+                self.put(&lines, &[(keys[0], taxes[0]), (keys[1], taxes[1])]);
+                return true;
+            }
+        }
+        false
+    }
+
     /// 같은 날 줄 가운데 몇 줄의 합이 칸과 같은 것(사람별 금액이 남지 않는 일용직·사업·기타소득 등). 우연히 맞는 것을
     /// 막으려고 줄 수를 제한하고, 답이 하나이며 소득세와 지방세가 함께 맞을 때만 쓴다.
     fn some_lines(&mut self, books: &Books, year: i32) -> bool {
@@ -554,6 +582,7 @@ impl Placed {
             || self.combined(books, l.year)
             || self.people(l, books)
             || self.some_lines(books, l.year)
+            || self.payout_months(l, books)
         {}
     }
 }
@@ -828,14 +857,19 @@ pub fn check_with(l: &Ledger, prior: Option<&Ledger>, books: &Books) -> Report {
             Income::Salary if exit != 0 && row[5 + tax] == Some(salary) => (Income::Exit, exit),
             k => (k, slot.payroll - exit),
         };
-        let from: Vec<String> = slot
+        const SHOWN: usize = 12;
+        let mut from: Vec<String> = slot
             .items
             .iter()
+            .take(SHOWN)
             .map(|(i, _)| {
                 let x = &books.lines[*i];
                 format!("{}/{} {} · {}", x.date.month(), x.date.day(), account(&x.account), x.memo.trim())
             })
             .collect();
+        if slot.items.len() > SHOWN {
+            from.push(format!("외 {}건", slot.items.len() - SHOWN));
+        }
         out.diffs.push(Diff { income, month, tax, payroll, ledger: payroll + slot.gap(), from: from.join("\n") });
     }
     if !explained.is_empty() {

@@ -170,6 +170,49 @@ fn year_end_local_tax_written_as_income_tax_is_found_by_amount() {
     assert!(r.diffs.iter().any(|d| d.income == Income::YearEnd), "{r:?}");
 }
 
+/// 이자를 줄 때마다 적요에 세금 말 없이 적은 원장: 지급한 달의 합계로 찾고, 맞지 않는 달만 남긴다.
+#[test]
+fn interest_withheld_many_times_a_month_is_found_by_the_monthly_total() {
+    let payout = |month: u32, tax: i64| payroll::interest::Payout {
+        kind: payroll::interest::PayoutKind::Corporate,
+        name: "가상금융".into(),
+        nonresident: false,
+        year: 2026,
+        month,
+        paid: NaiveDate::from_ymd_opt(2026, month, 28).unwrap(),
+        amounts: [tax * 4, tax, tax / 10, 0],
+        income: "[122]".into(),
+        uncertain: false,
+    };
+    let l = Ledger { payouts: vec![payout(1, 50_000), payout(2, 70_000), payout(3, 90_000)], ..ledger() };
+    let with = |last: i64| {
+        let mut lines = good();
+        for (date, tax) in [
+            ("2026-01-05", 11_110),
+            ("2026-01-12", 18_890),
+            ("2026-01-26", 20_000),
+            ("2026-02-03", 33_330),
+            ("2026-02-19", 36_670),
+            ("2026-03-04", 41_110),
+            ("2026-03-23", last),
+        ] {
+            lines.push(held(date, "10/2-26.1/1 52,000,000 이자", tax));
+            lines.push(held(date, "10/2-26.1/1 52,000,000 이자", tax / 10));
+        }
+        // 이자와 상관없는 예수 줄이 섞인 달은 적요에 이자가 있는 줄만 더한다.
+        lines.push(held("2026-02-11", "가상상사 보관금", 5_000));
+        check(&l, &books(lines))
+    };
+    let r = with(48_890);
+    assert_eq!(r.diffs, [], "{r:?}");
+    assert_eq!(r.unsure.iter().map(|u| u.amount).collect::<Vec<_>>(), [5_000]);
+
+    let r = with(48_900);
+    let got: Vec<_> = r.diffs.iter().map(|d| (d.income, d.tax, d.payroll, d.ledger)).collect();
+    assert_eq!(got, [(Income::Payout, 0, 210_000, 120_000), (Income::Payout, 1, 21_000, 12_000)]);
+    assert!(r.unsure.iter().all(|u| u.amount == 5_000 || u.date >= day("2026-03-01")), "{r:?}");
+}
+
 #[test]
 fn a_retirement_difference_never_lands_on_the_dividend_total() {
     let exit = |name: &str, month: u32, tax: i64| payroll::ledger::Exit {
