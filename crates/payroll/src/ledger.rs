@@ -216,6 +216,7 @@ impl Settlement {
         let (pay, tax, local) = (s.need(1, "총급여")?, s.need(1, "차감소득세")?, s.need(2, "차감지방소득세")?);
         let untaxed = [(0, s.need(1, "제출비과세(현)")?), (2, s.need(3, "제출비과세(종전+납세)")?)];
         let prepaid = s.header(1, "주현소득세");
+        let settled = s.need(3, "정산년월")?;
         let of = |row: u32, people: i64| -> Result<Self, String> {
             let mut sum = 0;
             for (line, col) in untaxed {
@@ -237,6 +238,16 @@ impl Settlement {
             if id == "총계" {
                 total = Some(of(row, 0)?);
             } else if !id.is_empty() && s.at(row, no).parse::<u32>().is_ok() {
+                // 전년도 중이나 올해 2월까지 정산한 것만 전년도 연말정산이다. 도우미도 이 범위로 묻는다. [PAY-D21]
+                match parse_year_month(s.at(row + 2, settled).trim(), s.date1904) {
+                    Some((y, m)) if y == s.payroll_year || (y == s.payroll_year + 1 && m <= 2) => {}
+                    _ => {
+                        return Err(s.err(
+                            row + 2,
+                            &format!("정산년월이 {}년 연말정산이 아닙니다. 원천을 확인하세요.", s.payroll_year),
+                        ));
+                    }
+                }
                 let one = of(row, 1)?;
                 out.people += 1;
                 out.pay += one.pay;

@@ -1268,9 +1268,16 @@ fn last_years_settlement_comes_with_the_leavers_and_never_blocks_them() {
     let dir = std::env::temp_dir().join(format!("taxass-settlement-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let last = dir.join("가상상사-연말정산-2023.xlsx");
-    // 위하고의 두 현황은 표 모양이 같아 중도퇴사자 고정 자료를 이름만 바꿔 쓴다.
+    // 위하고의 두 현황은 표 모양이 같아 중도퇴사자 고정 자료를 이름과 정산년월만 바꿔 쓴다.
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../payroll/tests/direct/가상상사-중도퇴사자-2024.xlsx");
-    std::fs::copy(source, &last).unwrap();
+    let mut book = rust_xlsxwriter::Workbook::new();
+    let sheet = book.add_worksheet();
+    for (row, cells) in &Sheet::read(&source).unwrap().rows {
+        for (col, v) in cells {
+            sheet.write(row - 1, (col - 1) as u16, v.replace("2024-", "2023-")).unwrap();
+        }
+    }
+    book.save(&last).unwrap();
     let run = |files: Vec<PathBuf>, results: &[(&str, &str)]| {
         let mut t = tab();
         let b = t.selected().unwrap();

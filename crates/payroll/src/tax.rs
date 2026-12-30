@@ -795,8 +795,16 @@ pub fn check_with(l: &Ledger, prior: Option<&Ledger>, books: &Books) -> Report {
     }
     for i in &free {
         let line = &books.lines[*i];
-        // 장부에 그 소득의 자료가 없어 놓을 칸이 없는 연말정산·퇴직·이자배당 세금도 빠뜨리지 않고 알린다.
-        let unread = !is_tax(&line.memo) || yearly(income(&line.memo));
+        // 장부에 그 소득의 자료가 없어 놓을 칸이 없는 세금도 빠뜨리지 않고 알린다. 급여는 아직 넣지 않은 달일 수 있어 뺀다.
+        let kind = income(&line.memo);
+        let absent = match kind {
+            Income::Daily => !l.has_daily,
+            Income::Business => !l.has_business,
+            Income::Other => !l.has_other,
+            k => yearly(k),
+        };
+        // 1월에 적은 전년도 12월분처럼 다른 해의 세금은 알리지 않는다.
+        let unread = !is_tax(&line.memo) || (absent && (yearly(kind) || month[*i].is_some()));
         if line.account == WITHHELD && line.date.year() == l.year && unread {
             let (date, memo) = (line.date, line.memo.trim().into());
             out.unsure.push(Unsure { date, account: "예수금", memo, amount: value[*i] });

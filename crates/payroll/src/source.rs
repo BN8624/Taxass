@@ -3,7 +3,7 @@
 //! 셀 값은 엑셀에 저장된 글자 그대로(공유 문자열·서식 문자열 포함) 읽고 앞뒤 공백을 뗀다.
 //! 계산식 결과가 없거나 오류인 셀은 `#계산오류`로 둔다.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -353,6 +353,7 @@ impl Sheet {
     }
 
     /// 사원만 있고 수당·공제·차인지급액이 모두 0인 급여대장. 집계에 꼭 필요한 제목이 없거나 못 읽은 값이 있으면 아니다.
+    /// 사원코드·성명이 비거나 코드가 겹치거나 합계 줄이 하나가 아니어도 아니다. 보통 대장처럼 읽어 오류로 막는다.
     /// 지급액계·소득세·지방소득세는 사람마다 0이라고 적혀 있어야 하고, 나머지 칸과 합계 줄의 세금은 빈칸이어도 된다. [EXT-D03]
     pub fn zero_pay(&self) -> bool {
         let [code, name] = ["사원코드", "사원명"].map(|h| self.header(1, h));
@@ -361,13 +362,18 @@ impl Sheet {
             return false;
         }
         let rows = self.rows_after(2);
-        let written = |r: u32, c: u32| {
-            c == total || ([income, local].contains(&c) && self.at(r, code).replace(' ', "") != "합계")
-        };
+        let is_sum = |r: u32| self.at(r, code).replace(' ', "") == "합계";
+        let mut ids = HashSet::new();
+        let people = |r: &u32| !self.at(*r, code).is_empty() && !self.at(*r, name).is_empty();
+        if rows.iter().filter(|r| is_sum(**r)).count() != 1
+            || !rows.iter().filter(|r| !is_sum(**r)).all(|r| people(r) && ids.insert(self.at(*r, code)))
+        {
+            return false;
+        }
+        let written = |r: u32, c: u32| c == total || ([income, local].contains(&c) && !is_sum(r));
         let named = self.rows.get(&2).into_iter().flatten().filter(|(_, v)| !v.trim().is_empty()).map(|(c, _)| *c);
         let columns: Vec<u32> = named.chain([self.header(1, "차인지급액")]).filter(|c| *c > 0).collect();
-        !rows.is_empty()
-            && rows.iter().all(|&r| columns.iter().all(|&c| self.money(r, c, written(r, c)).is_ok_and(|v| v == 0)))
+        rows.iter().all(|&r| columns.iter().all(|&c| self.money(r, c, written(r, c)).is_ok_and(|v| v == 0)))
     }
 
     /// 데이터 행 번호(머리글 `after`행 다음부터)

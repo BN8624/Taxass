@@ -1306,7 +1306,15 @@
       if (!rows.length) rows = await dailyRows({ ...last, oldview: "1" }, year, "12", "12");
       if (!rows.length && Number(year) <= 2021) throw new ApiError("2021년 이전 지급명세는 확인하지 못합니다");
       if (rows.some((r) => words(r.ym_pay) !== year + "12")) throw new ApiError("전년도 12월이 아닌 자료가 왔습니다");
-      if (rows.every((r) => !Number(r.am_duty) && !Number(r.am_taxfree))) return "none";
+      // 금액이 빠지거나 못 읽은 줄, 지급액 없이 세금만 있는 줄은 0원으로 보지 않는다.
+      const paid = rows.map((r) => {
+        if (r.am_duty == null || !words(r.am_duty).trim() || r.am_taxfree === undefined) throw new ApiError("지급액이 빠진 자료가 왔습니다");
+        return amount(r.am_duty) !== 0 || amount(r.am_taxfree) !== 0;
+      });
+      if (!paid.includes(true)) {
+        if (rows.some((r) => amount(r.am_incomtax) !== 0 || amount(r.am_resitax) !== 0)) throw new ApiError("지급액은 0원인데 세금이 있는 자료가 왔습니다");
+        return "none";
+      }
       await saveYearly({ ...ctx, year }, "일용직", dailyGrid(rows));
       return "got";
     } catch (e) {
@@ -1335,6 +1343,11 @@
         ty_gubn: "1", dt_from: year + "01", dt_to: ctx.year + "02",
       }), "전년도 연말정산현황");
       if (rows.every((r) => !words(r.cd_emp) || !amount(r.am_totpay))) return "none";
+      const asked = (r) => {
+        const ym = words(r.ym_settle).slice(0, 6);
+        return /^\d{4}(0[1-9]|1[0-2])$/.test(ym) && ym >= year + "01" && ym <= ctx.year + "02";
+      };
+      if (!rows.filter((r) => words(r.cd_emp)).every(asked)) throw new ApiError("정산년월이 비었거나 전년도 연말정산이 아닌 자료가 왔습니다");
       await saveYearly({ ...ctx, year }, "연말정산", exitsGrid(rows));
       return "got";
     } catch (e) {
@@ -1344,13 +1357,24 @@
     }
   }
 
+  // 목록은 비었는데 합계에 건수·인원이나 금액이 있으면 빠진 자료다. 화면 방식도 빈 표를 자료 없음으로 보므로 넘기지 않고 멈춘다.
+  function trulyEmpty(rows, foot, what) {
+    const counted = (f) => /건수\s*:\s*[\d,]*[1-9]|[1-9][\d,]*\s*명/.test([f?.p_str_gubun, f?.nm_ctrld, f?.footer].map(words).join(" ")) ||
+      Object.entries(f ?? {}).some(([k, v]) => /^(p_sum|am|mn|custom_am)_/.test(k) && amount(v) !== 0);
+    if (rows.length || !Array.isArray(foot) || !foot.some(counted)) return;
+    throw new Error(`${what} 목록은 비었는데 합계에 금액이나 건수가 있습니다. 위하고 화면에서 확인해 주세요.`);
+  }
   async function businessDirect(ctx) {
     recentForm(ctx, "사업소득");
     ctx.status("사업소득");
-    const r = await withPast(yearKeys(ctx), (k) => wehago(k, "/smarta/swbu0103/tab1/", {
-      cd_buemp: "", ...yearRange(ctx), ty_gubun: "1", ty_yunmal: "0", yn_yun: "n", yn_so: "n", yn_notso: "n", ty_order: "1",
-    }, true), (v) => v?.tab1_up?.length === 0);
-    const up = list(r?.tab1_up, "사업소득 목록");
+    const r = await withPast(yearKeys(ctx), async (k) => {
+      const v = await wehago(k, "/smarta/swbu0103/tab1/", {
+        cd_buemp: "", ...yearRange(ctx), ty_gubun: "1", ty_yunmal: "0", yn_yun: "n", yn_so: "n", yn_notso: "n", ty_order: "1",
+      }, true);
+      trulyEmpty(list(v?.tab1_up, "사업소득 목록"), v.tab1_down, "사업소득");
+      return v;
+    }, (v) => !v.tab1_up.length);
+    const up = r.tab1_up;
     if (!up.length) return NONE;
     return saveYearly(ctx, "사업소득", businessGrid(up, list(r.tab1_down, "사업소득 합계")));
   }
@@ -1366,6 +1390,7 @@
           ty_gijun: "1", ...yearRange(ctx), yn_resident: code, cd_etemps: "all", jipgye01: "0", jipgye02: "0", jipgye03: "0", ty_order: "1",
         }, true);
         const data = list(r?.data, `${kind} ${residence} 목록`);
+        trulyEmpty(data, r.footer, `${kind} ${residence}`);
         parts.push([residence, data, data.length ? list(r.footer, `${kind} ${residence} 합계`) : []]);
       }
       return parts;
@@ -1386,10 +1411,14 @@
 
   async function retirementDirect(ctx) {
     ctx.status("퇴직소득");
-    const r = await withPast(yearKeys(ctx), (k) => wehago(k, "/smarta/swre0103/retire/", {
-      dt_payfrom: ctx.year + "01", dt_payto: ctx.year + "12", fg_reti: "1", ty_gb: "3", isDetail: "false",
-    }, true), (v) => v?.grp1?.length === 0);
-    const rows = list(r?.grp1, "퇴직소득 목록");
+    const r = await withPast(yearKeys(ctx), async (k) => {
+      const v = await wehago(k, "/smarta/swre0103/retire/", {
+        dt_payfrom: ctx.year + "01", dt_payto: ctx.year + "12", fg_reti: "1", ty_gb: "3", isDetail: "false",
+      }, true);
+      trulyEmpty(list(v?.grp1, "퇴직소득 목록"), v.grp2, "퇴직소득");
+      return v;
+    }, (v) => !v.grp1.length);
+    const rows = r.grp1;
     if (!rows.length) return NONE;
     return saveYearly(ctx, "퇴직소득", retirementGrid(rows, list(r.grp2, "퇴직소득 합계")[0]?.footer, r.grp3));
   }

@@ -1115,11 +1115,14 @@ test("급여 귀속월에 맞추는 업체는 전년도 12월 일용직도 서�
   assert.deepEqual(["dm_fndbegin", "dm_fndend", "str_2", "ym_insa"].map((k) => ok.asked[0].get(k)), ["202312", "202312", "20240131", "2023"]);
   const open = await run((c) => ({ grp3: c.form.get("ym_insa") === "2024" ? [december] : [] }));
   assert.deepEqual([open.prior, open.saved], ["got", [YEAR, LAST]]);
-  for (const rows of [[], [{ ...december, am_duty: 0 }]]) {
+  for (const rows of [[], [{ ...december, am_duty: 0, am_incomtax: 0, am_resitax: 0 }], [{ ...december, am_duty: "0", am_taxfree: null, am_incomtax: null, am_resitax: "" }]]) {
     const none = await run(() => ({ grp3: rows }));
     assert.deepEqual([none.state, none.prior, none.saved], ["got", "none", [YEAR]]);
   }
-  for (const answer of [() => 400, () => ({ grp3: [line] })]) {
+  const { am_duty, ...missing } = december;
+  const unread = [missing, ...[null, "", " ", "모름"].map((v) => ({ ...december, am_duty: v })), { ...december, am_duty: 0, am_taxfree: undefined },
+    { ...december, am_duty: 0, am_incomtax: 110, am_resitax: 0 }, { ...december, am_duty: 0, am_incomtax: 0, am_resitax: 110 }];
+  for (const answer of [() => 400, () => ({ grp3: [line] }), ...unread.map((row) => () => ({ grp3: [row] }))]) {
     const bad = await run(answer);
     assert.deepEqual([bad.state, bad.prior, bad.saved], ["got", "check", [YEAR]], "못 받거나 다른 달이 오면 확인 필요");
   }
@@ -1271,6 +1274,51 @@ test("기타소득: 거주만·비거주만·둘 다 받고, 비거주 조회가
   }
 });
 
+test("기타·이자배당소득: 목록은 비었는데 합계에 건수나 금액이 있으면 나머지만으로 끝내지 않고 화면으로도 넘기지 않는다", async () => {
+  const zero = { p_str_gubun: "(소득자 : 0 (건수 : 0))", p_sum_pay: 0, p_sum_income: null };
+  for (const [key, path, home] of [["other", OTHER, ANSWERS[OTHER]], ["interest", INTEREST, ANSWERS[INTEREST][0]]]) {
+    const receive = async (answers) => {
+      const b = await browser2024();
+      const s = yearlyServer(b, ({ u, form }) => (assert.equal(u.pathname, path), answers[form.get("yn_resident")]));
+      b.env.window.direct.screens(async () => assert.fail("화면도 빈 표를 건너뛴다"));
+      return { s, done: b.env.window.direct.yearly[key](year2024()) };
+    };
+    for (const lost of [{ p_str_gubun: "(소득자 : 1 (건수 : 1))", p_sum_pay: 1234567 }, { p_sum_pay: "1234567" }, { p_str_gubun: "(소득자 : 10 (건수 : 10))" }]) {
+      for (const answers of [[home, { data: [], footer: [lost] }], [{ data: [], footer: [lost] }, NOTHING]]) {
+        const { s, done } = await receive(answers);
+        await assert.rejects(done, /목록은 비었는데 합계에/);
+        assert.deepEqual(s.saved, []);
+      }
+    }
+    for (const footer of [[], [zero, zero], null, undefined]) {
+      assert.equal((await (await receive([home, { data: [], footer }])).done).state, "got");
+      assert.equal((await (await receive([{ data: [], footer }, { data: [], footer }])).done).state, "none");
+    }
+  }
+});
+
+test("사업·퇴직소득: 목록은 비었는데 합계에 건수·인원·금액이 있으면 자료 없음으로 보지 않는다", async () => {
+  const zeroCount = { nm_ctrld: "(소득자: 0명  건수: 0)" };
+  const cases = [
+    ["business", (foot) => ({ tab1_up: [], tab1_down: foot }), [[{ nm_ctrld: "(소득자: 1명  건수: 1)" }], [{ am_pay: 1234567 }, zeroCount], [{ nm_ctrld: "(소득자: 10명  건수: 10)" }]], [zeroCount, zeroCount]],
+    ["retirement", (foot) => ({ grp1: [], grp2: foot }), [[{ footer: "순인원(총인원):1명(1명)" }], [{ footer: "순인원(총인원):20명(20명)" }]], [{ footer: "순인원(총인원):0명(0명)" }]],
+  ];
+  for (const [key, answer, lost, empty] of cases) {
+    const receive = async (foot) => {
+      const b = await browser2024();
+      const s = yearlyServer(b, () => answer(foot));
+      b.env.window.direct.screens(async () => assert.fail("화면도 빈 표를 자료 없음으로 본다"));
+      return { s, done: b.env.window.direct.yearly[key](year2024()) };
+    };
+    for (const foot of lost) await assert.rejects((await receive(foot)).done, /목록은 비었는데 합계에/);
+    for (const foot of [empty, [], [{}], null, undefined]) {
+      const { s, done } = await receive(foot);
+      assert.equal((await done).state, "none");
+      assert.deepEqual(s.saved, []);
+    }
+  }
+});
+
 test("기타·이자배당소득 화면 방식은 거주와 비거주를 따로 조회해 이름이 다른 파일로 받는다", async () => {
   for (const [screen, kind, path] of [["otherScreen", "기타소득", OTHER], ["interestScreen", "이자배당소득", INTEREST]]) {
     for (const [blank, files] of [[[], [kind, `${kind}(비거주)`]], [["2."], [kind]], [["1."], [`${kind}(비거주)`]], [["1.", "2."], []]]) {
@@ -1304,20 +1352,24 @@ test("전년도 연말정산현황은 계속근무자로 전년도부터 올해 
     return { state, settlement, saved: s.saved, asked: s.calls.slice(1).map((c) => c.form) };
   };
   const YEAR = "가상상사-중도퇴사자-2024.xlsx", LAST = "가상상사-연말정산-2023.xlsx";
-  const ok = await run(() => [{ ...person, am_totpay: 100 }]);
+  const settledIn = (ym_settle) => [{ ...person, am_totpay: 100, ym_settle }, { cd_emp: "", nm_krname: "", ym_settle: "", am_totpay: 100 }];
+  const ok = await run(() => settledIn("202402"));
   assert.deepEqual([ok.state, ok.settlement, ok.saved], ["got", "got", [YEAR, LAST]]);
   assert.deepEqual(["ty_gubn", "dt_from", "dt_to", "ym_insa"].map((k) => ok.asked[0].get(k)), ["1", "202301", "202402", "2023"]);
   const none = await run(() => []);
   assert.deepEqual([none.state, none.settlement, none.saved], ["got", "none", [YEAR]]);
-  const bad = await run(() => 400);
-  assert.deepEqual([bad.state, bad.settlement, bad.saved], ["got", "check", [YEAR]]);
+  assert.equal((await run(() => settledIn("202312"))).settlement, "got");
+  for (const answer of [() => 400, ...["202202", "202403", "202502", "202313", "", null].map((ym) => () => settledIn(ym))]) {
+    const bad = await run(answer);
+    assert.deepEqual([bad.state, bad.settlement, bad.saved], ["got", "check", [YEAR]]);
+  }
   const plain = await run(() => assert.fail("요청하지 않으면 묻지 않는다"), {});
   assert.deepEqual([plain.settlement, plain.asked.length], [undefined, 0]);
 });
 
 test("올해 급여가 한 달도 없어도 전년도 연말정산현황은 묻는다", async () => {
   const [person] = ANSWERS["/smarta/swym0102/"];
-  for (const [rows, want, files] of [[[], "none", []], [[{ ...person, am_totpay: 100 }], "got", ["가상상사-연말정산-2023.xlsx"]]]) {
+  for (const [rows, want, files] of [[[], "none", []], [[{ ...person, ym_settle: "202402", am_totpay: 100 }], "got", ["가상상사-연말정산-2023.xlsx"]]]) {
     const b = await browser2024();
     const s = yearlyServer(b, () => rows);
     const empty = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];

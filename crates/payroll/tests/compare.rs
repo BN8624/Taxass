@@ -73,6 +73,27 @@ fn year_end_untaxed(total: &str, second: [&str; 2], sum: [&str; 2]) -> Sheet {
     sheet(SETTLEMENT, 2024, 0, rows)
 }
 
+#[test]
+fn a_year_end_report_settled_in_another_year_is_refused() {
+    for (month, ok) in [
+        ("2024-06", true),
+        ("2025-01", true),
+        ("2025-02", true),
+        ("2025-03", false),
+        ("2022-02", false),
+        ("2026-02", false),
+        ("", false),
+    ] {
+        let (mut db, mut b) = open(false, false);
+        let mut s = year_end("12000");
+        // 02의 정산년월
+        s.rows.get_mut(&12).unwrap().iter_mut().find(|(c, _)| *c == 2).unwrap().1 = month.into();
+        let done = put(&mut db, &mut b, &[s]);
+        assert_eq!((done.is_ok(), b.ledger().settlement.is_some()), (ok, ok), "{month}: {done:?}");
+        assert!(ok || done.unwrap_err().contains("정산년월"), "{month}");
+    }
+}
+
 fn open(semiannual: bool, deferred: bool) -> (Store, Book) {
     let mut db = Store::open(Path::new(":memory:")).unwrap();
     let b = db.load(Office { code: "A".into(), name: "가상상사".into() }, 2025, semiannual, deferred).unwrap();

@@ -838,7 +838,7 @@ impl Book {
             if code.is_empty() || name.is_empty() {
                 return;
             }
-            match paid.iter_mut().find(|(c, n, _)| same_code(c, code) && n == name) {
+            match paid.iter_mut().find(|(c, n, _)| c == code && n == name) {
                 Some(p) => p.2[month] = Some(gross),
                 None => {
                     let mut months = [None; 13];
@@ -847,8 +847,11 @@ impl Book {
                 }
             }
         };
+        // 함께 넣는 급여대장이 바꿀 달은 장부의 옛 대장을 근거로 쓰지 않는다.
+        let replaced =
+            |m: usize| sheets.iter().any(|s| s.kind == TYPES[0] && s.payroll_year == l.year && s.month as usize == m);
         for e in &l.employees {
-            for (m, v) in e.months.iter().enumerate().skip(1) {
+            for (m, v) in e.months.iter().enumerate().skip(1).filter(|(m, _)| !replaced(*m)) {
                 if let Some(v) = v {
                     add(&e.code, &e.name, m, v.gross);
                 }
@@ -861,6 +864,15 @@ impl Book {
             }
         }
         let later = |months: &[Option<i64>; 13], m: usize| months[m + 1..].iter().any(Option::is_some);
+        // 앞의 0만 다른 코드가 둘 이상이면, 같은 달에 함께 있어 다른 사람임이 분명할 때만 코드가 똑같은 쪽으로 본다. [PAY-D35]
+        let find = |code: &str, name: &str| {
+            let same: Vec<_> = paid.iter().filter(|(c, n, _)| same_code(c, code) && n == name).collect();
+            if let [one] = same[..] {
+                return Some(one);
+            }
+            let own = *same.iter().find(|p| p.0 == code)?;
+            same.iter().all(|p| (1..=12).any(|m| p.2[m].is_some() && own.2[m].is_some())).then_some(own)
+        };
         let mut sorted = false;
         for s in sheets.iter_mut().filter(|s| s.kind == EXITS && s.payroll_year == 0) {
             let people = s.settled()?;
@@ -873,7 +885,7 @@ impl Book {
                 let m = x.month as usize;
                 // 앞 달 급여대장이 빠져 있으면 올해 받은 급여를 몰라 금액으로 가리지 않는다.
                 let whole = (1..=m).all(|k| paid.iter().any(|p| p.2[k].is_some()));
-                match paid.iter().find(|(c, n, _)| same_code(c, &x.code) && *n == x.name) {
+                match find(&x.code, &x.name) {
                     Some(p) if later(&p.2, m) || (whole && x.gross > p.2[..=m].iter().flatten().sum()) => annual += 1,
                     Some(_) if paid.iter().any(|p| later(&p.2, m)) => left += 1,
                     _ => unknown += 1,

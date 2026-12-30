@@ -288,6 +288,29 @@ fn months_not_entered_yet_are_not_differences_but_a_skipped_month_is() {
 }
 
 #[test]
+fn tax_of_an_income_not_entered_yet_is_left_for_a_person() {
+    let business = |date: &str, memo: &str| {
+        let mut l = good();
+        l.retain(|x| !x.memo.contains("사업소득세"));
+        l.push(held(date, memo, 3_333));
+        l
+    };
+    let mut l = Ledger { has_business: false, biz_records: 0, ..ledger() };
+    l.v[2][17..=20].fill(None);
+    for memo in ["자문 사업소득세예수", "일용직 소득세예수", "기타소득세예수"] {
+        let r = check(&l, &books(business("2026-02-28", memo)));
+        assert!(r.diffs.is_empty() && r.compared > 0, "{r:?}");
+        assert_eq!(r.unsure.iter().map(|u| (u.memo.as_str(), u.amount)).collect::<Vec<_>>(), [(memo, 3_333)]);
+    }
+    let r = check(&l, &books(business("2026-01-10", "12월분 사업소득세예수")));
+    assert!(r.unsure.is_empty(), "전년도 12월분은 이 해의 세금이 아니다: {r:?}");
+    // 0원으로 확인한 소득은 다름으로 나오고 두 번 알리지 않는다.
+    l.has_business = true;
+    let r = check(&l, &books(business("2026-02-28", "자문 사업소득세예수")));
+    assert_eq!((r.diffs.len(), r.diffs[0].ledger, r.unsure.len()), (1, 3_333, 0), "{r:?}");
+}
+
+#[test]
 fn december_pay_entered_next_january_belongs_to_the_old_year() {
     let mut l = good();
     l.push(held("2026-01-10", "12월분 갑근세예수", 55_555));

@@ -692,6 +692,25 @@ fn a_payroll_with_only_zero_amounts_counts_as_no_pay() {
             assert!((b.version(), b.ledger().v[6]) == before && b.status()[0][6] == Status::Data);
         }
     }
+    // 사원 줄이 잘못된 0원 대장도 있던 급여를 지우지 않는다.
+    let broken = |edit: &dyn Fn(&mut Sheet)| {
+        let mut s = with("0", "0");
+        edit(&mut s);
+        s
+    };
+    let person = with("0", "0").rows[&3].clone();
+    let sum = with("0", "0").rows[&4].clone();
+    for s in [
+        broken(&|s| s.rows.get_mut(&3).unwrap()[0].1.clear()),
+        broken(&|s| s.rows.get_mut(&3).unwrap()[1].1.clear()),
+        broken(&|s| drop(s.rows.insert(5, person.clone()))),
+        broken(&|s| drop(s.rows.insert(5, sum.clone()))),
+        broken(&|s| drop(s.rows.remove(&4))),
+    ] {
+        assert!(!s.zero_pay());
+        put(&mut db, &mut b, s).unwrap_err();
+        assert!((b.version(), b.ledger().v[6]) == before && b.status()[0][6] == Status::Data);
+    }
     put(&mut db, &mut b, with("0", "0")).unwrap();
     assert_eq!((b.status()[0][5], b.status()[0][6]), (Status::Data, Status::Empty));
     assert_eq!((b.ledger().v[6][2], b.ledger().v[6][3]), (Some(0), Some(0)));
@@ -952,6 +971,33 @@ fn an_unnamed_settlement_status_is_sorted_by_who_is_still_paid() {
         let e = sort(files, &people).unwrap_err();
         assert!(e.contains("-연말정산-2023.xlsx") && e.contains("-중도퇴사자-2024.xlsx"), "{e}");
     }
+    // 앞의 0만 다른 코드의 동명이인(01은 12월까지, 1은 2월까지)은 코드가 똑같은 쪽을 본다.
+    let twins: Vec<Sheet> = (1..=12)
+        .map(|m| {
+            let mut s = salary_month(m, 2, 30);
+            for (c, v) in s.rows.values_mut().flatten() {
+                match (*c, v.as_str()) {
+                    (1, "02") => *v = "1".into(),
+                    (2, "가상을") => *v = "가상갑".into(),
+                    _ => {}
+                }
+            }
+            s
+        })
+        .collect();
+    assert_eq!(sort(&twins, &[("1", "가상갑", "2024-02")]).unwrap(), (EXITS, 0));
+    assert_eq!(sort(&twins, &[("01", "가상갑", "2024-02")]).unwrap(), (payroll::SETTLEMENT, 2023));
+    assert!(sort(&twins, &[("001", "가상갑", "2024-02")]).is_err(), "둘 가운데 누구인지 모른다");
+    // 수정한 급여대장을 함께 넣으면 바뀔 달의 옛 대장은 보지 않는다. 옛 대장에는 02가 12월까지, 새 대장에는 2월까지 있다.
+    let (mut db, mut b) = setup(false);
+    let old: Vec<Sheet> = (1..=12).map(|m| salary_month(m, 12, 30)).collect();
+    import(&mut db, &mut b, All, &old, &[], &[]);
+    let mut fixed = year.clone();
+    fixed.push(unnamed(&[left]));
+    assert!(!b.sort_settlement(&mut fixed).unwrap());
+    assert_eq!(fixed[12].kind, EXITS);
+    let mut alone = vec![unnamed(&[left])];
+    assert!(b.sort_settlement(&mut alone).unwrap(), "급여대장을 바꾸지 않으면 장부의 대장을 본다");
     // 이름으로 아는 파일은 그대로 두고, 함께 넣는 급여대장도 본다.
     let (_, b) = setup(false);
     let mut together = year.clone();
