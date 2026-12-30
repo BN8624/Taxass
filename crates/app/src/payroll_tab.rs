@@ -172,6 +172,8 @@ pub struct PayrollTab {
     retry: Option<Retry>,
     /// 다 받은 뒤 위에 보일 결과. 장부가 그 뒤 바뀌면 보이지 않는다.
     received: Option<(Version, String)>,
+    /// 0원 급여대장 안내. 장부가 바뀌면 지난 안내다. [EXT-D03]
+    zero_pay: Option<(Version, String)>,
     return_check: return_check::Dialog,
     /// `다시 받기` 카드에서 고른 마감 기간. 없으면 가장 나중 것이다.
     fix: Option<Period>,
@@ -221,6 +223,7 @@ impl Default for PayrollTab {
             fetch: Fetch::default(),
             retry: None,
             received: None,
+            zero_pay: None,
             return_check: Default::default(),
             fix: None,
             ask: None,
@@ -545,6 +548,22 @@ impl PayrollTab {
             })
     }
 
+    fn zero_pay_text(&self) -> Option<&str> {
+        let (version, text) = self.zero_pay.as_ref()?;
+        (self.book.as_ref()?.version() == *version).then_some(text)
+    }
+
+    fn tell_zero_pay(&mut self, mut months: Vec<u32>) {
+        months.sort_unstable();
+        self.zero_pay = self.book.as_ref().filter(|_| !months.is_empty()).map(|b| {
+            let text = format!(
+                "{}월 급여대장은 사원만 있고 금액이 모두 0입니다. 실제로 급여가 없었는지 위하고에서 확인하세요.",
+                month_list(&months)
+            );
+            (b.version(), text)
+        });
+    }
+
     fn received_text(&self) -> Option<&str> {
         let (version, text) = self.received.as_ref()?;
         (self.book.as_ref()?.version() == *version).then_some(text)
@@ -666,6 +685,10 @@ impl PayrollTab {
         }
         if !self.error.is_empty() {
             widgets::strip(ui, Some(false), &self.error, None);
+            ui.add_space(6.0);
+        }
+        if let Some(text) = self.zero_pay_text() {
+            widgets::strip(ui, Some(false), text, None);
             ui.add_space(6.0);
         }
         self.screen_ui(ui, busy);

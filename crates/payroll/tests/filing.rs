@@ -649,6 +649,26 @@ fn codes_differing_only_in_leading_zeros_are_reported_and_never_merged() {
 }
 
 #[test]
+fn a_payroll_with_only_zero_amounts_counts_as_no_pay() {
+    let with = |total: &str, tax: &str| {
+        let mut s = mock(MONTHLY, 6, 0);
+        for row in [3, 4] {
+            let cells = s.rows.get_mut(&row).unwrap();
+            (cells[2].1, cells[3].1, cells[4].1) = (total.into(), tax.into(), "".into());
+        }
+        s
+    };
+    assert!(with("0", "").zero_pay());
+    assert!(!with("0", "-10").zero_pay() && !with("", "").zero_pay() && !with("0", "모름").zero_pay());
+
+    let (mut db, mut b) = setup(false);
+    import(&mut db, &mut b, First, &[mock(MONTHLY, 5, 1000), mock(MONTHLY, 6, 1000)], &[], &[]);
+    import(&mut db, &mut b, First, &[with("0", "")], &[], &[]);
+    assert_eq!((b.status()[0][5], b.status()[0][6]), (Status::Data, Status::Empty));
+    assert_eq!((b.ledger().v[6][2], b.ledger().v[6][3]), (Some(0), Some(0)));
+}
+
+#[test]
 fn with_an_exit_list_an_unlisted_leaver_is_unpaid_leave_not_an_exit() {
     // 02는 6월(환급 -40) 이후 대장에서 빠졌지만 명단에는 01만 있다(12월 퇴사).
     let (_db, b) = year_with(6, -40, Some(&[["01", "가상갑", ""]]));

@@ -352,6 +352,19 @@ impl Sheet {
         parse_won(t).ok_or_else(|| self.err(row, &format!("원 단위 금액을 확인하세요 ({}열).", col_name(col))))
     }
 
+    /// 사원만 있고 수당·공제·차인지급액이 모두 0이거나 빈칸인 급여대장. 못 읽은 값이나 빈 지급액계는 0으로 보지 않는다. [EXT-D03]
+    pub fn zero_pay(&self) -> bool {
+        let total = self.header(2, "지급액계");
+        if self.kind != MONTHLY || total == 0 {
+            return false;
+        }
+        let rows = self.rows_after(2);
+        let named = self.rows.get(&2).into_iter().flatten().filter(|(_, v)| !v.trim().is_empty()).map(|(c, _)| *c);
+        let columns: Vec<u32> = named.chain([self.header(1, "차인지급액")]).filter(|c| *c > 0).collect();
+        !rows.is_empty()
+            && rows.iter().all(|&r| columns.iter().all(|&c| self.money(r, c, c == total).is_ok_and(|v| v == 0)))
+    }
+
     /// 데이터 행 번호(머리글 `after`행 다음부터)
     pub fn rows_after(&self, after: u32) -> Vec<u32> {
         self.rows.range(after + 1..).map(|(k, _)| *k).collect()

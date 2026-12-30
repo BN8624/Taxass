@@ -867,6 +867,46 @@ fn months_that_have_not_ended_stay_unfilled_and_do_not_make_everyone_a_leaver() 
 }
 
 #[test]
+fn a_received_payroll_with_only_zero_amounts_is_no_pay() {
+    let dir = std::env::temp_dir().join(format!("taxass-zero-pay-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let zero = |name: &str| {
+        let path = dir.join(name);
+        let mut book = rust_xlsxwriter::Workbook::new();
+        let sheet = book.add_worksheet();
+        sheet.write_row(0, 0, ["사원코드", "사원명", "수당", "공제", "", "차인지급액"]).unwrap();
+        sheet.write_row(1, 0, ["", "", "지급액계", "소득세", "지방소득세"]).unwrap();
+        for (row, code, who) in [(2, "101", "가상일"), (3, "합계", "")] {
+            sheet.write_row(row, 0, [code, who]).unwrap();
+            sheet.write_row(row, 2, [0, 0, 0, 0]).unwrap();
+        }
+        book.save(&path).unwrap();
+        path
+    };
+    TODAY.with(|t| t.set(chrono::NaiveDate::from_ymd_opt(2024, 12, 20)));
+    let mut t = tab();
+    let mut files: Vec<_> = (1..=11).filter(|m| *m != 6).map(sal).collect();
+    files.extend([zero("가상상사-202406.xlsx"), zero("가상상사-202412.xlsx")]);
+    receive(&mut t, &["monthly"], files, &[], &[], &[]);
+    assert!(t.error.is_empty() && t.retry.is_none(), "{} {:?}", t.error, t.fetch.log);
+    let status = t.selected().unwrap().status()[0];
+    assert_eq!((status[5], status[6]), (Status::Data, Status::Empty));
+    assert_eq!(status[12], Status::Missing, "끝나지 않은 달은 없음으로 정하지 않는다");
+    let told = "6·12월 급여대장은 사원만 있고 금액이 모두 0입니다. 실제로 급여가 없었는지 위하고에서 확인하세요.";
+    assert_eq!(t.zero_pay_text(), Some(told));
+    assert!(texts(&mut t).iter().any(|s| s == told));
+
+    t.change(Change::Import(Period::All, Batch { empty_pay: &[12], ..Default::default() })).unwrap();
+    assert!(t.zero_pay_text().is_none(), "장부가 바뀌면 지난 안내를 지운다");
+    t.queued.sheets = vec![payroll::Sheet::read(&zero("가상상사-202407.xlsx")).unwrap()];
+    t.manual(false).unwrap();
+    assert_eq!(t.selected().unwrap().status()[0][7], Status::Empty);
+    assert!(t.zero_pay_text().unwrap().starts_with("7월 급여대장은"), "직접 넣은 파일도 알린다");
+    TODAY.with(|t| t.set(None));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn receiving_deferred_pay_also_brings_the_prior_december() {
     let dir = std::env::temp_dir().join(format!("taxass-prior-december-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

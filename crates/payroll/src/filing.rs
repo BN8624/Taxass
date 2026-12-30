@@ -589,8 +589,14 @@ impl Data {
                         "마감·범위 밖·중복 급여가 있습니다. 해당 월을 제외하거나 수정 모드를 선택하세요.".into()
                     );
                 }
-                self.salary.insert(m, Salary::extract(s));
-                self.status[0][m] = Status::Data;
+                // 사람이 넣은 0원 대장도 그 달 급여 없음이다. 전년도 12월은 없음으로 단정하지 않는다. [EXT-D03]
+                if m > 0 && s.zero_pay() {
+                    self.salary.remove(&m);
+                    self.status[0][m] = Status::Empty;
+                } else {
+                    self.salary.insert(m, Salary::extract(s));
+                    self.status[0][m] = Status::Data;
+                }
                 salary[m] = true;
             } else if k == OTHER_KIND || k == INTEREST_KIND {
                 // 화면에서 받은 거주·비거주 파일은 둘일 수 있다(`Sheet::check_pair`가 짝을 확인한다).

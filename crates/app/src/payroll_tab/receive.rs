@@ -335,10 +335,15 @@ impl PayrollTab {
         }
         let files = std::mem::take(&mut self.queued);
         files.check_sources()?;
+        let year = self.selected()?.ledger().year;
+        let zero = files.sheets.iter().filter(|s| s.zero_pay());
+        let zero = zero.map(|s| if s.payroll_year < year { 0 } else { s.month }).collect();
         let result =
             self.change(Change::Import(self.period, Batch { files: &files.sheets, mapped, ..Default::default() }));
         if result.is_err() {
             self.queued = files;
+        } else {
+            self.tell_zero_pay(zero);
         }
         result
     }
@@ -670,6 +675,17 @@ impl PayrollTab {
             settlement.clear();
         }
         let settlement_failed = want_settlement && settlement_state != Some("none") && settlement.is_empty();
+        // 0원 대장은 빈 달과 같게 다루고 화면에 알린다. 끝나지 않은 달과 전년도 12월은 아래에서 미입력으로 남는다. [EXT-D03]
+        let year = b.ledger().year;
+        let zero: Vec<u32> = list
+            .extract_if(.., |s| {
+                same_name(&b.office().name, &s.employer)
+                    && s.zero_pay()
+                    && (s.payroll_year == year || (want.contains(&0) && s.month == 12 && s.payroll_year == year - 1))
+            })
+            .map(|s| if s.payroll_year == year { s.month } else { 0 })
+            .collect();
+        let empty = [empty, &zero].concat();
         let kind_of = |s: &Sheet| TYPES.iter().position(|t| *t == s.kind).map(|i| KEYS[i]);
         let mut supplied: Vec<&str> = vec![];
         for s in &list {
@@ -692,7 +708,6 @@ impl PayrollTab {
             types.push(i);
             supplied.push(KEYS[i]);
         }
-        let year = b.ledger().year;
         let attributed = |s: &Sheet| if s.payroll_year == year { s.month } else { 0 };
         let mut pay: Vec<_> =
             list.iter().filter(|s| s.kind == MONTHLY).map(attributed).chain(empty.iter().copied()).collect();
@@ -780,6 +795,7 @@ impl PayrollTab {
         }
         if files.is_empty() && empty.is_empty() && types.is_empty() {
             self.retry = retry;
+            self.tell_zero_pay(zero);
             if self.retry.is_none() && (!waiting.is_empty() || daily_none) {
                 return Ok(());
             }
@@ -792,6 +808,7 @@ impl PayrollTab {
             self.period,
             Batch { files: &files, empty_pay: &empty, empty_types: &types, mapped: true, ..Default::default() },
         ))?;
+        self.tell_zero_pay(zero);
         self.fetch.log.push((format!("원천 {}개와 확인된 자료 없음을 반영했습니다.", files.len()), false));
         if let Some(r) = &retry {
             self.error = format!(
