@@ -127,6 +127,49 @@ fn every_tax_cell_is_found_on_deferred_books_too() {
     }
 }
 
+/// 지방세 전표의 적요를 `갑근세`로 적은 연말정산: 예수와 환급 두 줄을 함께 지방세로 옮겨야 두 칸이 맞는다.
+#[test]
+fn year_end_local_tax_written_as_income_tax_is_found_by_amount() {
+    let mut l = ledger();
+    for (k, v) in &mut l.extra {
+        *v = match &**k {
+            "E1" => Some(8_000),
+            "F1" => Some(800),
+            "E2" => Some(-20_000),
+            "F2" => Some(-2_000),
+            _ => *v,
+        };
+    }
+    let year_end = |refund: i64| {
+        let mut lines = good();
+        lines.retain(|x| x.account == "25400" || !x.memo.contains("환급"));
+        lines.extend([
+            held("2026-02-28", "연말정산갑근세예수", 8_000),
+            held("2026-02-28", "연말정산갑근세예수", 800),
+            line("13700", "2026-02-28", "연말정산갑근세환급", 20_000, 0),
+            line("13700", "2026-02-28", "연말정산갑근세환급", refund, 0),
+            line("12000", "2026-03-31", "가상을 중도퇴사자 갑근세환급", 4_000, 0),
+            line("12000", "2026-03-31", "가상을 중도퇴사자 지방소득세환급", 400, 0),
+            paid("2026-03-09", "연말정산갑근세대체", 8_000),
+            paid("2026-03-09", "1월분 갑근세대체", 12_000),
+            paid("2026-03-09", "연말정산지방소득세대체", 800),
+            paid("2026-03-09", "1월분 지방소득세대체", 1_200),
+            line("13700", "2026-03-09", "연말정산갑근세대체", 0, 8_000),
+            line("13700", "2026-03-09", "1월분 갑근세대체", 0, 12_000),
+            line("13700", "2026-03-09", "연말정산지방소득세대체", 0, 800),
+            line("13700", "2026-03-09", "1월분 갑근세대체", 0, 1_200),
+        ]);
+        check(&l, &books(lines))
+    };
+    let r = year_end(2_000);
+    assert_eq!((r.diffs.len(), r.unsure.len(), r.missing), (0, 0, 0), "{r:?}");
+    assert_eq!(r.refund.map(|x| (x.carried, x.arose, x.offset)), [(0, 24_000, 20_000), (0, 2_400, 2_000)]);
+
+    // 1원이라도 다르면 옮기지 않고 다름으로 알린다.
+    let r = year_end(2_001);
+    assert!(r.diffs.iter().any(|d| d.income == Income::YearEnd), "{r:?}");
+}
+
 #[test]
 fn a_retirement_difference_never_lands_on_the_dividend_total() {
     let exit = |name: &str, month: u32, tax: i64| payroll::ledger::Exit {

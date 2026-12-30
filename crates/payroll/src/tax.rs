@@ -312,7 +312,8 @@ impl Placed {
 
     /// 적요가 틀린 줄: 다른 칸으로 옮겨 두 칸이 모두 맞아떨어질 때만 옮긴다. 소득세와 지방세(또는 여러 소득)를 한 줄에
     /// 적었으면 원장이 빈 칸의 몫을 떼어 준다.
-    fn settle(&mut self) -> bool {
+    /// 같은 날 두 줄(연말정산의 예수와 환급처럼)을 함께 옮겨야 소득세와 지방세가 모두 맞는 것도 옮긴다.
+    fn settle(&mut self, books: &Books) -> bool {
         let keys: Vec<Key> = self.slots.keys().copied().collect();
         for a in &keys {
             let gap = self.slots[a].gap();
@@ -326,6 +327,20 @@ impl Placed {
                 if let Some(b) = same.or(other) {
                     let item = self.slots.get_mut(a).unwrap().items.remove(i);
                     self.slots.get_mut(b).unwrap().items.push(item);
+                    return true;
+                }
+            }
+            let other = (a.0, a.1, 1 - a.2);
+            if self.slots.get(&other).is_some_and(|b| b.gap() == -gap) {
+                let items = &self.slots[a].items;
+                let date = |n: usize| books.lines[items[n].0].date;
+                let pair = (0..items.len())
+                    .flat_map(|x| (x + 1..items.len()).map(move |y| (x, y)))
+                    .find(|&(x, y)| items[x].1 + items[y].1 == gap && date(x) == date(y));
+                if let Some((x, y)) = pair {
+                    let from = &mut self.slots.get_mut(a).unwrap().items;
+                    let moved = [from.remove(y), from.remove(x)];
+                    self.slots.get_mut(&other).unwrap().items.extend(moved);
                     return true;
                 }
             }
@@ -534,7 +549,7 @@ impl Placed {
     }
 
     fn fill(&mut self, l: &Ledger, books: &Books) {
-        while self.settle()
+        while self.settle(books)
             || self.single(books, l.year)
             || self.combined(books, l.year)
             || self.people(l, books)
@@ -903,6 +918,17 @@ fn refunds(
             mates.insert(*i, paid.remove(n));
         }
     }
+    // 한쪽 적요의 세목이 틀린 짝. 세목은 아래에서 같은 날 다른 충당 줄과의 비율(지방세는 소득세의 10%)로 정한다.
+    let mut crossed: Vec<usize> = Vec::new();
+    for (i, l) in given.iter().filter(|(_, l)| is_tax(&l.memo)) {
+        if mates.contains_key(i) {
+            continue;
+        }
+        if let Some(n) = paid.iter().position(|p| p.date == l.date && p.debit == l.credit && is_tax(&p.memo)) {
+            mates.insert(*i, paid.remove(n));
+            crossed.push(*i);
+        }
+    }
     // 쓰기 전까지 생긴 환급. 같은 날이면 생긴 줄부터 본다.
     let mut order: Vec<usize> =
         (0..books.lines.len()).filter(|i| REFUNDS.contains(&books.lines[*i].account.as_str())).collect();
@@ -954,7 +980,9 @@ fn refunds(
                 .iter()
                 .filter(|o| twin(o))
                 .find_map(|(_, o)| (tenth(l.credit, o.credit).then_some(0)).or(tenth(o.credit, l.credit).then_some(1)));
-            match written.map(|x| is_local(&x.memo)).or(pair).or(by_amount) {
+            let written = written.map(|x| is_local(&x.memo));
+            let tax = if crossed.contains(&i) { pair.or(written) } else { written.or(pair) };
+            match tax.or(by_amount) {
                 Some(t) => push(t, Refund { offset: l.credit, ..Default::default() }),
                 None => unsure(l, l.credit),
             }
