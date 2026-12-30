@@ -128,6 +128,66 @@ fn every_tax_cell_is_found_on_deferred_books_too() {
 }
 
 #[test]
+fn a_retirement_difference_never_lands_on_the_dividend_total() {
+    let exit = |name: &str, month: u32, tax: i64| payroll::ledger::Exit {
+        code: name.into(),
+        name: name.into(),
+        month: Some(month),
+        reported_month: None,
+        settled_month: None,
+        employee: None,
+        retirement: Some([1_000_000, tax, tax / 10]),
+        payments: vec![],
+    };
+    let dividend = |name: &str| payroll::interest::Payout {
+        kind: payroll::interest::PayoutKind::Dividend,
+        name: name.into(),
+        nonresident: false,
+        year: 2026,
+        month: 12,
+        paid: day("2026-12-24"),
+        amounts: [100_000, 14_000, 1_400, 0],
+        income: "[151]".into(),
+        uncertain: false,
+    };
+    // 익월지급 반기에서 12월 퇴사자는 `계`가 없다(둘이면 `월계`).
+    type Case<'a> = (bool, bool, &'a [(&'a str, u32, i64)], &'a str);
+    let cases: [Case; 6] = [
+        (true, true, &[("가상갑", 12, 5_000)], "가상갑"),
+        (true, true, &[("가상갑", 12, 5_000), ("가상을", 12, 7_000)], "월계"),
+        (true, true, &[("가상갑", 3, 5_000), ("가상을", 12, 7_000)], "계"),
+        (true, true, &[("가상갑", 3, 5_000)], "계"),
+        (true, false, &[("가상갑", 12, 5_000)], "계"),
+        (false, false, &[("가상갑", 12, 5_000)], "가상갑"),
+    ];
+    for (semiannual, deferred, people, want) in cases {
+        let exits = people.iter().map(|(n, m, t)| exit(n, *m, *t)).collect();
+        let payouts = vec![dividend("가상병"), dividend("가상정")];
+        let l = Ledger { semiannual, deferred, exits, payouts, ..ledger() };
+        let mut lines = good();
+        lines.push(held("2026-12-24", "배당소득세예수", 28_000));
+        lines.push(held("2026-12-24", "배당소득지방소득세예수", 2_800));
+        let r = check(&l, &books(lines));
+        let diffs: Vec<_> = r.diffs.iter().filter(|d| d.month == 0).collect();
+        assert_eq!(
+            diffs.iter().map(|d| (d.income, d.tax)).collect::<Vec<_>>(),
+            [(Income::Retirement, 0), (Income::Retirement, 1)]
+        );
+        let sheets = payroll::output::preview(&payroll::output::review_bytes(&l, &l).unwrap()).unwrap();
+        for d in diffs {
+            let (s, row, col) = locate(&sheets, d).unwrap();
+            let rows = &sheets[s].1;
+            let dividends = rows.iter().position(|r| r.iter().any(|v| v.0 == "배당소득")).unwrap();
+            assert!(row < dividends, "{semiannual} {deferred} {people:?}");
+            assert!(rows[row].iter().any(|v| v.0 == want), "{semiannual} {deferred} {people:?} {:?}", rows[row]);
+            if people.len() == 1 || want == "월계" {
+                assert_eq!(rows[row][col].0, payroll::num(d.payroll));
+            }
+        }
+    }
+}
+
+#[test]
 fn months_not_entered_yet_are_not_differences_but_a_skipped_month_is() {
     let mut l = good();
     l.retain(|x| x.date < day("2026-03-01"));

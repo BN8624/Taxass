@@ -1022,6 +1022,7 @@ fn refunds(
 /// 정정 중에는 한 달이 두 줄이라 비교한 금액이 적힌 줄을 고른다.
 pub fn locate(sheets: &Sheets, d: &Diff) -> Option<(usize, usize, usize)> {
     let heading = d.income.heading()?;
+    let shown = if d.payroll < 0 { format!("({})", num(-d.payroll)) } else { num(d.payroll) };
     let text = |rows: &crate::output::Preview, r: usize, c: usize| -> String {
         rows.get(r)
             .and_then(|row| row.get(c))
@@ -1035,8 +1036,14 @@ pub fn locate(sheets: &Sheets, d: &Diff) -> Option<(usize, usize, usize)> {
                 .iter()
                 .enumerate()
                 .find_map(|(r, row)| row.iter().position(|v| v.0.trim() == name).map(|c| (r, c)))?;
-            let total = (r + 1..rows.len()).find(|i| rows[*i].iter().any(|v| v.0.trim() == "계"))?;
-            return Some((s, total, c));
+            // 아래에 이어지는 이자·배당·법인원천 표에도 `계`가 있다. 익월지급 반기의 12월 퇴사자에게는 `계`가 없다.
+            let next = |i: &usize| rows[*i].iter().any(|v| ["이자소득", "배당소득", "법인원천"].contains(&v.0.trim()));
+            let end = (r + 1..rows.len()).find(next).unwrap_or(rows.len());
+            let filled: Vec<usize> = (r + 1..end).filter(|i| !text(rows, *i, c).is_empty()).collect();
+            let total = |i: &&usize| rows[**i].iter().any(|v| v.0.trim() == "계");
+            let same = |i: &&usize| text(rows, **i, c) == shown;
+            let hit = filled.iter().find(|i| total(i) && same(i)).or(filled.iter().rfind(same));
+            return hit.or(filled.iter().find(total)).or(filled.first()).map(|i| (s, *i, c));
         }
         let head = rows.iter().position(|row| row.iter().any(|v| v.0.trim() == heading))?;
         let first = rows[head].iter().position(|v| v.0.trim() == heading)?;
@@ -1047,7 +1054,6 @@ pub fn locate(sheets: &Sheets, d: &Diff) -> Option<(usize, usize, usize)> {
         let months = (0..=first).rev().find(|c| text(rows, head, *c) == "월")?;
         let label = d.month.to_string();
         let row = (head + 1..rows.len()).find(|r| text(rows, *r, months) == label)?;
-        let shown = if d.payroll < 0 { format!("({})", num(-d.payroll)) } else { num(d.payroll) };
         let near = [row, row + 1, row.saturating_sub(1)];
         let hit = near.into_iter().find(|r| {
             text(rows, *r, column) == shown && (text(rows, *r, months) == label || text(rows, *r, months).is_empty())
