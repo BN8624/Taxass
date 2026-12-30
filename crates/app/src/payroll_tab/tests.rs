@@ -960,6 +960,26 @@ fn receiving_deferred_pay_also_brings_the_prior_december() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn a_december_not_entered_yet_in_january_is_still_asked_for_in_the_next_book() {
+    TODAY.with(|t| t.set(chrono::NaiveDate::from_ymd_opt(2025, 1, 3)));
+    let mut t = tab();
+    (t.semiannual, t.deferred) = (true, true);
+    t.open_book(employee("002"), 2024).unwrap();
+    receive(&mut t, &["monthly"], (1..=11).map(sal).collect(), &[], &[0, 12], &[]);
+    assert_eq!(t.selected().unwrap().status()[0][12], Status::Empty);
+
+    t.open_book(employee("002"), 2025).unwrap();
+    assert!(t.selected().unwrap().fetch_months(Period::First).unwrap().contains(&0));
+    assert!(texts(&mut t).iter().any(|s| s == "전년도 12월 급여대장 필요"));
+
+    t.open_book(employee("002"), 2024).unwrap();
+    receive(&mut t, &["monthly"], (1..=12).map(sal).collect(), &[], &[0], &[]);
+    t.open_book(employee("002"), 2025).unwrap();
+    assert_eq!(t.selected().unwrap().status()[0][0], Status::Data);
+    TODAY.with(|t| t.set(None));
+}
+
 fn texts(t: &mut PayrollTab) -> Vec<String> {
     texts_at(t, 800.)
 }

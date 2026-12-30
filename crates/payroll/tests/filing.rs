@@ -1139,6 +1139,29 @@ fn audit_missing_previous_book_requires_verification_before_using_carry() {
 }
 
 #[test]
+fn an_empty_last_december_is_asked_again_instead_of_inherited_as_no_pay() {
+    let (mut db, mut prior) = setup(true);
+    import(&mut db, &mut prior, All, &[mock(MONTHLY, 11, 500)], &[12], &[]);
+    let next = |db: &mut Store| db.load(company("A"), 2025, true, true).unwrap();
+    let mut b = next(&mut db);
+    assert_eq!((prior.status()[0][12], b.status()[0][0]), (Status::Empty, Status::Missing));
+    assert_eq!(b.fetch_months(First).unwrap()[0], 0);
+    assert!(b.missing(First).unwrap().contains(&0));
+
+    import(&mut db, &mut b, First, &[], &[0], &[]);
+    assert_eq!(next(&mut db).status()[0][0], Status::Empty, "사람이 확인한 없음은 다시 열어도 남는다");
+
+    import(&mut db, &mut prior, All, &[mock(MONTHLY, 12, 700)], &[], &[]);
+    let b = next(&mut db);
+    assert_eq!((b.status()[0][0], b.ledger().v[0][3]), (Status::Data, Some(700)));
+    assert!(!b.fetch_months(First).unwrap().contains(&0));
+
+    import(&mut db, &mut prior, All, &[], &[12], &[]);
+    let b = next(&mut db);
+    assert_eq!((b.status()[0][0], b.ledger().v[0][3]), (Status::Missing, None), "이미 이어받은 것도 되돌린다");
+}
+
+#[test]
 fn audit_retirement_with_name_and_money_without_code_is_not_an_empty_period() {
     let (mut db, mut book) = setup(false);
     let mut retirement = mock(RETIREMENT, 0, 5_000_000);
@@ -1394,7 +1417,6 @@ fn a_book_whose_december_was_filed_next_year_is_not_overwritten() {
     let months: Vec<u32> = (0..=12).collect();
     import(&mut db, &mut b, All, &[], &months, &[1, 2, 3, 4, 5, 6]);
     let mut next = db.load(company("A"), 2025, true, true).unwrap();
-    let months: Vec<u32> = (1..=12).collect();
     import(&mut db, &mut next, All, &[], &months, &[1, 2, 3, 4, 5, 6]);
     assert!(!db.saved("A", 2024).unwrap().unwrap().guarded);
     close(&mut db, &mut next, First);

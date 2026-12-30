@@ -1546,9 +1546,10 @@ impl Store {
         true
     }
 
+    /// 1월 초에 받으면 아직 넣지 않은 12월이 `급여 없음`으로 남으므로 자료가 있을 때만 이어받는다. [EXT-D03]
     fn carry_salary(b: &mut Book, prev: Option<&Book>) -> Result<bool> {
         let y = b.ledger().year;
-        let prev = prev.filter(|p| p.current.status[0][12] != Status::Missing);
+        let prev = prev.filter(|p| p.current.status[0][12] == Status::Data);
         let data = &mut b.current;
         let mut mask = [[false; 13]; KINDS];
         mask[0][0] = true;
