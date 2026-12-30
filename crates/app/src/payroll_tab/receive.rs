@@ -806,7 +806,14 @@ impl PayrollTab {
         }
         self.change(Change::Import(
             self.period,
-            Batch { files: &files, empty_pay: &empty, empty_types: &types, mapped: true, ..Default::default() },
+            Batch {
+                files: &files,
+                empty_pay: &empty,
+                empty_types: &types,
+                mapped: true,
+                both_residences: true,
+                ..Default::default()
+            },
         ))?;
         self.tell_zero_pay(zero);
         self.fetch.log.push((format!("원천 {}개와 확인된 자료 없음을 반영했습니다.", files.len()), false));
@@ -831,7 +838,14 @@ impl PayrollTab {
                 unmet.push((true, "전년도 12월 일용직을 확인하세요.".into()));
             }
             if settlement_failed {
-                unmet.push((true, "전년도 연말정산현황을 받지 못했습니다.".into()));
+                unmet.push((
+                    true,
+                    format!(
+                        "전년도 연말정산현황을 받지 못했습니다. 위하고 연말정산현황(계속근무자) 엑셀의 이름을 ‘{}-연말정산-{}.xlsx’로 바꿔 이 화면에 넣으세요.",
+                        b.ledger().employer,
+                        year - 1
+                    ),
+                ));
             }
             if !later.is_empty() {
                 let months = month_list(&later);

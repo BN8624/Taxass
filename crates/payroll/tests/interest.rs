@@ -262,6 +262,15 @@ fn files_received_from_the_screen_keep_residents_and_nonresidents_apart() {
     assert!(build(&[home.clone(), home.clone()]).is_err());
     assert!(build(&[fixture(), abroad.clone()]).is_err(), "거주·비거주가 함께 든 파일에 또 더하지 않는다");
 
+    // 위하고 받기는 두 쪽을 모두 조회하므로 파일이 하나면 나머지 쪽은 비어 있다.
+    let (mut db, mut b) = book(true);
+    import(&mut db, &mut b, All, std::slice::from_ref(&abroad), &[], &[]);
+    let files = std::slice::from_ref(&home);
+    let batch = Batch { files, mapped: true, both_residences: true, ..Default::default() };
+    db.change(&mut b, Change::Import(All, batch)).unwrap();
+    assert_eq!(labels(b.ledger()), ["배당갑"]);
+    assert!(!b.ledger().notes.iter().any(|n| n.contains("비거주")), "{:?}", b.ledger().notes);
+
     // 따로 넣어도 서로 지우지 않는다. 도우미 파일은 둘을 한 번에 바꾼다.
     let (mut db, mut b) = book(true);
     import(&mut db, &mut b, All, &[home], &[], &[]);

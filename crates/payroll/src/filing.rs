@@ -231,7 +231,7 @@ impl Data {
     }
 
     /// 연간 파일은 한 번 검산하고 허용한 월만 교체한다. 인적 식별번호는 이 함수 밖에 남지 않는다.
-    fn annual(&mut self, k: usize, sheets: &[&Sheet], scope: &Scope) -> Result<()> {
+    fn annual(&mut self, k: usize, sheets: &[&Sheet], scope: &Scope, both: bool) -> Result<()> {
         let mut fresh = Ledger::empty();
         fresh.year = self.ledger.year;
         let counts = match sheets {
@@ -242,6 +242,7 @@ impl Data {
         // 장부에는 월별 합계만 있어 거주·비거주 한쪽만 바꿀 수 없다. 한쪽 파일만 넣으면 그 파일로 모두 바뀌므로 알린다.
         if let [s] = sheets
             && k == OTHER_KIND
+            && !both
             && !s.has_residence()
         {
             let (now, rest, code) = if s.is_nonresident() {
@@ -344,16 +345,16 @@ impl Data {
     }
 
     /// 이자배당소득. 허용한 달의 지급만 교체한다. 화면에서 거주·비거주 파일 하나만 받았으면 나머지 쪽은 그대로 둔다.
-    fn interest(&mut self, sheets: &[&Sheet], mask: &Mask) -> Result<()> {
+    fn interest(&mut self, sheets: &[&Sheet], mask: &Mask, both: bool) -> Result<()> {
         let (year, semiannual) = (self.ledger.year, self.ledger.semiannual);
         let mut fresh = Ledger::empty();
         fresh.year = year;
         fresh.semiannual = semiannual;
         if !sheets.is_empty() {
-            fresh.read_interest(sheets)?;
+            fresh.read_interest(sheets, both)?;
         }
         let only = match sheets {
-            [s] if !s.has_residence() => Some(s.is_nonresident()),
+            [s] if !both && !s.has_residence() => Some(s.is_nonresident()),
             _ => None,
         };
         let open = |p: &crate::Payout| mask[INTEREST_KIND][p.slot(year, semiannual)];
@@ -646,7 +647,7 @@ impl Data {
         }
         for k in 1..=3 {
             if touched[k] {
-                self.annual(k, &of_kind(k), scope)?;
+                self.annual(k, &of_kind(k), scope, batch.both_residences)?;
             }
         }
         if prior_daily.is_some() || batch.empty_prior_daily {
@@ -656,7 +657,7 @@ impl Data {
             self.prior_daily(prior_daily)?;
         }
         if touched[INTEREST_KIND] {
-            self.interest(&of_kind(INTEREST_KIND), &mask)?;
+            self.interest(&of_kind(INTEREST_KIND), &mask, batch.both_residences)?;
         }
         if touched[4] || touched[5] {
             self.leavers(&mask, &inputs, &touched)?;
@@ -734,6 +735,8 @@ pub struct Batch<'a> {
     /// 전년도 12월 일용직이 없다고 사용자가 확인함 [PAY-D19]
     pub empty_prior_daily: bool,
     pub mapped: bool,
+    /// 위하고 받기는 거주·비거주를 모두 조회한다. 파일이 하나여도 나머지 쪽은 자료 없음이다. [PAY-D18]
+    pub both_residences: bool,
 }
 
 /// 회사 이름은 식별자가 아니다. 사무실에서 쓰는 업체 코드에 명시적으로 연결한다.

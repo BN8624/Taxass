@@ -614,20 +614,21 @@
   function companyKeys(year) {
     const hash = new URLSearchParams(location.hash.split("?")[1] || "");
     const [cno, tax, opened] = ["cNum", "taxNum", "taxAccounts"].map((k) => hash.get(k) || "");
-    const gisu = shownGisu() || opened;
+    // 급여 탭 제목에는 연도만 있다. 그때는 주소의 옛 기수 대신 화면이 그 연도로 가장 나중에 물은 기수를 쓴다. [EXT-D13]
+    const fixed = shownGisu() || (year === null ? opened : "");
     const past = typeof performance === "undefined" ? [] : performance.getEntriesByType("resource").map((e) => e.name);
     const seen = [...past, ...recentRequests.map((e) => e.name)]
       .filter((u) => u.startsWith(API + "/smarta/"))
       .map((u) => new URL(u).searchParams)
-      .filter((p) => p.get("cno") === cno && p.get("cno_taxnum") === tax && p.get("gisu") === gisu && (year === null ? !!p.get("ym_insa") : p.get("ym_insa") === String(year)))
+      .filter((p) => p.get("cno") === cno && p.get("cno_taxnum") === tax && (fixed ? p.get("gisu") === fixed : year !== null && !!p.get("gisu")) && (year === null ? !!p.get("ym_insa") : p.get("ym_insa") === String(year)))
       .filter((p) => p.get("ccode") && p.get("user_id"))
       .at(-1);
-    if (!cno || !tax || !gisu || !seen) throw new ApiError("이 탭의 업체 정보를 읽지 못했습니다");
+    if (!cno || !tax || !seen) throw new ApiError("이 탭의 업체 정보를 읽지 못했습니다");
     return {
       cno,
       ccode: seen.get("ccode"),
       user_id: seen.get("user_id"),
-      gisu,
+      gisu: seen.get("gisu"),
       ym_insa: year === null ? seen.get("ym_insa") : String(year),
       cno_taxnum: tax,
       oldview: "0",

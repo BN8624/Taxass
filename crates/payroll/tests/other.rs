@@ -146,3 +146,15 @@ fn the_nonresident_file_name_gives_the_company_and_year() {
     assert_eq!((s.kind, s.employer.as_str(), s.payroll_year), (OTHER, "가상상사", 2024));
     assert_eq!(s.slot(), "기타소득(비거주)");
 }
+
+// 위하고 받기는 두 쪽을 모두 조회하므로 거주자 파일만 와도 비거주 파일을 넣으라고 하지 않는다.
+#[test]
+fn a_single_file_from_the_site_means_the_other_side_was_empty() {
+    let one = file(NAME, 12, &[home(""), total(["1000", "80", "8"])]);
+    let (mut db, mut b) = book();
+    let files = std::slice::from_ref(&one);
+    let batch = Batch { files, mapped: true, both_residences: true, ..Default::default() };
+    db.change(&mut b, Change::Import(All, batch)).unwrap();
+    assert_eq!(march(b.ledger()), [1, 1000, 80, 8]);
+    assert!(!noted(b.ledger(), "파일의 금액만"), "{:?}", b.ledger().notes);
+}

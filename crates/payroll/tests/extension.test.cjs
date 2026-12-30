@@ -938,6 +938,16 @@ test("서버 길이 막히거나 이 탭의 업체 정보가 맞지 않으면 �
   }
 });
 
+test("급여 탭 주소의 기수가 옛 값이면 화면이 그 연도로 가장 나중에 물은 기수로 받는다", async () => {
+  const b = await browser();
+  const { calls, saved } = server(b, normal({}));
+  const asked = (gisu, cno = "7000001", year = "2026") => ({ name: PAGE_REQUESTS[0].replace("gisu=45", "gisu=" + gisu).replace("cno=7000001", "cno=" + cno).replace("ym_insa=2026", "ym_insa=" + year) });
+  b.env.performance = { getEntriesByType: () => [asked(43), asked(44), asked(47, "7000001", "2025"), asked(46, "7000002"), asked("")] };
+  assert.match((await b.env.window.direct.monthly(job([1]))).text, /^서버에서 1개월 받음$/);
+  assert.deepEqual(saved, ["가상상사-202601.xlsx"]);
+  assert.deepEqual([...new Set(calls.map((c) => c.form.get("gisu")))], ["44"]);
+});
+
 test("서버에서 받는 중 멈추면 다음 요청을 보내지 않고 화면으로도 넘어가지 않는다", async () => {
   const b = await browser();
   let screen = false;

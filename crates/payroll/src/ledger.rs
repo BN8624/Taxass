@@ -574,7 +574,7 @@ impl Ledger {
         }
         let interest: Vec<&Sheet> = sources.iter().filter(|s| s.kind == INTEREST).collect();
         if !interest.is_empty() {
-            data.read_interest(&interest)?;
+            data.read_interest(&interest, false)?;
         }
         Ok(data)
     }

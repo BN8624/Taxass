@@ -1263,7 +1263,7 @@ fn last_years_settlement_comes_with_the_leavers_and_never_blocks_them() {
         assert!(t.error.is_empty(), "{}", t.error);
         t
     };
-    let t = run(vec![last], &[("exits", "none"), ("settlement", "got")]);
+    let t = run(vec![last.clone()], &[("exits", "none"), ("settlement", "got")]);
     let s = t.selected().unwrap().ledger().settlement.clone().unwrap();
     assert_eq!((s.people, s.tax), (5, -50_000));
     assert!(!unmet(&t, true).contains("연말정산현황"));
@@ -1272,10 +1272,17 @@ fn last_years_settlement_comes_with_the_leavers_and_never_blocks_them() {
         let t = run(vec![], results);
         assert!(t.selected().unwrap().ledger().settlement.is_none() && t.retry.is_none());
         assert!(unmet(&t, true).contains("전년도 연말정산현황을 받지 못했습니다."));
+        assert!(unmet(&t, true).contains("‘가상상사-연말정산-2023.xlsx’"));
         assert!(!t.received_text().unwrap().contains("빠진 달 없음"));
     }
     let t = run(vec![], &[("exits", "none"), ("settlement", "none")]);
     assert!(!unmet(&t, true).contains("연말정산현황"));
+    // 받지 못했을 때 안내한 이름의 엑셀을 직접 넣는 길.
+    let mut t = tab();
+    t.import(vec![last], None);
+    assert!(t.error.is_empty(), "{}", t.error);
+    let s = t.selected().unwrap().ledger().settlement.clone().unwrap();
+    assert_eq!((s.people, s.tax), (5, -50_000));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

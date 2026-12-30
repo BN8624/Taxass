@@ -51,7 +51,8 @@ fn mock(kind: &'static str, m: u32, n: i64) -> Sheet {
 fn import(db: &mut Store, b: &mut Book, p: Period, files: &[Sheet], empty: &[u32], types: &[usize]) {
     // 일용직이 없다고 하면 전년도 12월 일용직도 없다고 확인한 것으로 본다.
     let empty_prior_daily = types.contains(&1) && b.fetch_prior_daily(p);
-    let batch = Batch { files, empty_pay: empty, empty_types: types, empty_prior_daily, mapped: true };
+    let batch =
+        Batch { files, empty_pay: empty, empty_types: types, empty_prior_daily, mapped: true, ..Default::default() };
     db.change(b, Change::Import(p, batch)).unwrap();
 }
 fn close(db: &mut Store, b: &mut Book, p: Period) {
