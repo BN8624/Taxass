@@ -894,7 +894,11 @@ fn a_received_payroll_with_only_zero_amounts_is_no_pay() {
     assert_eq!(status[12], Status::Missing, "끝나지 않은 달은 없음으로 정하지 않는다");
     let told = "6·12월 급여대장은 사원만 있고 금액이 모두 0입니다. 실제로 급여가 없었는지 위하고에서 확인하세요.";
     assert_eq!(t.zero_pay_text(), Some(told));
-    assert!(texts(&mut t).iter().any(|s| s == told));
+    let seen = texts(&mut t);
+    assert!(seen.iter().any(|s| s == told));
+    assert_eq!(unmet(&t, false), "12월은 아직 끝나지 않아 급여대장을 미입력으로 두었습니다.");
+    assert_eq!((unmet(&t, true), t.received_text()), (String::new(), Some("✓ 1가지를 모두 받아 장부에 넣었습니다.")));
+    assert!(seen.contains(&unmet(&t, false)), "{seen:?}");
 
     t.change(Change::Import(Period::All, Batch { empty_pay: &[12], ..Default::default() })).unwrap();
     assert!(t.zero_pay_text().is_none(), "장부가 바뀌면 지난 안내를 지운다");
@@ -1184,11 +1188,11 @@ fn receiving_daily_pay_that_follows_the_salary_brings_last_december_separately()
     assert_eq!(state(&t), (Status::Data, Status::Data));
     let v = t.selected().unwrap().ledger().v;
     assert_eq!(v[0][13..=16], v[12][13..=16]);
-    assert!(t.retry.is_none() && !t.received_text().unwrap().contains("일용직 확인 필요"));
+    assert!(t.retry.is_none() && !unmet(&t, true).contains("일용직"));
 
     let mut t = run(vec![year.clone()], &[("daily", "got"), ("dailyPrior", "none")]);
     assert_eq!(state(&t), (Status::Missing, Status::Data));
-    assert!(t.retry.is_none() && t.received_text().unwrap().contains("전년도 12월 일용직 확인 필요"));
+    assert!(t.retry.is_none() && unmet(&t, true).contains("전년도 12월 일용직을 확인하세요."));
     assert!(t.fetch.log.iter().any(|(l, bad)| *bad && l.contains("전년도 12월 일용직")));
     let seen = texts(&mut t);
     assert!(seen.iter().any(|s| s == "전년도 12월 일용직 없음으로 확인"), "{seen:?}");
@@ -1220,6 +1224,12 @@ fn a_deferred_book_never_asks_how_daily_pay_is_grouped_and_asks_for_last_decembe
     assert!(texts(&mut t).iter().any(|s| s == "전년도 12월 일용직 확인 필요"));
 }
 
+/// 받은 결과 줄과 함께 보이는 빨간 줄(true) 또는 회색 줄(false)
+fn unmet(t: &PayrollTab, bad: bool) -> String {
+    assert!(t.received_text().is_some());
+    t.unmet.iter().filter(|(b, _)| *b == bad).map(|(_, s)| s.as_str()).collect::<Vec<_>>().join("\n")
+}
+
 // [PAY-D21]
 #[test]
 fn last_years_settlement_comes_with_the_leavers_and_never_blocks_them() {
@@ -1247,15 +1257,16 @@ fn last_years_settlement_comes_with_the_leavers_and_never_blocks_them() {
     let t = run(vec![last], &[("exits", "none"), ("settlement", "got")]);
     let s = t.selected().unwrap().ledger().settlement.clone().unwrap();
     assert_eq!((s.people, s.tax), (5, -50_000));
-    assert!(!t.received_text().unwrap().contains("연말정산현황"));
+    assert!(!unmet(&t, true).contains("연말정산현황"));
     // 옛 도우미는 답하지 않는다.
     for results in [&[("exits", "none"), ("settlement", "check")][..], &[("exits", "none")]] {
         let t = run(vec![], results);
         assert!(t.selected().unwrap().ledger().settlement.is_none() && t.retry.is_none());
-        assert!(t.received_text().unwrap().contains("전년도 연말정산현황 받지 못함"));
+        assert!(unmet(&t, true).contains("전년도 연말정산현황을 받지 못했습니다."));
+        assert!(!t.received_text().unwrap().contains("빠진 달 없음"));
     }
     let t = run(vec![], &[("exits", "none"), ("settlement", "none")]);
-    assert!(!t.received_text().unwrap().contains("연말정산현황"));
+    assert!(!unmet(&t, true).contains("연말정산현황"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

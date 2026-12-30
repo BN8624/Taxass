@@ -1416,9 +1416,11 @@
     return { ...done, prior, text: `${done.text}; 전년도 12월 ${{ got: "받음", none: "자료 없음", check: "확인 필요" }[prior]}` };
   }
   // 중도퇴사자는 급여가 있을 때만 필요하다(사용자). 12개월 모두 급여가 없으면 받지 않는다.
+  // 전년도 연말정산은 올해 급여와 상관없으므로 그때도 묻는다. 묻지 않으면 앱이 받지 못한 것으로 안내한다. [PAY-D21]
   async function exits(ctx) {
-    if (ctx.empty.filter((m) => m).length === 12) return result("none", "급여가 없어 받지 않음");
-    const done = await viaServer(ctx, "중도퇴사자", exitsDirect, exitsScreen);
+    const done = ctx.empty.filter((m) => m).length === 12
+      ? result("none", "급여가 없어 받지 않음")
+      : await viaServer(ctx, "중도퇴사자", exitsDirect, exitsScreen);
     if (!ctx.settlement) return done;
     const year = await settlement(ctx);
     return { ...done, settlement: year, text: `${done.text}; 전년도 연말정산 ${{ got: "받음", none: "자료 없음", check: "확인 필요" }[year]}` };

@@ -172,6 +172,8 @@ pub struct PayrollTab {
     retry: Option<Retry>,
     /// 다 받은 뒤 위에 보일 결과. 장부가 그 뒤 바뀌면 보이지 않는다.
     received: Option<(Version, String)>,
+    /// 받은 결과 줄과 함께만 보이는 줄. true면 받지 못했거나 확인할 것(빨강), false면 아직 끝나지 않은 달(회색)
+    unmet: Vec<(bool, String)>,
     /// 0원 급여대장 안내. 장부가 바뀌면 지난 안내다. [EXT-D03]
     zero_pay: Option<(Version, String)>,
     return_check: return_check::Dialog,
@@ -223,6 +225,7 @@ impl Default for PayrollTab {
             fetch: Fetch::default(),
             retry: None,
             received: None,
+            unmet: vec![],
             zero_pay: None,
             return_check: Default::default(),
             fix: None,
@@ -620,12 +623,19 @@ impl PayrollTab {
                 widgets::strip(ui, None, link.waiting_text(), None);
             }
         }
-        if let Some(text) = received
-            && widgets::strip(ui, Some(true), &text, Some("월별 집계 보기"))
-        {
-            self.view = View::Summary;
-            let r = self.render();
-            self.notify(r);
+        if let Some(text) = received {
+            for (_, text) in self.unmet.iter().filter(|(bad, _)| *bad) {
+                widgets::strip(ui, Some(false), text, None);
+            }
+            let open = widgets::strip(ui, Some(true), &text, Some("월별 집계 보기"));
+            for (_, text) in self.unmet.iter().filter(|(bad, _)| !*bad) {
+                widgets::strip(ui, None, text, None);
+            }
+            if open {
+                self.view = View::Summary;
+                let r = self.render();
+                self.notify(r);
+            }
         }
         ui.add_space(4.0);
     }

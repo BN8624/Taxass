@@ -321,6 +321,7 @@ impl PayrollTab {
                 self.fetch.log.push(("원장을 저장했습니다.".into(), false));
                 // 급여 자료와 함께 받았으면 이미 보이는 받은 결과 줄을 그대로 둔다. [PAY-D34]
                 if self.fetch.target.is_none() || self.received_text().is_none() {
+                    self.unmet.clear();
                     self.received = Some((version, format!("원장을 받았습니다 · {year}년")));
                 }
             }

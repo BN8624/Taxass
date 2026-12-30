@@ -1305,6 +1305,18 @@ test("전년도 연말정산현황은 계속근무자로 전년도부터 올해 
   assert.deepEqual([plain.settlement, plain.asked.length], [undefined, 0]);
 });
 
+test("올해 급여가 한 달도 없어도 전년도 연말정산현황은 묻는다", async () => {
+  const [person] = ANSWERS["/smarta/swym0102/"];
+  for (const [rows, want, files] of [[[], "none", []], [[{ ...person, am_totpay: 100 }], "got", ["가상상사-연말정산-2023.xlsx"]]]) {
+    const b = await browser2024();
+    const s = yearlyServer(b, () => rows);
+    const empty = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    const { state, settlement } = await b.env.window.direct.yearly.exits(year2024({ empty, settlement: true }));
+    assert.deepEqual([state, settlement, s.saved], ["none", want, files]);
+    assert.deepEqual(s.calls.map((c) => c.form.get("ty_gubn")), ["1"], "중도퇴사자는 묻지 않는다");
+  }
+});
+
 test("전년도 연말정산 결과는 중도퇴사자와 따로 앱에 알린다", async () => {
   for (const settlement of ["got", "none", "check"]) {
     const b = await browser(true);

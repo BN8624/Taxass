@@ -820,25 +820,27 @@ impl PayrollTab {
         if self.retry.is_none() {
             let b = self.selected()?;
             let missing = b.missing(self.period).unwrap_or_default();
-            let mut tail = if missing.is_empty() {
-                String::new()
-            } else {
-                format!("급여대장이 아직 없는 달 {}월", month_list(&missing))
-            };
+            let (later, past): (Vec<u32>, Vec<u32>) =
+                missing.into_iter().partition(|m| *m != 0 && unfinished(year, *m, now));
+            let mut unmet = vec![];
+            if !past.is_empty() {
+                let asked = requested.contains(&"monthly");
+                unmet.push((asked, format!("급여대장이 아직 없는 달이 있습니다: {}월", month_list(&past))));
+            }
             if b.prior_daily_missing(self.period) {
-                tail.push_str(if tail.is_empty() { "" } else { " · " });
-                tail.push_str("전년도 12월 일용직 확인 필요");
+                unmet.push((true, "전년도 12월 일용직을 확인하세요.".into()));
             }
             if settlement_failed {
-                tail.push_str(if tail.is_empty() { "" } else { " · " });
-                tail.push_str("전년도 연말정산현황 받지 못함");
+                unmet.push((true, "전년도 연말정산현황을 받지 못했습니다.".into()));
             }
-            if tail.is_empty() {
-                tail = "빠진 달 없음".into();
+            if !later.is_empty() {
+                let months = month_list(&later);
+                unmet.push((false, format!("{months}월은 아직 끝나지 않아 급여대장을 미입력으로 두었습니다.")));
             }
+            let tail = if unmet.is_empty() { "  빠진 달 없음" } else { "" };
             let version = b.version();
-            self.received =
-                Some((version, format!("✓ {}가지를 모두 받아 장부에 넣었습니다.  {tail}", requested.len())));
+            self.received = Some((version, format!("✓ {}가지를 모두 받아 장부에 넣었습니다.{tail}", requested.len())));
+            self.unmet = unmet;
         }
         Ok(())
     }
