@@ -34,6 +34,8 @@ pub struct Profile {
     pub exempt_contractor: bool,
     pub invoice_account: &'static str,
     pub exempt_account: &'static str,
+    /// 면세 매입의 `exempt_label` 열을 의제에 채우는지. 면세로 산 상품(146)은 의제매입이 아니다. [VAT-D09]
+    pub fills_deemed: bool,
 }
 
 fn is_three_digits(code: &str) -> bool {
@@ -49,6 +51,15 @@ pub(crate) fn account_parent(code: &str) -> &str {
 impl Profile {
     pub fn reviews_accounts(&self) -> bool {
         !self.invoice_account.is_empty()
+    }
+
+    /// 원본 모양(`Form::Classic`)은 면세 상품(146)도 의제에 넣었다. [VAT-D09]
+    pub(crate) fn original(mut self) -> Self {
+        if matches!(self.name, "기본" | "택시") {
+            self.exempt_codes = self.first_codes.clone();
+        }
+        self.fills_deemed = true;
+        self
     }
 
     pub fn has_input(&self, name: &str) -> bool {
@@ -180,7 +191,7 @@ fn base() -> Profile {
         first_label: "원재료",
         first_codes: vec!["146", "153", "156"],
         exempt_label: "원재료",
-        exempt_codes: vec!["146", "153", "156"],
+        exempt_codes: vec!["153", "156"],
         contractor_label: None,
         card_columns: vec!["카과", "카면", "현과", "현면"],
         payment_columns: vec!["카드", "현영", "제로페이", "현금", "카드면세", "현영면세", "면세현금"],
@@ -192,6 +203,7 @@ fn base() -> Profile {
         exempt_contractor: false,
         invoice_account: "",
         exempt_account: "",
+        fills_deemed: true,
     }
 }
 
@@ -224,6 +236,7 @@ pub fn profile_for(industry: &str) -> Profile {
             exempt_codes: vec!["146"],
             invoice_account: "146",
             exempt_account: "146",
+            fills_deemed: false,
             card_columns: vec!["카드상품", "카드기타", "현영상품", "현영기타"],
             payment_columns: vec!["카드", "현영", "오픈마켓", "제로페이", "현금", "카드면세", "현영면세", "면세현금"],
             channels: vec![(
@@ -299,6 +312,12 @@ mod tests {
         assert_eq!(c(""), "미분류");
         assert_eq!(p.exempt_column("153", &no), "원재료");
         assert_eq!(p.exempt_column("156", &no), "기타");
+        for industry in ["기본", "택시"] {
+            let c = |p: &Profile, code: &str| p.exempt_column(code, &no);
+            let p = profile_for(industry);
+            assert_eq!((c(&p, "146"), c(&p, "14601"), c(&p, "153")), ("기타".into(), "기타".into(), "원재료".into()));
+            assert_eq!(c(&p.original(), "146"), "원재료");
+        }
     }
 
     #[test]

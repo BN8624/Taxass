@@ -654,7 +654,7 @@ fn summary(
     let nd_tax = cell_total(cells, NONDEDUCTIBLE, &["불공"], "tax");
     let deemed = profile.has_input(INPUT_DEEMED);
     // 의제에는 면세 계산서와 함께 카드·현금영수증으로 산 면세 원재료도 넣는다(예전 결과에는 없다). [VAT-D03]
-    let deemed_supply = if deemed {
+    let deemed_supply = if deemed && profile.fills_deemed {
         DEEMED_BLOCKS.iter().map(|b| cell_total(cells, b, &[profile.exempt_label], "supply")).sum()
     } else {
         z
@@ -801,7 +801,10 @@ fn process(
     if transactions.iter().any(|t| !seen.insert(t.row_id.clone())) {
         return Err("입력 상세 거래의 row_id가 중복되었습니다.".into());
     }
-    let profile = profile_for(&settings.industry);
+    let profile = match form {
+        Form::Current => profile_for(&settings.industry),
+        Form::Classic => profile_for(&settings.industry).original(),
+    };
     let months: Vec<String> =
         transactions.iter().map(|t| t.month.clone()).collect::<BTreeSet<_>>().into_iter().collect();
     let periods = available_periods(&months);

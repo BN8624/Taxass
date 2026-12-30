@@ -221,6 +221,13 @@ pub(super) fn read(bytes: &[u8]) -> Result<Summary, String> {
             return Err("영세율 매입이 요약에서 빠진 예전 결과입니다. 원장에서 집계표를 다시 생성하세요.".into());
         }
     }
+    // 면세 상품을 의제에 넣던 도소매의 예전 결과. 사람이 숫자로 고쳤으면 그대로 읽는다. [VAT-D09]
+    if let Some(i) = specs.iter().position(|(key, _, _)| *key == "deemed") {
+        let at = (3 + i as u32, col + 1);
+        if formula(&rules, at).is_empty() && !formula(&forms, at).is_empty() {
+            return Err("면세 상품이 의제에 들어간 예전 결과입니다. 원장에서 집계표를 다시 생성하세요.".into());
+        }
+    }
     let mut green = HashSet::new();
     for (i, (_, _, kind)) in specs.iter().enumerate() {
         for (j, editable) in crate::export::green_columns(kind).into_iter().enumerate() {
@@ -384,6 +391,36 @@ mod tests {
         assert!(read(&old).is_err_and(|e| e.contains("영세율 매입이 요약에서 빠진 예전 결과")));
         let plain = crate::workbook_bytes(&process_transactions(&taxed, &company, None).unwrap()).unwrap();
         assert_eq!(read(&plain).unwrap().amounts["일반"], [Ok(Decimal::from(1005)), Ok(Decimal::from(100))]);
+    }
+
+    // [VAT-D09]
+    #[test]
+    fn a_wholesale_result_that_counted_goods_as_deemed_must_be_made_again() {
+        let company = CompanySettings::basic("가상상사", "도소매").unwrap();
+        let goods = crate::Transaction {
+            division: "매입".into(),
+            supply_amount: 5000.into(),
+            tax_amount: 0.into(),
+            total_amount: 5000.into(),
+            original_type: "면세".into(),
+            account_code: "146".into(),
+            ..large_card_sales().rows[0].t.clone()
+        };
+        let bytes = crate::workbook_bytes(&process_transactions(&[goods], &company, None).unwrap()).unwrap();
+        assert_eq!(read(&bytes).unwrap().amounts["의제"][0], Ok(Decimal::ZERO));
+        let mut book = Xlsx::new(Cursor::new(&bytes)).unwrap();
+        let sheet = book.worksheet_range("집계표").unwrap();
+        let (r, c, _) = sheet.cells().find(|(_, _, v)| matches!(v, Data::String(s) if s == "의제")).unwrap();
+        let at = address((r as u32, c as u32 + 1));
+        let cell = Regex::new(&format!(r#"<c r="{at}"( s="\d+")?/>"#)).unwrap();
+        let fill = |body: &str| {
+            with_sheet(&bytes, |text| {
+                assert!(cell.is_match(text));
+                cell.replace(text, format!(r#"<c r="{at}"$1>{body}</c>"#)).into_owned()
+            })
+        };
+        assert!(read(&fill("<f>C25</f><v>5000</v>")).is_err_and(|e| e.contains("의제에 들어간 예전 결과")));
+        assert_eq!(read(&fill("<v>70</v>")).unwrap().amounts["의제"][0], Ok(Decimal::from(70)));
     }
 
     /// 저장한 파일의 녹색 칸에 사용자가 숫자를 넣은 것처럼 만든다.

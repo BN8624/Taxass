@@ -71,6 +71,30 @@ fn card_and_cash_purchases_use_the_invoice_columns_and_exempt_material_joins_dee
     assert_eq!(r.unclassified.len(), 1);
 }
 
+// 면세로 산 상품(146)은 그대로 파는 것이라 의제매입이 아니다. 153은 의제매입용이다. [VAT-D09]
+#[test]
+fn exempt_goods_never_fill_the_deemed_purchase() {
+    let rows = [t(1, "면세", 1000, 0, "146"), t(2, "카면", 40, 0, "146"), t(3, "면세", 300, 0, "153")];
+    for industry in vat::INDUSTRIES {
+        let r = process_transactions(&rows, &basic(industry), None).unwrap();
+        let want = if industry == "도소매" { 0 } else { 300 };
+        assert_eq!((supply(&r, "deemed"), supply(&r, "purchase")), (want, want), "{industry}");
+        let total: i64 = [EXEMPT, CARD_EXEMPT]
+            .iter()
+            .flat_map(|b| r.layout.iter().find(|(x, _)| x == b))
+            .flat_map(|(b, cols)| cols.iter().filter(|c| c.sum_of.is_empty()).map(|c| cell(&r, b, &c.label).1))
+            .sum();
+        assert_eq!(total, 1340, "{industry} 면세 합계는 그대로");
+        let bytes = vat::workbook_bytes(&r).unwrap();
+        let mut book: Xlsx<_> = Xlsx::new(Cursor::new(bytes)).unwrap();
+        let sheet = book.worksheet_range("집계표").unwrap();
+        let (row, col, _) = sheet.cells().find(|(_, _, v)| matches!(v, Data::String(s) if s == "의제")).unwrap();
+        let forms = book.worksheet_formula("집계표").unwrap();
+        let formula = forms.get_value((row as u32, col as u32 + 1)).cloned().unwrap_or_default();
+        assert_eq!(formula.is_empty(), industry == "도소매", "{industry} {formula}");
+    }
+}
+
 #[test]
 fn new_form_keeps_every_amount_of_the_original_form() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -86,8 +110,11 @@ fn new_form_keeps_every_amount_of_the_original_form() {
         for period in process_transactions(&rows, &settings, None).unwrap().periods {
             let new = process_transactions(&rows, &settings, Some(period)).unwrap();
             let old = process_classic(&rows, &settings, Some(period)).unwrap();
+            // 새 모양의 의제는 카면·현면 원재료를 더하고 면세 상품(146)을 뺀다. [VAT-D03] [VAT-D09]
             let label = new.profile.exempt_label;
-            let moved = cell(&new, CARD_EXEMPT, label).1 + cell(&new, CASH_EXEMPT, label).1;
+            let blocks = [EXEMPT, CARD_EXEMPT, CASH_EXEMPT];
+            let deemed = if industry == "도소매" { 0 } else { blocks.iter().map(|b| cell(&new, b, label).1).sum() };
+            let moved = deemed - cell(&old, EXEMPT, label).1;
             // 영세율 매입 공급가액은 새 모양에만 든다. [VAT-D08]
             let zero = cell(&new, EXEMPT, "영세").1;
             for (a, b) in new.summary.iter().zip(&old.summary) {

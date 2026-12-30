@@ -460,6 +460,7 @@ fn render_summary(
                 };
                 (f(format!("={}", r(block, label, "supply"))), f(format!("={}", r(block, label, "tax"))))
             }
+            "deemed" if !result.profile.fills_deemed => (None, None),
             "deemed" => {
                 let parts: Vec<String> = DEEMED_BLOCKS
                     .iter()
