@@ -615,7 +615,7 @@ impl CardTab {
         } else if self.online() {
             self.login_ui(ui);
         } else if self.accounts.is_empty() {
-            ui.small("저장된 업체가 없습니다. 카드미수금의 지급예정일 대조에서 엑셀을 올릴 수 있습니다.");
+            ui.small("저장된 업체가 없습니다. 카드미수금의 지급예정일에서 엑셀을 올릴 수 있습니다.");
         }
     }
 

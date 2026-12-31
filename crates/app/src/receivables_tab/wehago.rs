@@ -3,7 +3,7 @@ use super::{
     receive::{Stage, month_ends},
 };
 use crate::{
-    payroll_link::{self, Screen, Want},
+    payroll_link::{self, LedgerSite, Open, Screen, Want},
     style, widgets,
 };
 use eframe::egui::{self, Ui};
@@ -17,53 +17,40 @@ impl Tab {
             || self.payout.as_ref().is_some_and(|p| p.busy())
     }
 
+    /// 다른 메뉴로 옮기지 못하는 동안.
     pub fn receiving(&self) -> bool {
-        self.output.busy()
-            || !matches!(self.receiver.stage, Stage::Idle)
-            || self.payout.as_ref().is_some_and(|p| p.busy())
+        self.output.busy() || self.receiver.busy() || self.payout.as_ref().is_some_and(|p| p.busy())
     }
 
-    pub(super) fn reset_source(&mut self) {
-        self.return_to_payout = false;
+    pub(super) fn reset_wehago(&mut self) {
         self.receiver = Default::default();
         self.received = None;
-        self.owner = None;
-        self.unassigned.clear();
-        self.groups = Default::default();
-        self.result = None;
-        self.selected = None;
-        self.purchases.clear();
+        self.wehago = Default::default();
+        self.probed = false;
     }
 
     pub(super) fn refresh_company(&mut self) {
-        self.reset_source();
+        self.reset_wehago();
         payroll_link::shared().link.look_again();
     }
 
     pub(super) fn compare_received(&mut self) {
         let Some(data) = self.received.clone() else { return };
-        let purchases = self.purchases.clone();
-        self.unassigned.clear();
-        self.result = None;
-        self.selected = None;
+        self.wehago = Default::default();
         self.task = Some(std::thread::spawn(move || {
-            ledger::receivables::review_direct(&data.files, &data.request, &data.code, &purchases)
+            ledger::receivables::review_direct(&data.files, &data.request, &data.code, &[])
                 .map_err(|e| format!("{e:#}"))
         }));
     }
 
     pub(super) fn direct_ui(&mut self, ui: &mut Ui) {
         if let Some(data) = &self.received {
-            let refresh = ui
-                .horizontal_wrapped(|ui| {
-                    ui.strong(&data.label);
-                    ui.add(widgets::main_button("다른업체조회")).clicked()
-                })
-                .inner;
-            if refresh {
-                self.refresh_company();
-                return;
-            }
+            let (mut other, mut again) = (false, false);
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(&data.label);
+                other = ui.add(widgets::main_button("다른업체조회")).clicked();
+                again = ui.button("원장 다시 받기").clicked();
+            });
             ui.small(
                 "거래처 코드 순서 · 원장 잔액은 거래처별 초기이월에 마감일까지의 차변과 대변을 반영한 금액입니다.",
             );
@@ -75,15 +62,9 @@ impl Tab {
                     ui.label(note);
                 }
             }
-            ui.horizontal_wrapped(|ui| {
-                if self.purchase_buttons(ui) {
-                    self.compare_received();
-                }
-                if ui.button("원장 다시 받기").clicked() {
-                    self.reset_source();
-                }
-            });
-            self.purchase_names(ui);
+            if other || again {
+                self.refresh_company();
+            }
             return;
         }
         let w = payroll_link::shared();
@@ -94,18 +75,22 @@ impl Tab {
                 ui.label(&self.receiver.status);
                 if ui.button("멈추기").clicked() {
                     w.link.stop();
-                    self.reset_source();
+                    self.reset_wehago();
+                    self.probed = true;
                 }
             });
             return;
         }
-        if ui.add(widgets::main_button("다른업체조회")).clicked() {
-            self.refresh_company();
+        let screen = w.link.screen(Want::Ledger);
+        if let (Stage::Choose { site, .. }, Screen::Open(open)) = (&self.receiver.stage, &screen)
+            && !same_company(site, open)
+        {
+            self.reset_wehago();
         }
         if let Stage::Choose { site, index, end } = &mut self.receiver.stage {
             ui.strong(format!("{} · 제{}기 · 업체코드 {}", site.company, site.gisu, site.company_code));
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
             let mut run = false;
-            let mut cancel = false;
             ui.horizontal_wrapped(|ui| {
                 ui.label("계정");
                 let selected = index.map_or_else(
@@ -130,17 +115,10 @@ impl Tab {
                         }
                     },
                 );
-                run = ui.add_enabled(index.is_some(), widgets::main_button("원장 받기 및 대조")).clicked();
-                cancel = ui.button("취소").clicked();
+                run = ui.add_enabled(index.is_some(), widgets::main_button("원장 받아 대조")).clicked();
             });
-            ui.horizontal_wrapped(|ui| {
-                self.purchase_buttons(ui);
-            });
-            self.purchase_names(ui);
-            if cancel {
-                self.reset_source();
-            } else if run {
-                self.result = self.receiver.receive(&w).err().map(Err);
+            if run {
+                self.wehago.result = self.receiver.receive(&w).err().map(Err);
                 ui.ctx().request_repaint();
             }
             return;
@@ -150,7 +128,7 @@ impl Tab {
             ui.colored_label(style::ERROR, e);
             return;
         }
-        match w.link.screen(Want::Ledger) {
+        match screen {
             Screen::Waiting => {
                 ui.label(w.link.waiting_text());
             }
@@ -159,11 +137,16 @@ impl Tab {
                     w.link.look_again();
                 }
             }
+            Screen::Open(open) if !self.probed => {
+                self.probed = true;
+                self.wehago.result = self.receiver.probe(&w, open).err().map(Err);
+                ui.ctx().request_repaint();
+            }
             Screen::Open(open) => {
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(format!("{} · 제{}기", open.company, open.gisu.unwrap_or_default()));
                     if ui.add(widgets::main_button("계정 조회")).clicked() {
-                        self.result = self.receiver.probe(&w, open).err().map(Err);
+                        self.wehago.result = self.receiver.probe(&w, open).err().map(Err);
                         ui.ctx().request_repaint();
                     }
                 });
@@ -171,10 +154,11 @@ impl Tab {
         }
         ui.small("위하고 T 회계 메인화면에서 업체를 열어 두세요. 계정별원장과 거래처별 초기이월을 함께 받습니다.");
     }
+}
 
-    fn purchase_names(&self, ui: &mut Ui) {
-        for path in &self.purchases {
-            ui.small(path.file_name().unwrap_or_default().to_string_lossy()).on_hover_text(path.display().to_string());
-        }
-    }
+fn same_company(site: &LedgerSite, open: &Open) -> bool {
+    let plain = |s: &str| s.replace(char::is_whitespace, "");
+    plain(&site.company) == plain(&open.company)
+        && (open.company_code.is_empty() || open.company_code == site.company_code)
+        && open.gisu.is_none_or(|gisu| gisu == site.gisu)
 }

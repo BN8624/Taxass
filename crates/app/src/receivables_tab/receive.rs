@@ -65,6 +65,13 @@ impl Receiver {
         self.wait.is_some()
     }
 
+    /// 고르기만 하고 받지 않은 계정 목록을 버린다. 그사이 위하고의 업체가 바뀌었을 수 있다.
+    pub fn forget_choice(&mut self) {
+        if matches!(self.stage, Stage::Choose { .. }) {
+            self.stage = Stage::Idle;
+        }
+    }
+
     pub fn probe(&mut self, w: &Wehago, open: Open) -> Result<(), String> {
         let gisu = open.gisu.ok_or("위하고 기수를 확인하세요.")?;
         w.link.probe_ledger(&open.company, gisu, &open.company_code)?;

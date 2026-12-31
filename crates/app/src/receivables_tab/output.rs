@@ -25,14 +25,16 @@ impl Output {
         }
     }
 
-    pub fn buttons<'a>(
+    #[allow(clippy::too_many_arguments)]
+    pub fn buttons(
         &mut self,
         ui: &mut Ui,
         cards: &[&Card],
         [owner, account]: [Option<&str>; 2],
         month: NaiveDate,
-        sources: impl Iterator<Item = &'a Path>,
-        read: [&ledger::Sources; 2],
+        sources: &[&Path],
+        read: &ledger::Sources,
+        plain: bool,
     ) {
         ui.add_space(6.);
         ui.horizontal_wrapped(|ui| {
@@ -49,8 +51,11 @@ impl Output {
                 return;
             }
             let name = owner.unwrap_or("엑셀 원장");
-            let title = title(name, account, month);
-            let run = || -> Result<()> {
+            let mut title = title(name, account, month);
+            if plain {
+                title = plain_title(&title, cards);
+            }
+            let mut run = || -> Result<()> {
                 if printing {
                     if rfd::MessageDialog::new()
                         .set_title("카드미수금 인쇄")
@@ -63,7 +68,7 @@ impl Output {
                     }
                     let dir = tempfile::tempdir()?;
                     let file = dir.path().join("카드미수금.xlsx");
-                    std::fs::write(&file, workbook(cards, &title)?)?;
+                    std::fs::write(&file, workbook(cards, &title, plain)?)?;
                     unchanged(read)?;
                     self.job = Some(print::start(ui.ctx(), &file));
                     self.copy = Some(dir);
@@ -81,10 +86,7 @@ impl Output {
                         path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsx")),
                         "xlsx 파일로 저장하세요."
                     );
-                    ensure!(
-                        !sources.into_iter().any(|s| paths::same_file(&path, s)),
-                        "원본과 다른 파일명을 선택하세요."
-                    );
+                    ensure!(!sources.iter().any(|s| paths::same_file(&path, s)), "원본과 다른 파일명을 선택하세요.");
                     let exists = path.try_exists()?;
                     if exists
                         && rfd::MessageDialog::new()
@@ -96,7 +98,7 @@ impl Output {
                     {
                         return Ok(());
                     }
-                    save(&path, exists, &workbook(cards, &title)?, read)?;
+                    save(&path, exists, &workbook(cards, &title, plain)?, read)?;
                 }
                 Ok(())
             };
@@ -108,11 +110,11 @@ impl Output {
 }
 
 /// 창을 닫은 뒤 실제로 내보내기 직전에 부른다. 창이 떠 있는 동안에도 원본이 바뀔 수 있다.
-fn unchanged(read: [&ledger::Sources; 2]) -> Result<()> {
-    read.iter().try_for_each(|sources| sources.check())
+fn unchanged(read: &ledger::Sources) -> Result<()> {
+    read.check()
 }
 
-fn save(path: &Path, exists: bool, bytes: &[u8], read: [&ledger::Sources; 2]) -> Result<()> {
+fn save(path: &Path, exists: bool, bytes: &[u8], read: &ledger::Sources) -> Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("저장 폴더를 확인하세요.")?)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
@@ -132,7 +134,17 @@ fn title(name: &str, account: Option<&str>, month: NaiveDate) -> String {
     format!("카드미수금 · {name}{account} · {} 말  (원)", month.format("%Y년 %m월"))
 }
 
-fn workbook(cards: &[&Card], title: &str) -> Result<Vec<u8>> {
+/// 원장 없는 표에는 확인 사유 줄이 없으므로 확인할 것이 있으면 제목에 적는다.
+fn plain_title(title: &str, cards: &[&Card]) -> String {
+    let title = title.replacen("카드미수금", "카드미수금(지급예정일)", 1);
+    if cards.iter().all(|c| c.status == Status::Matched) {
+        title
+    } else {
+        title.replacen("  (원)", " · 매입내역 확인 필요  (원)", 1)
+    }
+}
+
+fn workbook(cards: &[&Card], title: &str, plain: bool) -> Result<Vec<u8>> {
     ensure!(!cards.is_empty(), "출력할 카드사가 없습니다.");
     let mut wb = Workbook::new();
     let ws = wb.add_worksheet();
@@ -224,9 +236,13 @@ fn workbook(cards: &[&Card], title: &str) -> Result<Vec<u8>> {
             }
             row += 1;
         }
-        for (i, label) in super::LABELS.iter().enumerate() {
+        for &(i, label) in super::labels(plain) {
             ws.set_row_height(row, 26.)?;
-            ws.write_string_with_format(row, 0, *label, &border(if i == 2 { &center } else { &key }, 0))?;
+            let border = |fmt: &Format, col: u16| {
+                let f = border(fmt, col);
+                if plain { f.set_border_bottom_color(edge) } else { f }
+            };
+            ws.write_string_with_format(row, 0, label, &border(if i == 2 { &center } else { &key }, 0))?;
             for j in 0..block.len() + usize::from(last) {
                 let total = j == block.len();
                 let value = if total {
@@ -247,6 +263,11 @@ fn workbook(cards: &[&Card], title: &str) -> Result<Vec<u8>> {
                 }
             }
             row += 1;
+        }
+        if plain {
+            row += 1;
+            ws.set_row_height(row - 1, 16.)?;
+            continue;
         }
         ws.set_row_height(row, 26.)?;
         ws.write_string_with_format(row, 0, "확인 사유", &border(&center, 0).set_border_bottom_color(edge))?;
@@ -291,6 +312,34 @@ mod tests {
     }
 
     #[test]
+    fn a_table_without_a_ledger_has_only_the_scheduled_total_and_says_what_to_check() -> Result<()> {
+        let day = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();
+        let mut card = Card {
+            name: "비씨카드".into(),
+            balance: None,
+            reverse: None,
+            forward: None,
+            scheduled: Some([(day, 700)].into()),
+            late_cancels: vec![],
+            payments: vec![],
+            issues: vec![],
+            status: Status::Matched,
+        };
+        let base = title("가상상사", None, day);
+        assert_eq!(plain_title(&base, &[&card]), "카드미수금(지급예정일) · 가상상사 · 2026년 11월 말  (원)");
+        card.status = Status::Check;
+        assert!(plain_title(&base, &[&card]).ends_with("2026년 11월 말 · 매입내역 확인 필요  (원)"));
+        let mut zip = zip::ZipArchive::new(Cursor::new(workbook(&[&card], "제목", true)?))?;
+        let mut words = String::new();
+        zip.by_name("xl/sharedStrings.xml")?.read_to_string(&mut words)?;
+        assert!(words.contains("지급예정 미수금"));
+        for gone in ["원장 잔액", "차액", "확인 사유", "미확정"] {
+            assert!(!words.contains(gone), "{gone}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn nothing_is_saved_when_a_source_changed_after_the_comparison() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (source, out) = (dir.path().join("거래처원장.xlsx"), dir.path().join("결과.xlsx"));
@@ -302,12 +351,11 @@ mod tests {
         book.save(&source)?;
         let month = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
         let read = ledger::receivables::partner_ledger(&source, month)?.source;
-        let none = ledger::Sources::default();
-        save(&out, false, b"old", [&read, &none])?;
+        save(&out, false, b"old", &read)?;
         std::fs::write(&source, "다른 내용")?;
-        assert!(save(&out, true, b"new", [&read, &none]).is_err());
+        assert!(save(&out, true, b"new", &read).is_err());
         std::fs::remove_file(&source)?;
-        assert!(save(&out, true, b"new", [&none, &read]).is_err());
+        assert!(save(&out, true, b"new", &read).is_err());
         assert_eq!(std::fs::read(&out)?, b"old");
         assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
         Ok(())
@@ -347,7 +395,7 @@ mod tests {
             .collect::<Vec<_>>();
         let all = cards.iter().collect::<Vec<_>>();
         for (count, col, sum) in [(9, "F", 450000), (8, "E", 360000)] {
-            let bytes = workbook(&all[..count], "카드미수금 · 예시상사 · 2026년 11월 말  (원)")?;
+            let bytes = workbook(&all[..count], "카드미수금 · 예시상사 · 2026년 11월 말  (원)", false)?;
             if let Some(dir) = std::env::var_os("TAXASS_MATRIX_SAMPLE_DIR") {
                 std::fs::write(std::path::PathBuf::from(dir).join(format!("sample{count}.xlsx")), &bytes)?;
             }

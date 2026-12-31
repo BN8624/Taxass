@@ -21,16 +21,10 @@ pub(super) fn bounds(month: NaiveDate, today: NaiveDate) -> Result<(NaiveDate, N
     Ok((first, (first + Months::new(2)).min(today).pred_opt().unwrap()))
 }
 
-pub(super) fn read(
-    db: &Path,
-    id: &str,
-    month: NaiveDate,
-    files: &[PathBuf],
-    company: Option<&(String, String)>,
-) -> Result<(Summary, Option<Span>)> {
+pub(super) fn read(db: &Path, id: &str, month: NaiveDate, files: &[PathBuf]) -> Result<(Summary, Option<Span>)> {
     let (first, last) = bounds(month, chrono::Local::now().date_naive())?;
     let mut archive = Archive::open(db)?;
-    let stored = if files.is_empty() { None } else { archive.import(id, files, (first, last), company)? };
+    let stored = if files.is_empty() { None } else { archive.import(id, files, (first, last), None)? };
     Ok((archive.summary(id, first, last)?, stored.filter(|&(from, to)| from < first || last < to)))
 }
 
@@ -93,9 +87,13 @@ fn day_ranges(days: &[NaiveDate]) -> String {
     out
 }
 
+/// 빠진 날을 따로 적을 때는 겹치므로 화면에서 뺀다.
+pub(super) const CHECK_RANGE: &str =
+    "매입내역 조회 범위를 확인하세요. 거래가 없는 날과 누락된 날은 엑셀만으로 구분할 수 없습니다.";
+
 fn compare(
     month: NaiveDate,
-    balances: &[(String, i64)],
+    balances: Option<&[(String, i64)]>,
     data: &Summary,
     manual_confirmed: bool,
     manual_ledger: bool,
@@ -122,7 +120,7 @@ fn compare(
     let warning = if !data.unresolved.is_empty() {
         Some("재수집 시 사라진 거래가 있습니다. 변경 기록을 확인하세요.")
     } else if (data.manual || !data.missing.is_empty()) && !manual_confirmed {
-        Some("매입내역 조회 범위를 확인하세요. 거래가 없는 날과 누락된 날은 엑셀만으로 구분할 수 없습니다.")
+        Some(CHECK_RANGE)
     } else if month.with_day(1).unwrap() + Months::new(1) >= chrono::Local::now().date_naive() {
         Some("다음 달 매입자료가 아직 조회되지 않습니다.")
     } else {
@@ -166,29 +164,42 @@ fn compare(
 }
 
 use crate::{paths::database, style, widgets};
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, RichText, Ui};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 type Work = JoinHandle<Result<(String, Summary, Option<Span>)>>;
+
+/// 지급예정액과 비교할 원장. 고르지 않아도 지급예정일 표는 나온다.
+#[derive(Clone)]
+pub(super) struct Basis {
+    pub label: String,
+    pub balances: Balances,
+    /// 위하고 원장이면 (업체코드, 업체명). 저장한 업체 연결이 있어야 비교한다.
+    pub company: Option<(String, String)>,
+    pub owner: Option<String>,
+    pub groups: super::Groups,
+    pub source: ledger::Sources,
+    pub unassigned: Arc<Vec<ledger::model::Unassigned>>,
+    pub path: Option<PathBuf>,
+}
 
 pub(super) struct Panel {
     pub(super) groups: super::Groups,
     db: PathBuf,
     pub result: Option<super::Report>,
-    /// 거래처 미지정 전표·이월 차액의 합계. 없으면 None. 합계가 0원이면 잔액에 영향이 없어 판정을 낮추지 않는다.
-    pub(super) unassigned: Option<i64>,
     pub selected: Option<usize>,
-    balances: Option<Balances>,
-    partner: Option<PathBuf>,
-    pub(super) source: ledger::Sources,
-    pub(super) partner_name: Option<String>,
-    company: Option<(String, String)>,
-    month: NaiveDate,
+    pub(super) basis: Option<Basis>,
+    /// 카드매출 업체와 같은 곳인지 아직 묻고 있는 위하고 원장.
+    asking: Option<Basis>,
+    pub(super) month: NaiveDate,
     accounts: Vec<(String, String)>,
     id: String,
-    linked: Option<String>,
-    label: String,
+    /// `엑셀로만 쓸 업체 추가`의 이름 칸. 열려 있을 때만 있다.
+    label: Option<String>,
     task: Option<Work>,
+    /// 지금 도는 작업이 받기나 엑셀 넣기인지. 실패하면 저장된 자료를 다시 읽는다.
+    adding: bool,
     data: Option<Summary>,
     /// 이번에 넣은 엑셀이 대조 기간 밖까지 저장됐으면 그 매입일 범위.
     stored: Option<Span>,
@@ -197,12 +208,11 @@ pub(super) struct Panel {
     full: bool,
     online: bool,
     preview: crate::card_tab::Preview,
-    /// 다른 메뉴에 다녀오기 전의 결과. 다시 읽은 자료가 같으면 되돌린다.
+    /// 다시 읽기 전의 결과. 다시 읽은 자료가 같으면 되돌린다.
     kept: Option<Kept>,
 }
 
 struct Kept {
-    id: String,
     data: Summary,
     confirmed: bool,
     result: super::Report,
@@ -210,30 +220,25 @@ struct Kept {
 }
 
 impl Panel {
-    pub fn new(balances: Option<Balances>, month: NaiveDate, company: Option<(String, String)>) -> Self {
-        Self::with_database(database(), balances, month, company)
+    /// company는 이미 위하고에서 받은 업체. 연결된 카드매출 업체가 있으면 골라 둔다.
+    pub fn new(month: NaiveDate, company: Option<&(String, String)>) -> Self {
+        Self::with_database(database(), month, company)
     }
 
-    fn with_database(
-        db: PathBuf,
-        balances: Option<Balances>,
-        month: NaiveDate,
-        company: Option<(String, String)>,
-    ) -> Self {
+    fn with_database(db: PathBuf, month: NaiveDate, company: Option<&(String, String)>) -> Self {
         let mut p = Self {
             groups: Default::default(),
             db,
-            balances,
-            partner: None,
-            source: Default::default(),
-            partner_name: None,
-            company,
+            result: None,
+            selected: None,
+            basis: None,
+            asking: None,
             month: month.with_day(1).unwrap(),
             accounts: vec![],
             id: String::new(),
-            label: String::new(),
-            linked: None,
+            label: None,
             task: None,
+            adding: false,
             data: None,
             stored: None,
             error: String::new(),
@@ -242,64 +247,62 @@ impl Panel {
             online: false,
             preview: Default::default(),
             kept: None,
-            result: None,
-            unassigned: None,
-            selected: None,
         };
-        if let Err(e) = p.refresh() {
-            p.error = format!("{e:#}");
-        }
-        if let Some(id) = p.linked.clone() {
-            p.id = id;
-            p.load(vec![], false);
+        match p.refresh().and_then(|_| p.linked(company)) {
+            Ok(Some(id)) => {
+                p.id = id;
+                p.load(vec![], false);
+            }
+            Ok(None) => (),
+            Err(e) => p.error = format!("{e:#}"),
         }
         p
     }
 
     fn refresh(&mut self) -> Result<()> {
-        let db = Archive::open(&self.db)?;
         self.preview = Default::default();
-        self.accounts = db.accounts()?;
-        self.linked = if let Some((code, name)) = &self.company { db.linked(code, name)? } else { None };
+        self.accounts = Archive::open(&self.db)?.accounts()?;
         Ok(())
     }
 
-    pub(super) fn output_info(&self) -> (Option<&str>, NaiveDate, Option<&Path>) {
-        (
-            self.company.as_ref().map(|(_, name)| name.as_str()).or(self.partner_name.as_deref()),
-            self.month,
-            self.partner.as_deref(),
-        )
+    fn linked(&self, company: Option<&(String, String)>) -> Result<Option<String>> {
+        let Some((code, name)) = company else { return Ok(None) };
+        Archive::open(&self.db)?.linked(code, name)
+    }
+
+    /// 고른 카드매출 업체의 이름.
+    pub(super) fn account_name(&self) -> Option<&str> {
+        let (id, label) = self.accounts.iter().find(|(id, _)| id == &self.id)?;
+        // 계정 표시는 `이름 · 회원 ID · 그룹 코드`(cardsales `Account::display`)이거나 `이름 · 엑셀`이다.
+        let tail = if id.starts_with("manual:") { 1 } else { 2 };
+        Some(label.rsplitn(tail + 1, " · ").nth(tail).unwrap_or(label))
+    }
+
+    pub(super) fn owner(&self) -> Option<&str> {
+        self.basis.as_ref().and_then(|b| b.owner.as_deref()).or(self.account_name())
     }
 
     fn stored_note(&self) -> Option<String> {
         let (from, to) = self.stored?;
-        Some(format!("넣은 엑셀의 매입일자 {from} ~ {to} 자료를 모두 저장했습니다. 이번 대조에는 위 기간만 씁니다."))
+        Some(format!("넣은 엑셀의 매입일자 {from} ~ {to} 자료를 모두 저장했습니다. 이 표에는 위 기간만 씁니다."))
     }
 
-    /// 대조 결과 위에 보일 매입내역 누락 안내.
+    /// 결과 위에 보일 매입내역 누락 안내.
     pub(super) fn missing_note(&self) -> Option<String> {
         let data = self.data.as_ref().filter(|d| !d.missing.is_empty() && !(d.manual && self.confirmed))?;
-        Some(format!("{} 매입내역이 없습니다. 자동 수집을 먼저 하세요.", day_ranges(&data.missing)))
+        Some(format!("{} 매입내역이 없습니다. 사이트에서 받거나 엑셀을 더 넣으세요.", day_ranges(&data.missing)))
     }
 
-    /// 엑셀 원장의 업체명과 고른 계정의 이름이 다르면 (원장, 계정). 위하고에서 받은 원장은 `연결 저장`으로 확인한다.
+    /// 엑셀 원장의 업체명과 고른 업체의 이름이 다르면 (원장, 업체). 위하고에서 받은 원장은 업체 연결로 확인한다.
     /// 원장에 업체명이 없으면 견줄 수 없어 None이다.
     pub(super) fn other_account(&self) -> Option<(String, String)> {
-        let owner = self.partner_name.as_ref().filter(|_| self.company.is_none())?;
-        let (id, label) = self.accounts.iter().find(|(id, _)| id == &self.id)?;
-        // 계정 표시는 `이름 · 회원 ID · 그룹 코드`(cardsales `Account::display`)이거나 `이름 · 엑셀`이다.
-        let tail = if id.starts_with("manual:") { 1 } else { 2 };
-        let name = label.rsplitn(tail + 1, " · ").nth(tail).unwrap_or(label);
+        let basis = self.basis.as_ref().filter(|b| b.company.is_none())?;
+        let (owner, name) = (basis.owner.as_ref()?, self.account_name()?);
         let plain = |s: &str| {
             let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
             s.replace("주식회사", "").replace("(주)", "").replace('㈜', "")
         };
         (plain(owner) != plain(name)).then(|| (owner.clone(), name.to_string()))
-    }
-
-    pub(super) fn uses_original(&self) -> bool {
-        self.partner.is_none() && self.balances.is_some()
     }
 
     pub fn busy(&self) -> bool {
@@ -316,20 +319,38 @@ impl Panel {
         self.kept = None;
     }
 
+    /// 업체나 마감월을 바꾸면 앞서 고른 원장은 맞지 않으므로 함께 버린다.
+    fn change(&mut self, id: String, month: NaiveDate) {
+        self.invalidate();
+        self.online = false;
+        self.id = id;
+        self.month = month;
+        self.basis = None;
+        self.asking = None;
+        self.groups = Default::default();
+        if !self.id.is_empty() {
+            self.load(vec![], false);
+        }
+    }
+
     pub(super) fn resume(&mut self) {
         if self.busy() {
             return;
         }
-        if let Err(e) = self.refresh() {
-            self.invalidate();
-            self.linked = None;
-            self.error = format!("{e:#}");
-        } else if self.company.is_some() && self.linked.as_ref() != Some(&self.id) {
-            self.invalidate();
-            self.id.clear();
-        } else if let Some(data) = self.data.take() {
+        let company = self.basis.as_ref().and_then(|b| b.company.clone());
+        let linked = match self.refresh().and_then(|_| self.linked(company.as_ref())) {
+            Ok(linked) => linked,
+            Err(e) => {
+                self.invalidate();
+                self.error = format!("{e:#}");
+                return;
+            }
+        };
+        if company.is_some() && linked.as_ref() != Some(&self.id) {
+            self.stop_comparing();
+        }
+        if let Some(data) = self.data.take() {
             let kept = self.result.take().map(|result| Kept {
-                id: self.id.clone(),
                 data,
                 confirmed: self.confirmed,
                 result,
@@ -340,23 +361,40 @@ impl Panel {
         }
     }
 
+    /// 원장을 골랐으면 비교하고, 아니면 지급예정액만 모은다.
+    fn recompute(&mut self) {
+        self.selected = None;
+        self.result = match (&self.data, &self.basis) {
+            (Some(data), _) if data.records.is_empty() => None,
+            (None, _) => None,
+            (Some(data), None) => Some(
+                compare(self.month, None, data, self.confirmed, false, false, &self.groups)
+                    .map(|(cards, _)| cards)
+                    .map_err(|e| format!("{e:#}")),
+            ),
+            (Some(_), Some(_)) => Some(self.compare_current().map_err(|e| format!("{e:#}"))),
+        };
+    }
+
     fn compare_current(&mut self) -> Result<Vec<Card>> {
         let period = bounds(self.month, chrono::Local::now().date_naive())?;
-        let balances = self.balances.as_ref().ok_or_else(|| anyhow::anyhow!("원장을 선택하세요."))?;
+        let basis = self.basis.as_ref().ok_or_else(|| anyhow::anyhow!("비교할 원장을 고르세요."))?;
+        // 거래처 미지정 전표·이월 차액의 합계가 0원이면 잔액에 영향이 없어 판정을 낮추지 않는다.
+        let net = basis.unassigned.iter().map(|r| r.transaction.debit - r.transaction.credit).sum::<i64>();
         let ((cards, confirmed), latest) =
-            Archive::open(&self.db)?.save_check(&self.id, period, self.company.as_ref(), |fresh| {
+            Archive::open(&self.db)?.save_check(&self.id, period, basis.company.as_ref(), |fresh| {
                 let confirmed = self.confirmed && self.data.as_ref() == Some(fresh);
                 let (cards, details) = compare(
                     self.month,
-                    balances,
+                    Some(&basis.balances),
                     fresh,
                     confirmed,
-                    self.company.is_none(),
-                    self.unassigned.is_some_and(|net| net != 0),
+                    basis.company.is_none(),
+                    net != 0,
                     &self.groups,
                 )?;
                 // 바뀐 원장의 이전 잔액으로 대조한 결과를 기록에 남기지 않는다.
-                self.source.check()?;
+                basis.source.check()?;
                 Ok(((cards, confirmed), details))
             })?;
         self.data = Some(latest);
@@ -366,17 +404,17 @@ impl Panel {
 
     fn load(&mut self, files: Vec<PathBuf>, auto: bool) {
         self.invalidate();
+        self.adding = auto || !files.is_empty();
         let path = self.db.clone();
         let mut id = self.id.clone();
         let month = self.month;
         let full = self.full;
-        let company = self.company.clone();
         self.task = Some(std::thread::spawn(move || {
             if auto {
                 let account = collect(&path, (!id.is_empty()).then_some(id.as_str()), month, full)?;
                 id = account;
             }
-            let (summary, stored) = read(&path, &id, month, &files, company.as_ref())?;
+            let (summary, stored) = read(&path, &id, month, &files)?;
             Ok((id, summary, stored))
         }));
     }
@@ -390,21 +428,29 @@ impl Panel {
             }
             match result {
                 Ok((id, data, stored)) => {
-                    if let Some(kept) = self.kept.take().filter(|k| k.id == id && k.data == data) {
+                    self.id = id;
+                    self.stored = stored;
+                    let kept = self.kept.take().filter(|k| k.data == data);
+                    self.data = Some(data);
+                    if let Some(kept) = kept {
                         self.confirmed = kept.confirmed;
                         self.result = Some(kept.result);
                         self.selected = kept.selected;
+                    } else {
+                        self.recompute();
                     }
-                    self.id = id;
-                    self.data = Some(data);
-                    self.stored = stored;
                 }
-                Err(e) => self.error = format!("{e:#} · 저장 자료를 다시 불러오거나 엑셀로 보충하세요."),
+                Err(e) => {
+                    if self.adding && !self.id.is_empty() {
+                        self.load(vec![], false);
+                    }
+                    self.error = format!("{e:#}");
+                }
             }
         }
     }
 
-    pub fn inputs(&mut self, ui: &mut Ui, previous: &[PathBuf]) -> bool {
+    pub fn inputs(&mut self, ui: &mut Ui) {
         self.settle();
         if self.busy() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
@@ -413,200 +459,90 @@ impl Panel {
                 ui.label("매입내역을 확인하고 있습니다.");
             });
         }
-        let mut receive = false;
         ui.add_enabled_ui(!self.busy(), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("원장");
-                if let Some(path) = &self.partner {
-                    ui.label(path.file_name().unwrap_or_default().to_string_lossy());
-                } else if let Some((_, name)) = &self.company {
-                    ui.label(format!("{name} · 위하고 원장"));
-                } else if self.balances.is_some() {
-                    ui.label("기존 엑셀 대조 결과");
-                } else {
-                    ui.label("원장을 선택하세요");
-                }
-                if self.partner.is_some() || self.balances.is_none() {
-                    let mut month = self.month;
-                    let latest = super::latest();
-                    egui::ComboBox::from_id_salt("payout-year")
-                        .width(84.)
-                        .selected_text(format!("{}년", month.year()))
-                        .show_ui(ui, |ui| {
-                            for year in (1900..=latest.year()).rev() {
-                                if ui.selectable_label(year == month.year(), format!("{year}년")).clicked() {
-                                    month = month.with_year(year).unwrap().min(latest);
-                                }
-                            }
-                        });
-                    egui::ComboBox::from_id_salt("payout-m")
-                        .width(65.)
-                        .selected_text(format!("{}월", month.month()))
-                        .show_ui(ui, |ui| {
-                            for m in 1..=12 {
-                                let d = month.with_month(m).unwrap();
-                                if d <= latest {
-                                    ui.selectable_value(&mut month, d, format!("{m}월"));
-                                }
-                            }
-                        });
-                    if month != self.month {
-                        self.month = month;
-                        if self.partner.take().is_some() {
-                            self.balances = None;
-                        }
-                        self.invalidate();
-                    }
-                } else {
-                    ui.label(self.month.format("%Y년 %m월").to_string());
-                }
-                receive = ui.button("위하고에서 받기").clicked();
-                if ui.button("거래처원장 선택").clicked()
-                    && let Some(file) = super::dialog().pick_file()
-                {
-                    self.choose_partner(file);
-                }
-            });
-            if !receive {
-                self.accounts_ui(ui);
-                self.actions(ui, previous);
-            }
+            self.choices(ui);
+            self.receive_ui(ui);
+            let period = bounds(self.month, chrono::Local::now().date_naive());
+            let help = period.map_or_else(
+                |e| format!("{e:#}"),
+                |(start, end)| format!("카드매출 사이트의 매입내역 상세 엑셀 · 매입일자 {start} ~ {end}"),
+            );
+            super::drop_zone(ui, "엑셀로 넣으려면 여기에 끌어다 놓으세요", &[("매입내역", &help, None)]);
         });
-        if self.busy() {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
-        }
         if !self.error.is_empty() {
             ui.colored_label(style::ERROR, &self.error);
         }
-        receive
+        if let Some(note) = self.stored_note() {
+            ui.label(note);
+        }
+        ui.add_enabled_ui(!self.busy(), |ui| self.data_ui(ui));
     }
 
-    pub(super) fn choose_partner(&mut self, file: PathBuf) {
-        self.invalidate();
-        self.company = None;
-        self.groups = Default::default();
-        self.unassigned = None;
-        self.linked = None;
-        self.id.clear();
-        self.balances = None;
-        self.partner = None;
-        match receivables::partner_ledger(&file, self.month) {
-            Ok(rows) => {
-                self.partner_name = rows.company;
-                self.balances = Some(rows.balances);
-                self.partner = Some(file);
-                self.source = rows.source;
+    fn choices(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            let (mut id, mut month) = (self.id.clone(), self.month);
+            let text = self
+                .accounts
+                .iter()
+                .find(|(id, _)| id == &self.id)
+                .map_or("카드매출에 로그인한 업체", |(_, s)| s.as_str());
+            egui::ComboBox::from_id_salt("payout-account").width(235.).selected_text(text).show_ui(ui, |ui| {
+                ui.selectable_value(&mut id, String::new(), "카드매출에 로그인한 업체");
+                for (account, label) in &self.accounts {
+                    ui.selectable_value(&mut id, account.clone(), label);
+                }
+                ui.separator();
+                if ui.selectable_label(false, "엑셀로만 쓸 업체 추가").clicked() {
+                    self.label = Some(String::new());
+                }
+            });
+            super::month_boxes(ui, "payout", &mut month);
+            if (&id, month) != (&self.id, self.month) {
+                self.change(id, month);
             }
+            if !self.id.starts_with("manual:")
+                && !self.online
+                && ui.add(widgets::main_button("사이트에서 받기")).clicked()
+            {
+                self.online = true;
+            }
+        });
+        let Some(mut label) = self.label.take() else { return };
+        let mut close = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut label).desired_width(200.).hint_text("업체명"));
+            if ui.add_enabled(!label.trim().is_empty(), egui::Button::new("추가")).clicked() {
+                close = self.add_manual(label.trim());
+            }
+            close |= ui.button("취소").clicked();
+            ui.small("카드매출 사이트에 접속하지 않고 엑셀만 넣을 때 씁니다.");
+        });
+        self.label = (!close).then_some(label);
+    }
+
+    fn add_manual(&mut self, name: &str) -> bool {
+        let id = format!("manual:{name}");
+        let added = Archive::open(&self.db)
+            .and_then(|db| db.register(&id, &format!("{name} · 엑셀")))
+            .and_then(|_| self.refresh());
+        match added {
+            Ok(()) => self.change(id, self.month),
             Err(e) => self.error = format!("{e:#}"),
         }
+        self.error.is_empty()
     }
 
-    /// 고른 계정에 매입내역을 넣는다. 단추를 누를 수 없는 때는 끌어다 놓아도 받지 않는다.
-    pub(super) fn upload(&mut self, files: Vec<PathBuf>) -> Result<()> {
-        ensure!(!self.id.is_empty(), "매입내역을 넣을 계정을 먼저 고르세요.");
-        ensure!(self.is_linked(), "‘연결 저장’을 누른 뒤 매입내역을 놓으세요.");
-        self.load(files, false);
-        Ok(())
-    }
-
-    fn is_linked(&self) -> bool {
-        self.company.is_none() || self.linked.as_ref() == Some(&self.id)
-    }
-
-    fn accounts_ui(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("매입내역");
-            let old = self.id.clone();
-            let text = self.accounts.iter().find(|(id, _)| id == &self.id).map_or("계정 선택", |(_, s)| s.as_str());
-            egui::ComboBox::from_id_salt("payout-account").width(235.).selected_text(text).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.id, String::new(), "로그인한 카드매출 계정");
-                for (id, label) in &self.accounts {
-                    ui.selectable_value(&mut self.id, id.clone(), label);
-                }
-            });
-            if old != self.id {
-                self.invalidate();
-            }
-            if let Some((code, name)) = &self.company
-                && !self.id.is_empty()
-            {
-                if self.linked.as_ref() == Some(&self.id) {
-                    ui.colored_label(style::OK, "업체 연결됨");
-                } else if ui.button("연결 저장").clicked() {
-                    match Archive::open(&self.db).and_then(|db| db.link(code, name, &self.id)) {
-                        Ok(()) => {
-                            self.linked = Some(self.id.clone());
-                            self.error.clear();
-                        }
-                        Err(e) => self.error = format!("{e:#}"),
-                    }
-                }
-            }
-        });
-        if let Some((owner, account)) = self.other_account() {
-            ui.colored_label(
-                style::ERROR,
-                format!("원장은 {owner}, 매입내역 계정은 {account}입니다. 같은 업체인지 확인하세요."),
-            );
+    fn receive_ui(&mut self, ui: &mut Ui) {
+        if !self.online || self.busy() {
+            return;
         }
+        let from = Month { year: self.month.year(), month: self.month.month() };
+        let ready = self.preview.show(ui, &self.db, &self.id, from, from.next(), self.full);
         ui.horizontal_wrapped(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.label).desired_width(170.).hint_text("엑셀 전용 업체명"));
-            if ui.add_enabled(!self.label.trim().is_empty(), egui::Button::new("엑셀 전용 업체 등록")).clicked()
-            {
-                let name = self.label.trim();
-                let id = format!("manual:{name}");
-                match Archive::open(&self.db)
-                    .and_then(|db| db.register(&id, &format!("{name} · 엑셀")))
-                    .and_then(|_| self.refresh())
-                {
-                    Ok(()) => {
-                        self.id = id;
-                        self.label.clear();
-                        self.invalidate();
-                    }
-                    Err(e) => self.error = format!("{e:#}"),
-                }
-            }
-            ui.small("사이트에 접속할 수 없고 저장된 계정도 없을 때 사용하세요.");
-        });
-    }
-
-    fn actions(&mut self, ui: &mut Ui, previous: &[PathBuf]) {
-        let linked = self.is_linked();
-        ui.horizontal_wrapped(|ui| {
-            let known = !self.id.is_empty();
-            if ui.add_enabled(known && linked, egui::Button::new("엑셀 업로드")).clicked()
-                && let Some(files) = super::dialog().pick_files()
-            {
-                self.load(files, false);
-            }
-            if !previous.is_empty()
-                && self.partner.is_none()
-                && ui.add_enabled(known && linked, egui::Button::new("앞서 선택한 매입내역 저장")).clicked()
-            {
-                self.load(previous.to_vec(), false);
-            }
-            if ui.add_enabled(known, egui::Button::new("저장 자료 사용")).clicked() {
-                self.load(vec![], false);
-            }
-            if self.id.starts_with("manual:") {
-                self.online = false;
-            }
-            ui.add_enabled_ui(!self.id.starts_with("manual:"), |ui| {
-                ui.toggle_value(&mut self.online, "자동 수집 선택");
-            });
-        });
-        if self.online && !self.busy() {
-            ui.horizontal_wrapped(|ui| {
-                ui.radio_value(&mut self.full, false, "최근 7일 중복");
-                ui.radio_value(&mut self.full, true, "전체 재수집");
-            });
-            let from = Month { year: self.month.year(), month: self.month.month() };
-            let ready = self.preview.show(ui, &self.db, &self.id, from, from.next(), self.full);
             if ui
                 .add_enabled(
                     ready && bounds(self.month, chrono::Local::now().date_naive()).is_ok(),
-                    egui::Button::new("수집 시작"),
+                    widgets::main_button("받기 시작"),
                 )
                 .clicked()
             {
@@ -620,25 +556,20 @@ impl Panel {
                     Err(e) => self.error = format!("{e:#}"),
                 }
             }
-        }
-        if let Ok((start, end)) = bounds(self.month, chrono::Local::now().date_naive()) {
-            ui.small(format!("매입일자 {start} ~ {end} · 해당 월 거래 중 월말 이후 지급예정분만 집계합니다."));
-        }
-        if let Some(note) = self.stored_note() {
-            ui.label(note);
-        }
-        if self.id.is_empty() {
-            ui.small("자동 수집은 카드매출에 로그인된 계정으로 진행합니다. 엑셀을 올리려면 계정을 선택하거나 엑셀 전용 업체를 등록하세요.");
-        }
-        if !linked && !self.id.is_empty() {
-            ui.colored_label(style::ACCENT, "선택한 카드매출 계정과 위하고 업체가 같은지 확인한 뒤 연결을 저장하세요.");
-        }
+            if ui.button("취소").clicked() {
+                self.online = false;
+            }
+            ui.checkbox(&mut self.full, "저장된 날도 전부 다시 받기");
+        });
+    }
+
+    fn data_ui(&mut self, ui: &mut Ui) {
         let Some(data) = &self.data else { return };
         if data.last.is_empty() {
-            ui.label("이 기간에 저장된 자료가 없습니다. 자동 수집 또는 엑셀 업로드를 선택하세요.");
+            ui.label("이 기간에 저장된 자료가 없습니다. 사이트에서 받거나 엑셀을 넣으세요.");
             return;
         }
-        ui.label(format!("마지막 수집 {}  ·  {}건  ·  변경 기록 {}건", data.last, data.records.len(), data.changed));
+        ui.small(format!("마지막 수집 {}  ·  {}건  ·  변경 기록 {}건", data.last, data.records.len(), data.changed));
         let mut acknowledge = None;
         if !data.unresolved.is_empty() {
             ui.colored_label(style::ERROR, "재수집 때 사라진 거래가 있습니다. 이전 자료와 대조한 후 확인하세요.");
@@ -658,49 +589,179 @@ impl Panel {
                 }
             });
         }
-        if data.manual || !data.missing.is_empty() {
-            if !data.missing.is_empty() {
-                ui.collapsing(
-                    format!("자료가 없거나 조회가 확인되지 않은 날짜 · {}일", data.missing.len()),
-                    |ui| {
-                        ui.label(
-                            data.missing.iter().map(|d| d.format("%m/%d").to_string()).collect::<Vec<_>>().join(", "),
-                        );
-                    },
-                );
-            }
-            if data.manual
-                && ui
-                    .checkbox(&mut self.confirmed, "거래가 없는 날을 포함해 엑셀 조회 기간 전체를 확인했습니다")
-                    .changed()
-            {
-                self.result = None;
-                self.selected = None;
-            }
+        if !data.missing.is_empty() {
+            ui.collapsing(
+                format!("자료가 없거나 조회가 확인되지 않은 날짜 · {}일", data.missing.len()),
+                |ui| {
+                    ui.label(data.missing.iter().map(|d| d.format("%m/%d").to_string()).collect::<Vec<_>>().join(", "));
+                },
+            );
+        }
+        if data.manual
+            && ui.checkbox(&mut self.confirmed, "거래가 없는 날을 포함해 엑셀 조회 기간 전체를 확인했습니다").changed()
+        {
+            self.recompute();
         }
         if let Some((day, run)) = acknowledge {
             match Archive::open(&self.db).and_then(|db| db.acknowledge(&self.id, day, run)) {
                 Ok(()) => self.load(vec![], false),
                 Err(e) => self.error = format!("{e:#}"),
             }
-            return;
         }
-        if ui
-            .add_enabled(
-                linked && self.balances.is_some() && !data.records.is_empty(),
-                widgets::main_button("대조하기"),
-            )
-            .clicked()
-        {
-            self.selected = None;
-            self.result = Some(self.compare_current().map_err(|e| format!("{e:#}")));
+    }
+
+    /// 고른 업체에 매입내역을 넣는다. partner가 있으면 넣은 뒤 그 거래처원장과 비교한다.
+    pub(super) fn upload(&mut self, files: Vec<PathBuf>, partner: Option<PathBuf>) -> Result<()> {
+        ensure!(
+            !self.id.is_empty(),
+            "어느 업체의 엑셀인지 먼저 고르세요. 목록에 없으면 ‘엑셀로만 쓸 업체 추가’를 고르세요."
+        );
+        let has_data = self.data.as_ref().is_some_and(|d| !d.records.is_empty());
+        ensure!(!files.is_empty() || has_data, "거래처원장은 비교할 때만 씁니다. 매입내역을 먼저 넣으세요.");
+        let basis = partner.map(|path| self.partner_basis(path)).transpose()?;
+        if let Some(basis) = basis {
+            self.use_basis(basis);
         }
+        if files.is_empty() {
+            self.recompute();
+        } else {
+            self.online = false;
+            self.load(files, false);
+        }
+        Ok(())
+    }
+
+    fn partner_basis(&self, path: PathBuf) -> Result<Basis> {
+        let rows = receivables::partner_ledger(&path, self.month)?;
+        Ok(Basis {
+            label: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            balances: rows.balances,
+            company: None,
+            owner: rows.company,
+            groups: Default::default(),
+            source: rows.source,
+            unassigned: Default::default(),
+            path: Some(path),
+        })
+    }
+
+    fn use_basis(&mut self, basis: Basis) {
+        self.asking = None;
+        self.error.clear();
+        self.groups = basis.groups.clone();
+        self.basis = Some(basis);
+    }
+
+    fn stop_comparing(&mut self) {
+        self.basis = None;
+        self.asking = None;
+        self.groups = Default::default();
+        self.recompute();
+    }
+
+    /// 원장과 비교한다. 위하고 원장인데 업체 연결이 없으면 같은 업체인지 먼저 묻는다.
+    pub(super) fn compare_with(&mut self, basis: Basis) {
+        match self.linked(basis.company.as_ref()) {
+            Ok(linked) if basis.company.is_some() && linked.as_ref() != Some(&self.id) => self.asking = Some(basis),
+            Ok(_) => {
+                self.use_basis(basis);
+                self.recompute();
+            }
+            Err(e) => self.error = format!("{e:#}"),
+        }
+    }
+
+    fn link_asked(&mut self) {
+        let Some(basis) = self.asking.take() else { return };
+        let Some((code, name)) = &basis.company else { return };
+        match Archive::open(&self.db).and_then(|db| db.link(code, name, &self.id)) {
+            Ok(()) => self.compare_with(basis),
+            Err(e) => self.error = format!("{e:#}"),
+        }
+    }
+
+    /// 표 아래의 원장 비교. offers는 다른 두 방법에서 이미 대조한 (원장 이름, 마감월)이고, 누른 것의 순서를 돌려준다.
+    pub(super) fn compare_ui(&mut self, ui: &mut Ui, offers: &[(String, NaiveDate)]) -> Option<usize> {
+        if self.busy() || self.data.as_ref().is_none_or(|d| d.records.is_empty()) {
+            return None;
+        }
+        let mut picked = None;
+        ui.add_space(12.);
+        widgets::section(ui, "원장 잔액과 비교 (선택)", |ui| {
+            if let Some(basis) = &self.basis {
+                let mut stop = false;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(&basis.label);
+                    stop = ui.button("비교 끄기").clicked();
+                });
+                if let Some((owner, account)) = self.other_account() {
+                    ui.colored_label(
+                        style::ERROR,
+                        format!("원장은 {owner}, 매입내역은 {account}입니다. 같은 업체인지 확인하세요."),
+                    );
+                }
+                if stop {
+                    self.stop_comparing();
+                }
+                return;
+            }
+            if let Some((_, name)) = self.asking.as_ref().and_then(|b| b.company.as_ref()) {
+                let account = self.account_name().unwrap_or_default();
+                ui.label(RichText::new(format!("위하고의 {name}, 카드매출의 {account} · 같은 업체인가요?")).strong());
+                let (mut yes, mut no) = (false, false);
+                ui.horizontal_wrapped(|ui| {
+                    yes = ui.add(widgets::main_button("같은 업체입니다")).clicked();
+                    no = ui.button("취소").clicked();
+                    ui.small("한 번 답하면 다음부터 묻지 않습니다.");
+                });
+                if yes {
+                    self.link_asked();
+                } else if no {
+                    self.asking = None;
+                }
+                return;
+            }
+            ui.horizontal_wrapped(|ui| {
+                for (i, (label, month)) in offers.iter().enumerate() {
+                    if (month.year(), month.month()) != (self.month.year(), self.month.month()) {
+                        ui.small(format!("{label}은 {} 기준이라 비교할 수 없습니다.", month.format("%Y년 %m월")));
+                    } else if ui.button(format!("{label}과 비교")).clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+            ui.small("거래처원장 엑셀을 끌어다 놓아도 비교합니다.");
+        });
+        picked
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ledger(label: &str, balances: Balances, company: Option<(String, String)>) -> Basis {
+        Basis {
+            label: label.into(),
+            balances,
+            owner: company.as_ref().map(|(_, name)| name.clone()),
+            company,
+            groups: Default::default(),
+            source: Default::default(),
+            unassigned: Default::default(),
+            path: None,
+        }
+    }
+
+    fn wait(panel: &mut Panel) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while panel.busy() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            panel.settle();
+        }
+    }
+
     #[test]
     fn stored_details_compare_with_carryover_and_warn_on_partial_upload() -> Result<()> {
         let temp = tempfile::tempdir()?;
@@ -710,7 +771,7 @@ mod tests {
         drop(db);
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cardsales/tests/fixtures/synthetic-dates.xls");
         let month = "2026-01-01".parse()?;
-        let summary = read(&path, "A", month, &[file], None)?.0;
+        let summary = read(&path, "A", month, &[file])?.0;
         let rows = summary
             .records
             .iter()
@@ -719,14 +780,15 @@ mod tests {
             .collect::<std::collections::BTreeMap<_, _>>()
             .into_iter()
             .collect::<Vec<_>>();
-        let (cards, _) = compare(month, &rows, &summary, false, true, false, &Default::default())?;
+        let (cards, _) = compare(month, Some(&rows), &summary, false, true, false, &Default::default())?;
         assert!(cards.iter().all(|c| !c.issues.is_empty()));
-        let (excluded, stored) = compare(month, &rows, &summary, true, false, true, &Default::default())?;
+        let (excluded, stored) = compare(month, Some(&rows), &summary, true, false, true, &Default::default())?;
         assert!(stored.contains("거래처 미지정"));
         assert!(excluded.iter().all(|c| c.status != receivables::Status::Matched));
-        assert_eq!(read(&path, "A", month, &[], None)?.0.records, summary.records);
-        let mut panel = Panel::with_database(path, Some(rows), month, None);
+        assert_eq!(read(&path, "A", month, &[])?.0.records, summary.records);
+        let mut panel = Panel::with_database(path, month, None);
         panel.id = "A".into();
+        panel.basis = Some(ledger("엑셀 원장", rows, None));
         panel.data = Some(summary.clone());
         panel.data.as_mut().unwrap().records[0].payout += 200.;
         panel.confirmed = true;
@@ -741,7 +803,7 @@ mod tests {
         sheet.write_string(1, 0, "가상카드")?;
         sheet.write_row(1, 1, [0, 100, 0, 100])?;
         book.save(&ledger)?;
-        panel.source = receivables::partner_ledger(&ledger, month)?.source;
+        panel.basis.as_mut().unwrap().source = receivables::partner_ledger(&ledger, month)?.source;
         panel.compare_current()?;
         std::fs::write(&ledger, "바뀐 원장")?;
         assert!(panel.compare_current().unwrap_err().to_string().contains("바뀌었거나"));
@@ -755,69 +817,139 @@ mod tests {
         db.register("a", "가상 상사 · user1 · G1")?;
         db.register("b", "가상물산 · user2 · G2")?;
         db.register("manual:c", "(주)가상상사 · 엑셀")?;
-        let mut panel = Panel::with_database(path, Some(vec![]), "2026-11-01".parse()?, None);
-        panel.partner_name = Some("주식회사가상상사".into());
+        let mut panel = Panel::with_database(path, "2026-11-01".parse()?, None);
+        panel.basis = Some(ledger("원장", vec![], None));
+        panel.basis.as_mut().unwrap().owner = Some("주식회사가상상사".into());
         for (id, other) in [("", None), ("a", None), ("manual:c", None), ("b", Some("가상물산"))] {
             panel.id = id.into();
             assert_eq!(panel.other_account().map(|(_, name)| name).as_deref(), other, "{id}");
         }
-        panel.company = Some(("0001".into(), "가상상사".into()));
-        assert!(panel.other_account().is_none(), "위하고에서 받은 원장은 연결 저장으로 확인한다");
-        (panel.company, panel.partner_name) = (None, None);
+        panel.basis = Some(ledger("원장", vec![], Some(("0001".into(), "가상상사".into()))));
+        assert!(panel.other_account().is_none(), "위하고에서 받은 원장은 업체 연결로 확인한다");
+        panel.basis = Some(ledger("원장", vec![], None));
         assert!(panel.other_account().is_none());
         Ok(())
     }
 
     #[test]
-    fn linked_company_reopens_purchases_without_network_and_new_selection_clears_result() -> Result<()> {
+    fn purchases_alone_make_a_table_and_a_ledger_is_an_optional_comparison() -> Result<()> {
         let folder = tempfile::tempdir()?;
         let path = folder.path().join("cards.sqlite3");
-        let db = Archive::open(&path)?;
-        db.register("acct", "카드계정")?;
-        db.link("0001", "업체", "acct")?;
-        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cardsales/tests/fixtures/synthetic-dates.xls");
-        let month = "2026-01-01".parse()?;
-        read(&path, "acct", month, &[file], Some(&("0001".into(), "업체".into())))?;
-        let mut panel = Panel::with_database(
-            path.clone(),
-            Some(vec![("가".into(), 0)]),
-            month,
-            Some(("0001".into(), "업체".into())),
-        );
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while panel.busy() {
-            egui::__run_test_ui(|ui| {
-                panel.inputs(ui, &[]);
-            });
-            assert!(std::time::Instant::now() < until);
+        Archive::open(&path)?.register("acct", "카드계정 · user1 · G1")?;
+        let file = folder.path().join("매입.xlsx");
+        let mut book = rust_xlsxwriter::Workbook::new();
+        let sheet = book.add_worksheet();
+        let headers = [
+            "거래일자",
+            "매입일자",
+            "승인번호",
+            "카드사",
+            "카드번호",
+            "카드종류",
+            "매입금액",
+            "수수료합계(B)",
+            "지급금액(A-B-C)",
+            "지급예정일",
+        ];
+        sheet.write_row(0, 0, headers)?;
+        for (i, (card, pay)) in [("비씨카드", "700"), ("국민카드", "500")].into_iter().enumerate() {
+            let row = ["2026-01-30", "2026-01-31", "11", card, "1111", "신용", pay, "0", pay, "2026-02-03"];
+            sheet.write_row(i as u32 + 1, 0, row)?;
         }
-        assert_eq!(panel.id, "acct");
-        assert_eq!(panel.data.as_ref().unwrap().records.len(), 2);
-        panel.result = Some(Ok(vec![]));
-        panel.resume();
-        assert!(panel.busy() && panel.data.is_none() && panel.result.is_none());
-        // 다시 읽은 자료가 같으면 결과가 돌아오고, 다르면 버린다.
-        let wait = |panel: &mut Panel| {
-            while panel.busy() {
-                assert!(std::time::Instant::now() < until);
-                std::thread::sleep(std::time::Duration::from_millis(5));
-                panel.settle();
-            }
-        };
+        book.save(&file)?;
+        let month = "2026-01-01".parse()?;
+        let company = ("0001".to_owned(), "업체".to_owned());
+        let mut panel = Panel::with_database(path.clone(), month, Some(&company));
+        assert!(!panel.busy() && panel.upload(vec![file.clone()], None).is_err(), "업체를 고르지 않으면 받지 않는다");
+        panel.change("acct".into(), month);
         wait(&mut panel);
-        assert!(matches!(&panel.result, Some(Ok(cards)) if cards.is_empty()));
+        assert!(panel.result.is_none() && panel.upload(vec![], Some(file.clone())).is_err());
+        panel.upload(vec![file], None)?;
+        wait(&mut panel);
+        let plain = |panel: &Panel| -> Vec<(String, Option<i64>, i64)> {
+            let cards = panel.result.as_ref().unwrap().as_ref().unwrap();
+            let sum = |c: &Card| c.scheduled.as_ref().unwrap().values().sum();
+            cards.iter().map(|c| (c.name.clone(), c.balance, sum(c))).collect()
+        };
+        let alone = plain(&panel);
+        assert!(!alone.is_empty() && alone.iter().all(|(_, balance, _)| balance.is_none()));
+        egui::__run_test_ui(|ui| {
+            panel.inputs(ui);
+            panel.compare_ui(ui, &[("엑셀로 넣은 원장".into(), month)]);
+        });
+
+        // 위하고 원장은 같은 업체인지 한 번 물은 뒤에만 비교한다.
+        let balances = alone.iter().map(|(name, _, sum)| (name.clone(), *sum)).collect::<Vec<_>>();
+        panel.compare_with(ledger("위하고", balances.clone(), Some(company.clone())));
+        assert!(panel.asking.is_some() && panel.basis.is_none());
+        assert_eq!(plain(&panel), alone, "묻는 동안 표는 그대로다");
+        egui::__run_test_ui(|ui| assert!(panel.compare_ui(ui, &[]).is_none()));
+        panel.link_asked();
+        assert!(panel.asking.is_none() && panel.basis.is_some());
+        assert!(plain(&panel).iter().all(|(_, balance, sum)| *balance == Some(*sum)));
+        panel.stop_comparing();
+        assert_eq!(plain(&panel), alone);
+        panel.compare_with(ledger("위하고", balances, Some(company.clone())));
+        assert!(panel.asking.is_none() && panel.basis.is_some(), "연결한 뒤로는 묻지 않는다");
+
+        // 다시 읽은 자료가 같으면 결과가 돌아오고, 다르면 다시 셈한다.
+        panel.selected = Some(0);
+        panel.resume();
+        assert!(panel.busy() && panel.result.is_none());
+        wait(&mut panel);
+        assert_eq!(panel.selected, Some(0));
         panel.data.as_mut().unwrap().records.pop();
         panel.resume();
         wait(&mut panel);
-        assert!(panel.result.is_none() && panel.data.as_ref().unwrap().records.len() == 2);
-        assert!(panel.upload(vec![]).is_ok());
+        assert!(panel.selected.is_none() && panel.data.as_ref().unwrap().records.len() == 2);
+
+        // 연결이 바뀌었으면 비교만 끄고 표는 남긴다.
+        Archive::open(&path)?.link("0001", "새 업체", "acct")?;
+        panel.resume();
         wait(&mut panel);
-        panel.id.clear();
-        assert!(panel.upload(vec![]).is_err(), "계정을 고르지 않으면 받지 않는다");
-        let renamed = Panel::with_database(path.clone(), None, month, Some(("0001".into(), "새 업체".into())));
-        assert!(renamed.id.is_empty() && !renamed.busy());
-        let other = Panel::with_database(path, None, month, Some(("0002".into(), "다른 업체".into())));
-        assert!(other.id.is_empty() && !other.busy());
+        assert!(panel.basis.is_none());
+        assert_eq!(plain(&panel), alone);
+
+        // 넣지 못한 엑셀은 까닭을 알리고 저장된 자료를 다시 보인다.
+        let broken = folder.path().join("깨진.xls");
+        std::fs::write(&broken, "엑셀 아님")?;
+        panel.upload(vec![broken], None)?;
+        wait(&mut panel);
+        assert!(!panel.error.is_empty());
+        assert_eq!(plain(&panel), alone);
+
+        panel.compare_with(ledger("엑셀", vec![("비씨카드".into(), 1)], None));
+        panel.change("acct".into(), "2025-10-01".parse()?);
+        wait(&mut panel);
+        assert!(panel.basis.is_none() && panel.result.is_none(), "달을 바꾸면 원장도 버린다");
+
+        let company = ("0001".to_owned(), "새 업체".to_owned());
+        assert_eq!(Panel::with_database(path.clone(), month, Some(&company)).id, "acct");
+        let other = ("0002".to_owned(), "다른 업체".to_owned());
+        assert!(Panel::with_database(path, month, Some(&other)).id.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_dropped_partner_ledger_is_compared_with_the_purchases_dropped_together() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("cards.sqlite3");
+        let mut panel = Panel::with_database(path, "2026-01-01".parse()?, None);
+        assert!(panel.add_manual("가상상사"));
+        wait(&mut panel);
+        let partner = folder.path().join("원장.xlsx");
+        let mut book = rust_xlsxwriter::Workbook::new();
+        let sheet = book.add_worksheet();
+        sheet.write_row(0, 0, ["거래처", "전기(월)이월", "차변", "대변", "잔액"])?;
+        sheet.write_string(1, 0, "비씨카드")?;
+        sheet.write_row(1, 1, [0, 100, 0, 100])?;
+        book.save(&partner)?;
+        let bought = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cardsales/tests/fixtures/synthetic-dates.xls");
+        panel.upload(vec![bought], Some(partner))?;
+        wait(&mut panel);
+        assert_eq!(panel.basis.as_ref().unwrap().label, "원장.xlsx");
+        let cards = panel.result.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(cards.iter().find(|c| c.name == "비씨카드").unwrap().balance, Some(100));
         Ok(())
     }
 
@@ -843,7 +975,7 @@ mod tests {
         let month = date("2026-01-01");
         let run = |data: &Summary, balance| -> Result<Card> {
             let balances = [("비씨카드".to_owned(), balance)];
-            Ok(compare(month, &balances, data, false, false, false, &Default::default())?.0.remove(0))
+            Ok(compare(month, Some(&balances), data, false, false, false, &Default::default())?.0.remove(0))
         };
         let card = run(&data, 900)?;
         assert_eq!(card.status, Status::Matched);
@@ -939,9 +1071,9 @@ mod tests {
             let direct = receivables::review(&account, &partners, std::slice::from_ref(&file), month)?.remove(0);
             let db = at(&format!("{name}.sqlite3"));
             Archive::open(&db)?.register("manual:a", "가상상사 · 엑셀")?;
-            let data = read(&db, "manual:a", month, &[file], None)?.0;
+            let data = read(&db, "manual:a", month, &[file])?.0;
             let balances = receivables::partner_ledger(&partners, month)?.balances;
-            let stored = compare(month, &balances, &data, true, false, false, &Default::default())?.0.remove(0);
+            let stored = compare(month, Some(&balances), &data, true, false, false, &Default::default())?.0.remove(0);
             Ok([direct, stored])
         };
         for (name, rows, status, late) in [
@@ -1011,7 +1143,7 @@ mod tests {
             book.save(&file)?;
             Ok(file)
         };
-        let mut panel = Panel::with_database(path.clone(), None, month, None);
+        let mut panel = Panel::with_database(path.clone(), month, None);
         panel.id = "manual:a".into();
         let mut load = |files: Vec<PathBuf>| {
             panel.load(files, false);

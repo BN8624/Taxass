@@ -487,8 +487,9 @@ pub fn partner_ledger(path: &Path, month: NaiveDate) -> Result<PartnerLedger> {
     Ok(PartnerLedger { company: origin.company, balances, source })
 }
 
+/// balances가 None이면 원장 없이 카드사별 지급예정액만 모은다. 이때 Status는 자료에 확인할 것이 있는지만 뜻한다.
 pub fn compare_payouts<'a>(
-    balances: &[(String, i64)],
+    balances: Option<&[(String, i64)]>,
     month: NaiveDate,
     purchases: impl IntoIterator<Item = (&'a str, NaiveDate, NaiveDate, i64)>,
     late: impl IntoIterator<Item = (&'a str, super::LateCancel)>,
@@ -514,10 +515,10 @@ pub fn compare_payouts<'a>(
         cancels.entry(canonical(name)?).or_default().push(cancel);
     }
     ensure!(found, "저장된 자료에 선택한 달의 거래가 없습니다.");
-    ensure!(!balances.is_empty(), "대조할 원장이 없습니다.");
+    ensure!(balances.is_none_or(|b| !b.is_empty()), "대조할 원장이 없습니다.");
     let mut order = Vec::new();
     let mut ledger = BTreeMap::new();
-    for (name, value) in balances {
+    for (name, value) in balances.unwrap_or_default() {
         let name = canonical(name)?;
         count_money(&mut total, &[*value])?;
         ensure!(ledger.insert(name.clone(), *value).is_none(), "중복된 거래처입니다. {name}");
@@ -536,7 +537,7 @@ pub fn compare_payouts<'a>(
                 issues.push(reason.to_owned());
             }
             let status = match balance {
-                None => {
+                None if balances.is_some() => {
                     issues.push("원장에 없는 카드사입니다.".into());
                     super::Status::NoLedger
                 }
