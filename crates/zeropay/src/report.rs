@@ -749,6 +749,38 @@ mod tests {
     }
 
     #[test]
+    fn excel_date_cells_are_checked_and_merged_as_the_same_moment() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let period = Period::from_months("2026-01", "2026-01")?;
+        let shop = Shop { id: Uuid::new_v4(), name: "가상".into(), secret: None, portal_key: None };
+        let mut job = Job::new(period, dir.path().into(), &[shop])?;
+        let path = dir.path().join("input.xlsx");
+        let save = |day: &str| -> Result<_> {
+            let at = day.parse::<NaiveDate>()?.and_hms_opt(23, 59, 0).unwrap();
+            let mut book = Workbook::new();
+            let sheet = book.add_worksheet();
+            sheet.write_row(0, 0, ["거래일시", "결제금액"])?;
+            sheet.write_datetime_with_format(1, 0, at, &Format::new().set_num_format("yyyy-mm-dd hh:mm"))?;
+            sheet.write_number(1, 1, 1000)?;
+            book.save(&path)?;
+            Ok(at)
+        };
+        for outside in ["2025-12-31", "2026-02-01"] {
+            save(outside)?;
+            let error = validate_period(&path, period).unwrap_err().to_string();
+            assert!(error.contains("기간 밖"), "{error}");
+        }
+        let at = save("2026-01-31")?;
+        validate_period(&path, period)?;
+        witness(&mut job, 0, &path)?;
+        let mut book = calamine::open_workbook_auto(merge(&job)?.path)?;
+        let merged = book.worksheet_range("결제내역")?;
+        assert_eq!(merged.height(), 2);
+        assert!(merged.rows().nth(1).unwrap().iter().any(|c| c.as_datetime() == Some(at)), "{merged:?}");
+        Ok(())
+    }
+
+    #[test]
     fn merge_does_not_lose_or_double_count_a_second_transaction_sheet() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let p = Period::from_months("2026-01", "2026-01")?;

@@ -1066,6 +1066,34 @@ mod tests {
     }
 
     #[test]
+    fn excel_date_cells_give_the_same_postings_as_text_dates() -> Result<()> {
+        let [_, openings] = crate::fixture::books("가상상사")?;
+        let days: [NaiveDate; 2] = ["2026-01-31".parse()?, "2026-11-01".parse()?];
+        for typed in [false, true] {
+            let mut ledger = Workbook::new();
+            let sheet = ledger.add_worksheet();
+            sheet.write_string(0, 0, "2026.01.01 ~ 2026.11.30")?;
+            sheet.write_string(1, 6, "계정과목 : [112] 공사미수금")?;
+            sheet.write_row(2, 0, ["날짜", "적요", "코드", "거래처", "차변", "대변", "잔액"])?;
+            for (row, (day, balance)) in (3..).zip(days.into_iter().zip(["100", "200"])) {
+                sheet.write_row(row, 0, ["", "판매", "000001", "가상상사", "100", "", balance])?;
+                if typed {
+                    let serial = (day - "1899-12-30".parse::<NaiveDate>()?).num_days() as f64;
+                    let format = rust_xlsxwriter::Format::new().set_num_format("mm-dd");
+                    sheet.write_number_with_format(row, 0, serial, &format)?;
+                } else {
+                    sheet.write_string(row, 0, day.format("%m-%d").to_string())?;
+                }
+            }
+            let input = parse([ledger.save_to_buffer()?, openings.clone()])?;
+            let read: Vec<_> = input.vendors.iter().flat_map(|v| &v.transactions).map(|t| t.date).collect();
+            assert_eq!(read, days, "날짜형 {typed}");
+            assert_eq!(*input.account_balances.values().next().unwrap(), 200);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn names_both_years_when_the_files_disagree() -> Result<()> {
         let [ledger, _] = crate::fixture::books("검증 거래처")?;
         let mut openings = Workbook::new();

@@ -307,6 +307,21 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_notice_together_with_days_is_refused_in_either_order() {
+        let start = "2026-11-01";
+        let html = page(&[("20261101", 410000, 2)], start);
+        let notice = "<tr><td>조회된 내역이 없습니다.</td></tr>";
+        assert_eq!(parse_term_page(&html, start, "2026-11-30").unwrap().len(), 1);
+        let body = r#"<tbody id="tbodyMain">"#;
+        let first = html.replace(body, &format!("{body}{notice}"));
+        let last = html.replace("</tbody>", &format!("{notice}</tbody>"));
+        for mixed in [first, last] {
+            assert_ne!(mixed, html);
+            assert!(parse_term_page(&mixed, start, "2026-11-30").is_err());
+        }
+    }
+
+    #[test]
     fn daily_query_rejects_another_month_or_duplicated_day() {
         let start = "2026-11-01";
         for rows in [vec![("20261201", 10000, 1)], vec![("20261101", 10000, 1), ("20261101", 10000, 1)]] {

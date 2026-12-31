@@ -920,6 +920,49 @@ fn a_received_payroll_with_only_zero_amounts_is_no_pay() {
 }
 
 #[test]
+fn a_file_with_two_source_sheets_is_refused_and_keeps_the_book() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("가상상사-202401.xlsx");
+    let save = |sheets: &[&str]| {
+        let mut book = rust_xlsxwriter::Workbook::new();
+        for (n, kind) in sheets.iter().enumerate() {
+            let sheet = book.add_worksheet();
+            sheet.set_name(format!("{kind}{n}")).unwrap();
+            match *kind {
+                "급여" => {
+                    sheet.write_row(0, 0, ["사원코드", "사원명"]).unwrap();
+                    sheet.write_row(1, 2, ["지급액계", "소득세", "지방소득세"]).unwrap();
+                    for (row, code, who) in [(2, "101", "가상일"), (3, "합계", "")] {
+                        sheet.write_row(row, 0, [code, who]).unwrap();
+                        sheet.write_row(row, 2, [1000, 10, 1]).unwrap();
+                    }
+                }
+                "일용직" => {
+                    sheet.write_row(0, 0, ["지급월", "총지급액(과세소득)"]).unwrap();
+                }
+                _ => {
+                    sheet.write_string(0, 0, "안내").unwrap();
+                }
+            }
+        }
+        book.save(&path).unwrap();
+        payroll::Sheet::read(&path)
+    };
+    let mut t = tab();
+    t.queued.sheets = vec![save(&["안내", "급여"]).unwrap()];
+    t.manual(false).unwrap();
+    let before = t.selected().unwrap().version();
+    assert_eq!(t.selected().unwrap().ledger().v[1][3], Some(1000));
+    for two in [["급여", "급여"], ["급여", "일용직"]] {
+        let error = save(&two).map(|_| ()).unwrap_err();
+        assert!(error.contains("원천 시트 한 개를 식별할 수 없습니다"), "{error}");
+        receive(&mut t, &["monthly"], vec![path.clone()], &[], &[], &[]);
+        assert!(t.error.contains("원천 시트 한 개를"), "{}", t.error);
+        assert_eq!(t.selected().unwrap().version(), before);
+    }
+}
+
+#[test]
 fn receiving_deferred_pay_also_brings_the_prior_december() {
     let dir = std::env::temp_dir().join(format!("taxass-prior-december-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
